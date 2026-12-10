@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ESP32-C3 无线实验</title>
+  <style>
+    body { margin: 3rem auto; padding: 0 1.25rem; max-width: 36rem;
+           font: 1rem/1.55 system-ui, sans-serif; color: #142830; background: #f1f6f5; }
+    h1 { font-size: 1.75rem; }
+    dl { margin: 1.5rem 0; padding: 0 1rem; background: white; border: 1px solid #c9d8d5; }
+    dl div { display: flex; justify-content: space-between; gap: 1rem; padding: .75rem 0; }
+    dl div + div { border-top: 1px solid #c9d8d5; }
+    dd { margin: 0; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>ESP32-C3 无线实验</h1>
+    <dl>
+      <div><dt>热点客户端</dt><dd id="clients">—</dd></div>
+      <div><dt>当前可用堆</dt><dd id="heap">—</dd></div>
+      <div><dt>最低可用堆</dt><dd id="min-heap">—</dd></div>
+    </dl>
+    <button type="button" id="refresh">刷新状态</button>
+    <p id="message" role="status"></p>
+    <noscript>启用 JavaScript 后可查看设备状态。</noscript>
+  </main>
+  <script>
+    const fields = {
+      'clients': s => s.ap_clients,
+      'heap': s => `${s.free_heap_bytes} B`,
+      'min-heap': s => `${s.min_free_heap_bytes} B`
+    };
+    const button = document.getElementById('refresh');
+    const message = document.getElementById('message');
+
+    async function refresh() {
+      button.disabled = true;
+      message.textContent = '正在读取状态…';
+      try {
+        const response = await fetch('/api/status', {
+          cache: 'no-store',
+          signal: AbortSignal.timeout(5000)
+        });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const status = await response.json();
+        for (const [id, format] of Object.entries(fields)) {
+          document.getElementById(id).textContent = format(status);
+        }
+        message.textContent = '上次更新 ' + new Date().toLocaleTimeString();
+      } catch {
+        for (const id of Object.keys(fields)) document.getElementById(id).textContent = '—';
+        message.textContent = '读取失败，请检查热点连接后重试。';
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    button.addEventListener('click', refresh);
+    refresh();
+  </script>
+</body>
+</html>
