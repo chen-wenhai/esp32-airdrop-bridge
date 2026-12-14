@@ -4,6 +4,7 @@
 #include "awdl_action.h"
 #include "esp_check.h"
 #include "esp_event.h"
+#include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -126,21 +127,51 @@ static void count_frame(void *buffer, wifi_promiscuous_pkt_type_t type)
     portEXIT_CRITICAL(&rx_lock);
 }
 
-esp_err_t wifi_manager_start_passive_rx(uint8_t channel)
+static esp_err_t start_promiscuous(uint8_t channel)
 {
     const wifi_promiscuous_filter_t filter = {
         .filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA,
     };
-    ESP_RETURN_ON_ERROR(init_driver(), TAG, "driver initialization failed");
-    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_NULL), TAG, "null mode failed");
-    ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "Wi-Fi start failed");
     ESP_RETURN_ON_ERROR(esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE),
                         TAG, "channel selection failed");
     ESP_RETURN_ON_ERROR(esp_wifi_set_promiscuous_filter(&filter), TAG, "RX filter failed");
     ESP_RETURN_ON_ERROR(esp_wifi_set_promiscuous_rx_cb(count_frame), TAG, "RX callback failed");
-    ESP_RETURN_ON_ERROR(esp_wifi_set_promiscuous(true), TAG, "passive RX start failed");
+    return esp_wifi_set_promiscuous(true);
+}
+
+esp_err_t wifi_manager_start_passive_rx(uint8_t channel)
+{
+    // WIFI_MODE_NULL fixes the channel for reception but cannot transmit.
+    ESP_RETURN_ON_ERROR(init_driver(), TAG, "driver initialization failed");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_NULL), TAG, "null mode failed");
+    ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "Wi-Fi start failed");
+    ESP_RETURN_ON_ERROR(start_promiscuous(channel), TAG, "passive RX start failed");
     ESP_LOGI(TAG, "passive Wi-Fi RX channel=%u", (unsigned)channel);
     return ESP_OK;
+}
+
+esp_err_t wifi_manager_start_tx_probe(uint8_t channel)
+{
+    // esp_wifi_80211_tx() requires station, AP, or station/AP mode. Station mode
+    // without a connection keeps the radio on the given channel with no SSID.
+    wifi_config_t config = {0};
+    ESP_RETURN_ON_ERROR(init_driver(), TAG, "driver initialization failed");
+    esp_netif_create_default_wifi_sta();
+    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "station mode failed");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &config), TAG, "station config failed");
+    ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "Wi-Fi start failed");
+    ESP_RETURN_ON_ERROR(start_promiscuous(channel), TAG, "promiscuous start failed");
+
+    uint8_t mac[6] = {0};
+    ESP_RETURN_ON_ERROR(esp_read_mac(mac, ESP_MAC_WIFI_STA), TAG, "MAC read failed");
+    ESP_LOGI(TAG, "TX probe channel=%u local_mac=%02x:%02x:%02x:%02x:%02x:%02x",
+             (unsigned)channel, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    return ESP_OK;
+}
+
+esp_err_t wifi_manager_local_mac(uint8_t mac[6])
+{
+    return esp_read_mac(mac, ESP_MAC_WIFI_STA);
 }
 
 void wifi_manager_log_rx_counts(void)

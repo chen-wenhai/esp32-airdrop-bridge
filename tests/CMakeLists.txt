@@ -31,6 +31,18 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME awdl_action COMMAND test_awdl_action)
 
+add_executable(test_awdl_frame test_awdl_frame.c
+               "${awdl_dir}/awdl_frame.c" "${awdl_dir}/awdl_action.c")
+target_include_directories(test_awdl_frame PRIVATE "${awdl_dir}/include")
+set_target_properties(test_awdl_frame PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_awdl_frame PRIVATE /W4 /WX)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_awdl_frame PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME awdl_frame COMMAND test_awdl_frame)
+
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(http_server_dir "../firmware/components/http_server")
 add_library(demo_download_host SHARED

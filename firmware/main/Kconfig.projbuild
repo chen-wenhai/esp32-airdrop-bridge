@@ -17,7 +17,16 @@ config BRIDGE_MODE_AP
 
 config BRIDGE_MODE_WIFI_RX
     bool "Passive Wi-Fi frame counters"
+
+config BRIDGE_MODE_AWDL_TX
+    bool "AWDL transmit probe with passive receive"
 endchoice
+
+config BRIDGE_AWDL_TX_PERIOD_MS
+    int "AWDL probe interval (ms)"
+    range 10 5000
+    default 100
+    depends on BRIDGE_MODE_AWDL_TX
 
 config BRIDGE_WIFI_CHANNEL
     int "Wi-Fi channel"

@@ -4,4 +4,5 @@
 /firmware/managed_components/
 /experiments/usb_ncm/managed_components/
 /firmware/dependencies.lock.tmp
+__pycache__/
 *.log

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('ble_scan', 'wifi_ap', 'wifi_raw_frame', 'ble_wifi_coexist')]
+    [ValidateSet('ble_scan', 'wifi_ap', 'wifi_raw_frame', 'awdl_tx', 'ble_wifi_coexist')]
     [string]$Experiment = 'ble_wifi_coexist',
 
     [ValidateSet('build', 'menuconfig', 'flash-monitor')]
