@@ -1,0 +1,46 @@
+cmake_minimum_required(VERSION 3.16)
+project(bridge_host_tests C)
+
+enable_testing()
+
+set(stream_manager_dir "../firmware/components/stream_manager")
+add_executable(test_stream_manager
+               test_stream_manager.c
+               "${stream_manager_dir}/stream_manager.c")
+target_include_directories(test_stream_manager PRIVATE "${stream_manager_dir}/include")
+set_target_properties(test_stream_manager PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_stream_manager PRIVATE /W4 /WX)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_stream_manager PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+add_test(NAME stream_manager COMMAND test_stream_manager)
+
+set(awdl_dir "../firmware/components/awdl_research")
+add_executable(test_awdl_action test_awdl_action.c "${awdl_dir}/awdl_action.c")
+target_include_directories(test_awdl_action PRIVATE "${awdl_dir}/include")
+set_target_properties(test_awdl_action PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_awdl_action PRIVATE /W4 /WX)
+    target_compile_definitions(test_awdl_action PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_awdl_action PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME awdl_action COMMAND test_awdl_action)
+
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set(http_server_dir "../firmware/components/http_server")
+add_library(demo_download_host SHARED
+            "${http_server_dir}/demo_download.c"
+            "${stream_manager_dir}/stream_manager.c")
+target_include_directories(demo_download_host PRIVATE "${stream_manager_dir}/include")
+set_target_properties(demo_download_host PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO
+                      WINDOWS_EXPORT_ALL_SYMBOLS YES)
+
+add_test(NAME demo_download_http
+         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_demo_download.py"
+                 "$<TARGET_FILE:demo_download_host>")

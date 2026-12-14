@@ -1,4 +1,4 @@
-menu "C3 AirDrop Bridge"
+menu "S3 AirDrop Bridge"
 
 choice BRIDGE_MODE
     prompt "Experiment"
@@ -27,12 +27,12 @@ config BRIDGE_WIFI_CHANNEL
 
 config BRIDGE_AP_SSID
     string "SoftAP SSID"
-    default "C3-Bridge-Lab"
+    default "S3-Bridge-Lab"
     depends on BRIDGE_MODE_AP || BRIDGE_MODE_COEXIST
 
 config BRIDGE_AP_PASSWORD
     string "SoftAP WPA2 password (8-63 bytes)"
-    default "C3BridgeLab"
+    default "S3BridgeLab"
     depends on BRIDGE_MODE_AP || BRIDGE_MODE_COEXIST
 
 endmenu

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ESP32-C3 无线实验</title>
+  <title>ESP32-S3 桥接实验</title>
   <style>
     body { margin: 3rem auto; padding: 0 1.25rem; max-width: 36rem;
            font: 1rem/1.55 system-ui, sans-serif; color: #142830; background: #f1f6f5; }
@@ -16,19 +16,20 @@
 </head>
 <body>
   <main>
-    <h1>ESP32-C3 无线实验</h1>
+    <h1>ESP32-S3 桥接实验</h1>
     <dl>
-      <div><dt>热点客户端</dt><dd id="clients">—</dd></div>
+      <div><dt id="link-label">热点客户端</dt><dd id="clients">—</dd></div>
       <div><dt>当前可用堆</dt><dd id="heap">—</dd></div>
       <div><dt>最低可用堆</dt><dd id="min-heap">—</dd></div>
     </dl>
     <button type="button" id="refresh">刷新状态</button>
     <p id="message" role="status"></p>
+    <p><a href="/demo-download">下载测试文件（64 KiB）</a></p>
     <noscript>启用 JavaScript 后可查看设备状态。</noscript>
   </main>
   <script>
     const fields = {
-      'clients': s => s.ap_clients,
+      'clients': s => s.ap_clients ?? 'USB 网卡',
       'heap': s => `${s.free_heap_bytes} B`,
       'min-heap': s => `${s.min_free_heap_bytes} B`
     };
@@ -45,13 +46,15 @@
         });
         if (!response.ok) throw new Error('HTTP ' + response.status);
         const status = await response.json();
+        document.getElementById('link-label').textContent =
+          status.ap_clients === null ? '传输链路' : '热点客户端';
         for (const [id, format] of Object.entries(fields)) {
           document.getElementById(id).textContent = format(status);
         }
         message.textContent = '上次更新 ' + new Date().toLocaleTimeString();
       } catch {
         for (const id of Object.keys(fields)) document.getElementById(id).textContent = '—';
-        message.textContent = '读取失败，请检查热点连接后重试。';
+        message.textContent = '读取失败，请检查与开发板的连接后重试。';
       } finally {
         button.disabled = false;
       }

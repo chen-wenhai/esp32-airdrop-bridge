@@ -19,8 +19,9 @@ if (-not (Get-Command idf.py -ErrorAction SilentlyContinue)) {
 
 $root = Split-Path -Parent $PSScriptRoot
 $firmware = Join-Path $root 'firmware'
-$buildDir = "build/$Experiment"
-$arguments = @('-B', $buildDir, "-DSDKCONFIG=$buildDir/sdkconfig")
+$target = 'esp32s3'
+$buildDir = "build/$target/$Experiment"
+$arguments = @('-B', $buildDir, "-DIDF_TARGET=$target", "-DSDKCONFIG=$buildDir/sdkconfig")
 if ($Experiment -ne 'ble_wifi_coexist') {
     $arguments += "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;../experiments/$Experiment/sdkconfig.defaults"
 }

@@ -1,6 +1,7 @@
 #include "wifi_manager.h"
 
 #include <string.h>
+#include "awdl_action.h"
 #include "esp_check.h"
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -9,8 +10,21 @@
 
 static const char *TAG = "wifi_manager";
 static portMUX_TYPE rx_lock = portMUX_INITIALIZER_UNLOCKED;
-static unsigned management_frames;
-static unsigned data_frames;
+typedef struct {
+    unsigned management;
+    unsigned data;
+    unsigned psf;
+    unsigned mif;
+    unsigned unsupported;
+    unsigned malformed;
+    unsigned sync_samples;
+    awdl_action_t latest_sync;
+    unsigned rx_timestamp;
+    unsigned rx_channel;
+    int rx_rssi;
+} rx_window_t;
+
+static rx_window_t rx_window;
 
 static esp_err_t init_driver(void)
 {
@@ -81,14 +95,34 @@ esp_err_t wifi_manager_ap_clients(unsigned *count)
 
 static void count_frame(void *buffer, wifi_promiscuous_pkt_type_t type)
 {
-    (void)buffer;
-    // This callback runs in the Wi-Fi task. Keep work limited to counters.
-    portENTER_CRITICAL(&rx_lock);
-    if (type == WIFI_PKT_MGMT) {
-        ++management_frames;
-    } else if (type == WIFI_PKT_DATA) {
-        ++data_frames;
+    const wifi_promiscuous_pkt_t *packet = buffer;
+    awdl_action_t action;
+    awdl_action_result_t result = AWDL_ACTION_UNRELATED;
+    // ESP-IDF includes the four-byte FCS in sig_len. Decode before locking.
+    if (type == WIFI_PKT_MGMT && packet && packet->rx_ctrl.rx_state == 0 &&
+        packet->rx_ctrl.sig_len >= 4) {
+        result = awdl_action_parse(packet->payload, packet->rx_ctrl.sig_len - 4, &action);
     }
+
+    portENTER_CRITICAL(&rx_lock);
+    rx_window.management += type == WIFI_PKT_MGMT;
+    rx_window.data += type == WIFI_PKT_DATA;
+    if (result == AWDL_ACTION_PARSED) {
+        rx_window.psf += action.subtype == AWDL_SUBTYPE_PSF;
+        rx_window.mif += action.subtype == AWDL_SUBTYPE_MIF;
+        if (action.has_sync_params) {
+            ++rx_window.sync_samples;
+            if (action.channel_sequence.count != 0 ||
+                rx_window.latest_sync.channel_sequence.count == 0) {
+                rx_window.latest_sync = action;
+                rx_window.rx_timestamp = packet->rx_ctrl.timestamp;
+                rx_window.rx_channel = packet->rx_ctrl.channel;
+                rx_window.rx_rssi = packet->rx_ctrl.rssi;
+            }
+        }
+    }
+    rx_window.unsupported += result == AWDL_ACTION_UNSUPPORTED;
+    rx_window.malformed += result == AWDL_ACTION_MALFORMED;
     portEXIT_CRITICAL(&rx_lock);
 }
 
@@ -112,10 +146,29 @@ esp_err_t wifi_manager_start_passive_rx(uint8_t channel)
 void wifi_manager_log_rx_counts(void)
 {
     portENTER_CRITICAL(&rx_lock);
-    unsigned management = management_frames;
-    unsigned data = data_frames;
-    management_frames = 0;
-    data_frames = 0;
+    rx_window_t sample = rx_window;
+    rx_window = (rx_window_t){0};
     portEXIT_CRITICAL(&rx_lock);
-    ESP_LOGI(TAG, "RX since last report: management=%u data=%u", management, data);
+    ESP_LOGI(TAG, "RX since last report: management=%u data=%u psf=%u mif=%u "
+             "awdl_unsupported=%u awdl_malformed=%u sync_samples=%u",
+             sample.management, sample.data, sample.psf, sample.mif,
+             sample.unsupported, sample.malformed, sample.sync_samples);
+    if (sample.sync_samples != 0) {
+        const awdl_action_t *sync = &sample.latest_sync;
+        ESP_LOGI(TAG, "AWDL %s: rx_channel=%u rssi=%d dBm rx_timestamp=%u us "
+                 "phy_tx=%u target_tx=%u next_channel=%u master_channel=%u "
+                 "aw_period=%u TU action_period=%u TU down_counter=%u next_aw=%u",
+                 sync->subtype == AWDL_SUBTYPE_PSF ? "PSF" : "MIF",
+                 sample.rx_channel, sample.rx_rssi, sample.rx_timestamp,
+                 (unsigned)sync->phy_tx_time, (unsigned)sync->target_tx_time,
+                 (unsigned)sync->next_aw_channel, (unsigned)sync->master_channel,
+                 (unsigned)sync->aw_period_tu, (unsigned)sync->action_period_tu,
+                 (unsigned)sync->tx_down_counter, (unsigned)sync->next_aw_sequence);
+        const awdl_channel_sequence_t *sequence = &sync->channel_sequence;
+        if (sequence->count != 0) {
+            ESP_LOGI(TAG, "AWDL channel sequence: encoding=%u slots=%u rx_channel=%u slot_mask=0x%04x",
+                     (unsigned)sequence->encoding, (unsigned)sequence->count, sample.rx_channel,
+                     (unsigned)awdl_channel_slot_mask(sequence, (uint8_t)sample.rx_channel));
+        }
+    }
 }

@@ -8,7 +8,7 @@
 #include "services/gatt/ble_svc_gatt.h"
 
 static const char *TAG = "ble_manager";
-static const char device_name[] = "C3-Bridge-Lab";
+static const char device_name[] = "S3-Bridge-Lab";
 static uint8_t address_type;
 
 // c3a10001-48bd-4e7c-a994-2f7eca0b8c10 and ...0002, in NimBLE byte order.
@@ -25,7 +25,7 @@ static int read_status(uint16_t conn_handle, uint16_t attr_handle,
     (void)conn_handle;
     (void)attr_handle;
     (void)arg;
-    const char status[] = "C3 BLE lab";
+    const char status[] = "S3 BLE lab";
     if (os_mbuf_append(context->om, status, sizeof(status) - 1) != 0) {
         return BLE_ATT_ERR_INSUFFICIENT_RES;
     }

@@ -2,5 +2,6 @@
 **/sdkconfig
 **/sdkconfig.old
 /firmware/managed_components/
+/experiments/usb_ncm/managed_components/
 /firmware/dependencies.lock.tmp
 *.log

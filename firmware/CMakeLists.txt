@@ -1,4 +1,4 @@
 cmake_minimum_required(VERSION 3.16)
-set(IDF_TARGET "esp32c3" CACHE STRING "Target chip")
+set(IDF_TARGET "esp32s3" CACHE STRING "Target chip")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(c3_airdrop_bridge)
+project(s3_airdrop_bridge)

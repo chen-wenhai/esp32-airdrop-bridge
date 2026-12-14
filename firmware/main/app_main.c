@@ -20,14 +20,15 @@ static const char *TAG = "bridge";
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "ESP32-C3 wireless lab, ESP-IDF %s", esp_get_idf_version());
+    ESP_LOGI(TAG, "Wireless lab target=%s, ESP-IDF %s", CONFIG_IDF_TARGET,
+             esp_get_idf_version());
     ESP_ERROR_CHECK(nvs_flash_init());
 
 #if CONFIG_BRIDGE_MODE_AP || CONFIG_BRIDGE_MODE_COEXIST
     ESP_ERROR_CHECK(wifi_manager_start_ap(CONFIG_BRIDGE_AP_SSID,
                                          CONFIG_BRIDGE_AP_PASSWORD,
                                          CONFIG_BRIDGE_WIFI_CHANNEL));
-    ESP_ERROR_CHECK(bridge_http_server_start());
+    ESP_ERROR_CHECK(bridge_http_server_start(wifi_manager_ap_clients));
 #endif
 #if CONFIG_BRIDGE_MODE_BLE || CONFIG_BRIDGE_MODE_COEXIST
     ESP_ERROR_CHECK(ble_manager_start());
