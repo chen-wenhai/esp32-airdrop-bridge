@@ -10,7 +10,7 @@
 
 ## 构建与烧录
 
-使用 ESP-IDF **v5.5.6**，打开已激活工具链的 ESP-IDF PowerShell，在项目根目录运行。串口替换为实际 COM 号。
+使用 ESP-IDF **v6.1.1**，打开已激活工具链的 ESP-IDF PowerShell，在项目根目录运行。该配置已在 v6.1.1 下交叉编译通过，尚未上板验证。串口替换为实际 COM 号。
 
 ```powershell
 .\tools\experiment.ps1 -Experiment awdl_tx

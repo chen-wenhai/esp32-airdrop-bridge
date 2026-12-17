@@ -8,7 +8,7 @@ ESP32-S3-DevKitC-1 已通过烧录和串口验证。iPhone 已验证 BLE 读取�
 
 ## 运行现有 SoftAP 共存实验
 
-使用 ESP-IDF **v5.5.6** 作为开发基线。打开已激活工具链的 ESP-IDF PowerShell，在项目根目录运行以下命令。串口请替换为实际的 COM 号。板型和串口识别见 [硬件说明](docs/hardware.md)。[ESP-IDF Windows 工程指南](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32s3/get-started/windows-start-project.html)
+当前构建环境为 ESP-IDF **v6.1.1**，全部实验配置已在该版本下交叉编译通过；早期实验记录基于 v5.5.6。打开已激活工具链的 ESP-IDF PowerShell，在项目根目录运行以下命令。串口请替换为实际的 COM 号。板型和串口识别见 [硬件说明](docs/hardware.md)。[ESP-IDF Windows 工程指南](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/get-started/windows-start-project.html)
 
 ```powershell
 idf.py --version

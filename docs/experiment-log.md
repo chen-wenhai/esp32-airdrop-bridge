@@ -80,6 +80,25 @@
 - 主机侧新增组帧器回环测试，验证构造出的帧能由现有解析器解出相同字段，并覆盖缓冲区不足、空指针和不支持的子类型。三项原有主机测试与新增测试在 GCC 8.1 下通过。
 - **本轮未做固件编译和烧录**：开发环境未安装 ESP-IDF，`idf.py` 不可用。`awdl_tx` 配置的交叉编译、上板发送和对端观察均待执行，因此 M2.2 记为待验证。
 
+## 2026-12-16 · ESP-IDF v6.1.1 环境核查与全配置编译
+
+- 新环境由 EIM 安装：IDF 位于 `D:\Espressif\v6.1.1\esp-idf`，工具位于 `D:\Espressif\v6.1.1\tools`，激活脚本为 `C:\Espressif\tools\Microsoft.v6.1.1.PowerShell_profile.ps1`。激活后 `idf.py --version` 返回 `ESP-IDF v6.1.1`，附带 Python 3.14.7、CMake 4.0.3、Ninja 1.12.1、Xtensa GCC 15.2.0、esptool 5.7.0。
+- 首次编译 `awdl_tx` 在 CMake 配置阶段失败：`wifi_manager` 的 `PRIV_REQUIRES` 声明了不存在的组件 `esp_mac`。`esp_mac.h` 实际位于公共组件 `esp_hw_support`，删除该无效依赖后通过；其余声明的组件名在 v6.1.1 中均有效。
+- 六个配置在 v6.1.1 下全部完成交叉编译、链接和镜像生成，项目源码无编译警告。
+
+| 配置 | 应用镜像大小（字节） | 应用分区剩余 |
+| --- | ---: | ---: |
+| `awdl_tx` | 786,832 | 61% |
+| `wifi_raw_frame` | 757,504 | 63% |
+| `wifi_ap` | 834,688 | 59% |
+| `ble_scan` | 470,336 | 77% |
+| `ble_wifi_coexist` | 1,071,104 | 47% |
+| `usb_ncm` | 384,656 | 81% |
+
+- `awdl_tx` 的 sdkconfig 确认 `CONFIG_IDF_TARGET="esp32s3"`、`CONFIG_BRIDGE_MODE_AWDL_TX=y`、信道 6、探测周期 100 ms、2 MB Flash；ELF/map 中已链接 `awdl_probe_start`、`awdl_action_build` 和 `esp_wifi_80211_tx`。`tools/experiment.ps1 -Experiment awdl_tx` 在激活后的环境中可重复构建通过。
+- `usb_ncm/dependencies.lock` 由组件管理器更新为 IDF 6.1.1、锁文件版本 3.0.0；`esp_tinyusb` 2.4.0 与 `tinyusb` 0.21.0~6 版本未变。
+- 本次验证只到编译和链接：机器串口仍只有 `COM1`，没有开发板对应的 USB 转串口设备，因此未烧录、未上板。M2.2 的发送行为、空口证据和对端响应仍待实机验证。
+
 ## 记录模板
 
 | 项目 | 记录 |

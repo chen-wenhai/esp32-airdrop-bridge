@@ -38,10 +38,10 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 5.5.6
+    version: 6.1.1
 direct_dependencies:
 - espressif/esp_tinyusb
 - idf
 manifest_hash: d9cdd12d5282c57a0bcb153b44d7914647bc71ede7fe20689d589652e9cabd9a
 target: esp32s3
-version: 2.0.0
+version: 3.0.0

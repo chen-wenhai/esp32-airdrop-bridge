@@ -2,7 +2,7 @@
 
 ESP32-S3 通过原生 USB 口为 Windows 11 提供网卡。S3 的地址为 `192.168.73.1`，通过 DHCP 给 Windows 分配地址，USB 接口不提供默认网关或 DNS。实验复用 HTTP 状态页和 64 KiB 测试附件，Wi-Fi 与 BLE 均关闭。
 
-在启用了 ESP-IDF v5.5.6 的 PowerShell 中从仓库根目录构建。
+在启用了 ESP-IDF v6.1.1 的 PowerShell 中从仓库根目录构建。该工程已在 v6.1.1 下交叉编译通过，上板结果见 [实验日志](../../docs/experiment-log.md)。
 
 ```powershell
 idf.py -C experiments/usb_ncm build
