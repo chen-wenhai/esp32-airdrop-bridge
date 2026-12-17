@@ -135,6 +135,23 @@
 - 结论：调度、驱动接受与接收监测路径实机运行正常；没有取得目标对端可关联的 IPv6 响应，M2.3 未通过。下一步需在目标 iPhone 打开原生 AirDrop 后复测，并以目标 MAC 或强 RSSI 对端核对，区分是对端选择错误、目标不接受当前 MIF/选举状态，还是回包未被接收。
 - 原始串口日志 `awdl_echo_run1.log` 保存在会话工作区，未纳入版本库。
 
+## 2026-12-17 · M2.3 AWDL 同步 IPv6 Echo 三轮通过
+
+- 按用户确认打开目标 iPhone 原生 AirDrop 并放在开发板旁后，`auto` 自动改选新的强 RSSI 对端 `ea:93:60:95:eb:b3`（−24 至 −27 dBm，`version=0xa2/2`、plan encoding 3、16 时隙），不再选此前 −67 至 −69 dBm 的 `82:9f:18:25:88:aa`。首次确认即收到 17 个匹配 Echo Reply。
+- 修正 Echo Reply 日志的源地址格式后重新编译、烧录（最终旧版本号串 `7ef817e-dirty` 表示提交前构建）。最终三轮使用修正版镜像，ESP-IDF v6.1.1、目标 esp32s3、芯片版本 v0.2、信道 6、本地 MAC `f8:5b:1b:92:0e:78`。每轮独立 RTS 复位启动，串口 115200，采集时长 65 秒；每轮 20 组 MIF/NS/Echo 全部由驱动接受，`failed=0`、`last_error=0`，无 panic、异常复位或错误日志。
+
+| 轮次 | 采集时段（本地） | 会话 id | 对端 RSSI | 发送组 / 三帧均成功 | 发送迟到 µs | 匹配 Echo Reply | 匹配序号 | Neighbor Advertisement | 最低可用堆（B） | 最大内部连续块（B） |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| 1 | 18:03:39–18:04:44 | 0xc023 | −27 dBm | 20 / 20 | 2–48 | 20 | 1–20 | 20 | 279,016 | 245,760 |
+| 2 | 18:04:44–18:05:50 | 0xf989 | −26 dBm | 20 / 20 | 2–5 | 19 | 1–4, 6, 8–20 | 18 | 280,224 | 245,760 |
+| 3 | 18:05:50–18:06:55 | 0xb13e | −24 dBm | 20 / 20 | 2–4 | 18 | 2–15, 17–20 | 16 | 278,220 | 245,760 |
+
+- 三轮 Echo Reply 均由 `awdl_echo` 的数据面解析并记录为 `AWDL-ECHO-REPLY match=1 id=0x... seq=... src=fe80:0000:0000:0000:e893:60ff:fe95:ebb3`。源地址由对端 AWDL MAC `ea:93:60:95:eb:b3` 按 RFC 4291 修改 EUI-64 派生；每轮 ICMPv6 identifier 等于该轮启动日志的 id，回复序号与对应 Echo Request 序号一致。第一轮 20/20 全部有回包，后两轮分别有 19、18 个回包；并非每个请求都回包，但每轮均远多于验收要求的一次。
+- 同轮接收侧还解析到来自同一目标的 ICMPv6 Neighbor Advertisement（20、18、16 个），证明对端不仅收到 Echo Request，也处理了本机发出的 NS/MIF 状态。每轮 `RX since last report` 的原始数据帧总数分别为 64、39、53，其中 IEEE 802.11 数据帧经 `awdl_parse_data`、IPv6 与 ICMPv6 解析后得到上述匹配统计。
+- **判定：M2.3 通过。** 三轮各自独立、每轮 65 秒（>60 秒），每轮均有 ≥18 个可关联的真实 iPhone AWDL 对端 IPv6 Echo Reply，源 IPv6、identifier 与序号均核对一致。该证据同时证明本机 AWDL 出站到 iPhone 的空口路径、对端解析与反向 IPv6 数据路径可达。
+- 尚未记录的字段：iPhone 具体型号和 iOS 构建号未采集；本轮只验证链路层 IPv6 Echo，不代表 DNS-SD、TCP/TLS 或 AirDrop 文件接收已经可用。
+- 最终三轮日志 `awdl_echo_round1.log`、`awdl_echo_round2.log`、`awdl_echo_round3.log` 保存在会话工作区，未纳入版本库。
+
 ## 记录模板
 
 | 项目 | 记录 |

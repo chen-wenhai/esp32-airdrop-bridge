@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-17 · M2.3 AWDL 双向 IPv6 三轮通过
+
+- 打开目标 iPhone AirDrop 后，`awdl_echo` 自动选中 `ea:93:60:95:eb:b3`（−24 至 −27 dBm），修正回复日志格式并重新烧录。
+- 三轮各 65 秒独立采集，每轮 20 组 MIF/NS/Echo 均驱动接受；收到匹配 Echo Reply 20、19、18 个及 Neighbor Advertisement 20、18、16 个，源 IPv6 均由对端 MAC 派生，identifier 与序号核对一致。
+- M2.3 通过；尚缺 iPhone 型号与 iOS 构建号记录。本结果仅覆盖链路层双向 IPv6，不代表 mDNS/TCP/TLS/AirDrop 文件接收可用。
+
 ## 2026-12-17 · AWDL 数据面与同步 IPv6 Echo 探测
 
 - 新增独立实现的 `awdl_data`（AWDL 数据帧编解码、IPv6/ICMPv6 Echo 与 NS 构造、Echo Reply 匹配）、`awdl_link`（完整 MIF TLV 解析、对端时钟与窗口调度、MIF 构造）和 `awdl_echo` 固件任务。

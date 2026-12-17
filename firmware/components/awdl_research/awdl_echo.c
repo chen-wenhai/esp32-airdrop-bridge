@@ -186,7 +186,7 @@ void awdl_echo_observe_rx(const uint8_t *frame, size_t length, int rssi, uint64_
     portEXIT_CRITICAL(&echo_lock);
     if (reply) {
         ESP_LOGI(TAG, "AWDL-ECHO-REPLY match=1 id=0x%04x seq=%u src=%02x%02x:%02x%02x:%02x%02x:"
-                      "%02x%02x:%02x%02x:%02x%02x:%02x%02x",
+                      "%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x",
                  (unsigned)reply_id, (unsigned)reply_seq,
                  reply_source[0], reply_source[1], reply_source[2], reply_source[3],
                  reply_source[4], reply_source[5], reply_source[6], reply_source[7],

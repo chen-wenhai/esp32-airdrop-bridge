@@ -4,7 +4,7 @@
 
 现有固件提供 BLE 广播和只读 GATT、Wi-Fi SoftAP 和 HTTP 状态页、BLE/Wi-Fi 共存、独立的被动 Wi-Fi 帧计数，以及按观察到的 AWDL 对端信道计划发送 IPv6 Echo 探测的 `awdl_echo` 实验。状态页可流式下载 64 KiB 模拟文件。USB CDC-NCM 网卡已在 Windows 11 实机枚举并通过 HTTP 状态页与 64 KiB 附件下载校验；原生 AirDrop 发现与文件接收处于研究阶段。
 
-ESP32-S3-DevKitC-1 已通过烧录和串口验证。iPhone 已验证 BLE 读取和重连，以及热点单项和共存配置下的测试附件下载。AWDL 已验证被动接收；`awdl_tx` 发送调用三轮零失败但空口与对端证据待补；`awdl_echo` 的 M2.3 探测已上板、发送调度正常但尚无 Echo Reply，双向通信待验证。详见 [实验日志](docs/experiment-log.md)。
+ESP32-S3-DevKitC-1 已通过烧录和串口验证。iPhone 已验证 BLE 读取和重连，以及热点单项和共存配置下的测试附件下载。AWDL 已验证被动接收；`awdl_tx` 发送调用三轮零失败；`awdl_echo` 的 M2.3 双向 IPv6 探测三轮均收到目标 iPhone 的真实 Echo Reply（20/19/18 个，源地址与 identifier/序号匹配）并已通过。原生 AirDrop 发现、文件接收和 USB 并行工况仍待验证。详见 [实验日志](docs/experiment-log.md)。
 
 ## 运行现有 SoftAP 共存实验
 

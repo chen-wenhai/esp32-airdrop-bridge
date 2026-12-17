@@ -1,6 +1,6 @@
 # S3 实机验证矩阵
 
-分别验证 S3 与 iPhone 的双向 AWDL 链路，以及 Windows 经 USB 网卡下载，再验证两条链路能否同时工作。实机已完成 M0、M1 无线基线、M2.1 被动接收，以及 M3 的 USB 单项通过枚举、IP 和 HTTP 下载校验；M2.2 发送固件已烧录上板，三轮发送调用零失败，空口与对端证据待补。M2.3 同步 Echo 探测已上板初测：20 组 MIF/NS/Echo 驱动接受、时点误差 2–4 µs，但未收到可关联的 Echo Reply。M3 的浏览器界面、拔插恢复仍待补，双向 IPv6 与并行测试待验证。 [实验日志](experiment-log.md)
+分别验证 S3 与 iPhone 的双向 AWDL 链路，以及 Windows 经 USB 网卡下载，再验证两条链路能否同时工作。实机已完成 M0、M1 无线基线、M2.1 被动接收，以及 **M2.3 双向 IPv6**：三轮各 65 秒内收到 20/19/18 个真实 iPhone Echo Reply，源地址与请求 identifier/序号核对一致。M3 的 USB 单项已通过枚举、IP 和 HTTP 下载校验；M3 的浏览器界面、拔插恢复及 USB 与 AWDL 并行工况 A/B/C 仍待验证。 [实验日志](experiment-log.md)
 
 ## 测试准备
 
@@ -26,9 +26,9 @@
 | M2.2 链路同步与发送 | 运行 [AWDL 发送探测](../experiments/awdl_tx/README.md)，保持 SoftAP 关闭，对自有 iPhone 发送受控动作帧 | 分别记录驱动返回、发送完成和空口证据，获得可用于下一步的对端与链路状态 |
 | M2.3 双向 IPv6 | 在同一 AWDL 链路上发起可关联的 IPv6 请求，核对 iPhone 源地址和响应标识。若目标场景不应答 ICMPv6，选用已在对照端复现的双向 IPv6 交互 | 三轮各有一次可关联的真实对端响应。仅有发送回调、广播帧或邻居表项时，仍标记为待验证 |
 
-M2.2 的发送路径由 [AWDL 发送探测](../experiments/awdl_tx/README.md) 提供：station 模式、固定信道、周期发送受控动作帧，同时保留被动接收计数。2026-12-17 已烧录上板，三轮约 62 秒采集的 `built/sent` 为 605/605、606/606、605/605，`failed` 均为 0，堆保持稳定；接收侧同时捕获到外部对端的 AWDL PSF/MIF 与信道序列，但这些不是本机帧的空口证据。`sent` 只代表驱动接受，必须与抓包或对端观察对照，否则仍记为待验证。若没有目标 iPhone 的有效正对照，记录为证据不足。重复失败时优先定位信道、收发、同步及数据交付，必要时在同一块 S3 上用 espDrop 的探测配置做对照，并记录该配置的 SDK 和内存要求。
+M2.2 的发送路径由 [AWDL 发送探测](../experiments/awdl_tx/README.md) 提供：station 模式、固定信道、周期发送受控动作帧，同时保留被动接收计数。2026-12-17 已烧录上板，三轮约 62 秒采集的 `built/sent` 为 605/605、606/606、605/605，`failed` 均为 0，堆保持稳定；接收侧同时捕获到外部对端的 AWDL PSF/MIF 与信道序列，但这些不是本机帧的空口证据。随后 M2.3 的真实 Echo Reply 证明同一块 S3 的 AWDL 出站链路与对端响应均可达，提供了对端侧正向证据；原始 `awdl_tx` 广播 PSF 本身未被独立抓包观察，因此该广播探测仍只记录驱动接受。若没有目标 iPhone 的有效正对照，记录为证据不足。重复失败时优先定位信道、收发、同步及数据交付，必要时在同一块 S3 上用 espDrop 的探测配置做对照，并记录该配置的 SDK 和内存要求。
 
-M2.3 的同步发送与数据面由 [AWDL 同步 IPv6 Echo 探测](../experiments/awdl_echo/README.md) 提供：解析对端 MIF 的同步、选举 v2、版本与逐字 16 时隙信道计划，在其 channel-6 窗口内发送回显同一计划的 MIF、NS 和 ICMPv6 Echo Request，并在接收侧按 BSSID/LLC/AWDL 数据头/ICMPv6 类型与 identifier 匹配回包。2026-12-17 首轮对 `82:9f:18:25:88:aa`（RSSI −69 dBm）发送 20 组、驱动均接受、迟到 2–4 µs，但无任何匹配 Echo Reply 或 AWDL 回包，故未通过。需在目标 iPhone 打开 AirDrop 后复测，三轮各有一次真实可关联响应才可标记通过；仅有发送回调、广播帧或邻居表项不算通过。
+M2.3 的同步发送与数据面由 [AWDL 同步 IPv6 Echo 探测](../experiments/awdl_echo/README.md) 提供：解析对端 MIF 的同步、选举 v2、版本与逐字 16 时隙信道计划，在其 channel-6 窗口内发送回显同一计划的 MIF、NS 和 ICMPv6 Echo Request，并在接收侧按 BSSID/LLC/AWDL 数据头/ICMPv6 类型与 identifier 匹配回包。2026-12-17 首轮对 `82:9f:18:25:88:aa`（RSSI −69 dBm）无回包；打开目标 iPhone AirDrop 后 `auto` 选中 `ea:93:60:95:eb:b3`（−24 至 −27 dBm），最终三轮各 65 秒收到 20、19、18 个匹配 Echo Reply，源地址均为该 MAC 派生的 `fe80::e893:60ff:fe95:ebb3`，三轮同时收到 20、18、16 个 Neighbor Advertisement。三轮均远满足“各有一次真实可关联响应”，因此 M2.3 通过。待补记录为 iPhone 型号及 iOS 构建号；该结果不代表 mDNS、TCP/TLS 或 AirDrop 文件协议可用。
 
 ## M3 · USB 网卡单项与 AWDL 并行
 
