@@ -108,6 +108,22 @@
 - 尚未验证：实际浏览器界面的打开与保存、USB 拔插后的恢复下载、挂接 UART 日志。M3 单项记为“枚举、IP 与 HTTP 下载已通过，恢复与浏览器项待补”。
 - 本轮尝试烧录 `awdl_tx` 时，机器串口仍只有 `COM1`；开发板只连接了原生 USB 口，CH343 UART（COM4）与 USB Serial/JTAG（COM3）均为 Disconnected，因此未执行烧录，M2.2 仍待上板。
 
+## 2026-12-17 · M2.2 AWDL 发送探测上板初测
+
+- 用户接上 UART 线后，CH343 枚举为 `COM4`（Started）。使用 ESP-IDF v6.1.1 将 `awdl_tx` 镜像烧录到开发板：写入 786,832 字节，压缩后 512,089 字节，用时约 11.9 秒，`Hash of data verified`，随后硬复位。
+- 启动日志确认 `Wireless lab target=esp32s3, ESP-IDF v6.1.1`，芯片版本 v0.2、2 MB Flash，应用版本 `577cc23`。`wifi_manager: TX probe channel=6 local_mac=f8:5b:1b:92:0e:78`，`awdl_probe: probe period=100 ms channel=6`。发送调用为 `esp_wifi_80211_tx(WIFI_IF_STA, ...)`，station 模式未连接任何网络。本轮未确认出现 AirDrop Code 提示。
+- 三轮独立采集，每轮约 62 秒，串口 115200。每轮 `TX probe` 的 `failed` 均为 0，`last_error` 均为 0：
+
+| 轮次 | 采集时段（本地） | built / sent | failed | 接收管理帧 / 数据帧 | 接收 PSF / MIF | sync_samples | 最低可用堆（B） | 最大内部连续块（B） |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 14:13:10–14:14:13 | 605 / 605 | 0 | 2,230 / 134 | 113 / 56 | 169 | 284,868 | 241,664 |
+| 2 | 14:14:13–14:15:15 | 606 / 606 | 0 | 2,663 / 220 | 276 / 107 | 383 | 284,676 | 241,664 |
+| 3 | 14:15:15–14:16:17 | 605 / 605 | 0 | 1,755 / 164 | 40 / 7 | 47 | 284,868 | 241,664 |
+
+- 接收摘要中的 AWDL 帧来自外部对端，不是本机自发自收：例如首轮摘要为 `MIF rx_channel=6 rssi=-77 dBm rx_timestamp=5248557 us phy_tx=1003840733 target_tx=1003840567 next_channel=6 master_channel=6 aw_period=16 TU action_period=110 TU`，紧跟 `channel sequence: encoding=3 slots=16 slot_mask=0x0101`；其他样本 RSSI 为 −72 至 −77 dBm，`phy_tx` 在 1.0×10⁹ 至 3.6×10⁹ µs 量级，并带 16 时隙信道序列。本机发出的帧没有信道序列，`phy_tx` 取自本机单调计时器、数值小于 61×10⁶ µs，且本机只发 PSF 不发 MIF。这些摘要只证明信道 6 上存在可解析的外部 AWDL 收发活动。
+- 判定：发送路径的驱动返回已实测正常（每轮约 605 次 `ESP_OK`、零失败、堆稳定，无 panic 或异常复位）；接收路径能持续解析外部 AWDL PSF/MIF 与信道计划。但尚无独立抓包设备或对端证据确认本机发出的帧真正出现在空口并被目标 iPhone 接收，也未观察到与探测帧对应的对端响应。M2.2 记为“发送调用通过，空口与对端证据待补”，不标记为通过。
+- 串口原始日志 `awdl_tx_round1.log`、`awdl_tx_round2.log`、`awdl_tx_round3.log` 保存在本次会话工作区（`awdl_tx_serial.log` 为首次 35 秒抓取），未纳入版本库。
+
 ## 记录模板
 
 | 项目 | 记录 |

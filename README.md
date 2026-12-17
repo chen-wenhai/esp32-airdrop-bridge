@@ -4,7 +4,7 @@
 
 现有固件提供 BLE 广播和只读 GATT、Wi-Fi SoftAP 和 HTTP 状态页、BLE/Wi-Fi 共存，以及独立的被动 Wi-Fi 帧计数。状态页可流式下载 64 KiB 模拟文件。USB CDC-NCM 网卡已在 Windows 11 实机枚举并通过 HTTP 状态页与 64 KiB 附件下载校验；原生 AirDrop 发现与文件接收处于研究阶段。
 
-ESP32-S3-DevKitC-1 已通过烧录和串口验证。iPhone 已验证 BLE 读取和重连，以及热点单项和共存配置下的测试附件下载。AWDL 已验证被动接收，发送探测固件已交叉编译、待上板，双向通信待验证。详见 [实验日志](docs/experiment-log.md)。
+ESP32-S3-DevKitC-1 已通过烧录和串口验证。iPhone 已验证 BLE 读取和重连，以及热点单项和共存配置下的测试附件下载。AWDL 已验证被动接收；发送探测固件已烧录上板，三轮发送调用零失败但空口与对端证据待补；双向通信待验证。详见 [实验日志](docs/experiment-log.md)。
 
 ## 运行现有 SoftAP 共存实验
 
