@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-17 · AWDL 数据面与同步 IPv6 Echo 探测
+
+- 新增独立实现的 `awdl_data`（AWDL 数据帧编解码、IPv6/ICMPv6 Echo 与 NS 构造、Echo Reply 匹配）、`awdl_link`（完整 MIF TLV 解析、对端时钟与窗口调度、MIF 构造）和 `awdl_echo` 固件任务。
+- 新增 `awdl_echo` 实验配置、Kconfig 目标/组数选项及 `test_awdl_data`、`test_awdl_link` 主机测试；全部主机测试通过，固件在 ESP-IDF v6.1.1 下编译零警告并烧录校验通过。
+- 首轮实机对自动选中的有效 AWDL 对端发送 20 组 MIF/NS/Echo，60 次驱动调用全部接受、时点迟到 2–4 µs；未收到任何 AWDL 数据回包或 Echo Reply，M2.3 仍未通过。
+
 ## 2026-12-17 · AWDL 发送探测上板初测
 
 - 经 COM4 烧录 `awdl_tx`，哈希校验通过；启动日志确认目标 esp32s3、ESP-IDF v6.1.1、信道 6、探测周期 100 ms。

@@ -13,11 +13,14 @@
 #include "ble_manager.h"
 #endif
 #if CONFIG_BRIDGE_MODE_AP || CONFIG_BRIDGE_MODE_COEXIST || CONFIG_BRIDGE_MODE_WIFI_RX || \
-    CONFIG_BRIDGE_MODE_AWDL_TX
+    CONFIG_BRIDGE_MODE_AWDL_TX || CONFIG_BRIDGE_MODE_AWDL_ECHO
 #include "wifi_manager.h"
 #endif
 #if CONFIG_BRIDGE_MODE_AWDL_TX
 #include "awdl_probe.h"
+#endif
+#if CONFIG_BRIDGE_MODE_AWDL_ECHO
+#include "awdl_echo.h"
 #endif
 #if CONFIG_BRIDGE_MODE_AP || CONFIG_BRIDGE_MODE_COEXIST
 #include "http_server.h"
@@ -54,6 +57,17 @@ void app_main(void)
     ESP_ERROR_CHECK(wifi_manager_local_mac(probe.local_mac));
     ESP_ERROR_CHECK(awdl_probe_start(&probe));
 #endif
+#if CONFIG_BRIDGE_MODE_AWDL_ECHO
+    ESP_ERROR_CHECK(wifi_manager_start_tx_probe(CONFIG_BRIDGE_WIFI_CHANNEL));
+    uint8_t echo_mac[6];
+    ESP_ERROR_CHECK(wifi_manager_local_mac(echo_mac));
+    const awdl_echo_config_t echo_config = {
+        .channel = CONFIG_BRIDGE_WIFI_CHANNEL,
+        .target_mac = CONFIG_BRIDGE_AWDL_ECHO_TARGET,
+        .max_groups = CONFIG_BRIDGE_AWDL_ECHO_GROUPS,
+    };
+    ESP_ERROR_CHECK(awdl_echo_start(&echo_config, echo_mac));
+#endif
 
     while (true) {
         ESP_LOGI(TAG, "heap=%u B min_heap=%u B largest_internal_block=%u B",
@@ -71,6 +85,17 @@ void app_main(void)
         ESP_LOGI(TAG, "TX probe: built=%u sent=%u failed=%u last_error=%d last_phy_tx=%u",
                  counts.built, counts.sent, counts.failed, counts.last_error,
                  (unsigned)counts.last_phy_tx_time);
+#endif
+#if CONFIG_BRIDGE_MODE_AWDL_ECHO
+        wifi_manager_log_rx_counts();
+        awdl_echo_counts_t echo_counts;
+        awdl_echo_take_counts(&echo_counts);
+        ESP_LOGI(TAG, "AWDL echo: groups=%u mif_ok=%u ns_ok=%u echo_ok=%u failed=%u "
+                      "last_error=%d valid_mifs=%u rx_data=%u rx_ipv6=%u replies=%u na=%u",
+                 echo_counts.groups, echo_counts.mif_ok, echo_counts.ns_ok, echo_counts.echo_ok,
+                 echo_counts.driver_failed, echo_counts.last_error, echo_counts.valid_mifs,
+                 echo_counts.rx_data_frames, echo_counts.rx_ipv6_frames,
+                 echo_counts.echo_replies, echo_counts.neighbor_advertisements);
 #endif
         vTaskDelay(pdMS_TO_TICKS(5000));
     }

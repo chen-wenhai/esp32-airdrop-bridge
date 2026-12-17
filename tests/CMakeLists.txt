@@ -43,6 +43,28 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME awdl_frame COMMAND test_awdl_frame)
 
+add_executable(test_awdl_data test_awdl_data.c "${awdl_dir}/awdl_data.c")
+target_include_directories(test_awdl_data PRIVATE "${awdl_dir}/include")
+set_target_properties(test_awdl_data PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_awdl_data PRIVATE /W4 /WX)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_awdl_data PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME awdl_data COMMAND test_awdl_data)
+
+add_executable(test_awdl_link test_awdl_link.c "${awdl_dir}/awdl_link.c")
+target_include_directories(test_awdl_link PRIVATE "${awdl_dir}/include")
+set_target_properties(test_awdl_link PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_awdl_link PRIVATE /W4 /WX)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_awdl_link PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME awdl_link COMMAND test_awdl_link)
+
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(http_server_dir "../firmware/components/http_server")
 add_library(demo_download_host SHARED

@@ -23,4 +23,4 @@ tests/build/test_awdl_action awdl-mif-core.bin
 
 ## 实机验证
 
-被动监听配置每五秒汇总计数并最多记录一条同步摘要。下一阶段验证实际接收、驱动收发能力、信道时序和与目标 iPhone 的双向 IPv6。独立链路通过后保持 SoftAP 关闭，加入 USB 网卡和 Windows 下载负载。操作和判定见 [S3 实机验证矩阵](../../../docs/awdl-validation.md)，驱动依赖见 [协议研究](../../../docs/protocol-research.md)。
+被动监听配置每五秒汇总计数并最多记录一条同步摘要。`awdl_frame` 生成动作帧，`awdl_data` 提供 AWDL 数据帧封装/解封装与 IPv6/ICMPv6 辅助，`awdl_link` 负责 MIF 解析、对端时钟/信道窗口计算与 MIF 构造，`awdl_probe` 与 `awdl_echo` 分别提供动作帧发送和同步 IPv6 Echo 探测。`awdl_echo` 的实机操作、首轮结果和限制见 [AWDL 同步 IPv6 Echo 探测](../../../experiments/awdl_echo/README.md)。独立链路通过后保持 SoftAP 关闭，加入 USB 网卡和 Windows 下载负载。操作和判定见 [S3 实机验证矩阵](../../../docs/awdl-validation.md)，驱动依赖见 [协议研究](../../../docs/protocol-research.md)。

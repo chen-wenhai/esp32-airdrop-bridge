@@ -20,7 +20,21 @@ config BRIDGE_MODE_WIFI_RX
 
 config BRIDGE_MODE_AWDL_TX
     bool "AWDL transmit probe with passive receive"
+
+config BRIDGE_MODE_AWDL_ECHO
+    bool "AWDL synchronized IPv6 echo probe"
 endchoice
+
+config BRIDGE_AWDL_ECHO_TARGET
+    string "AWDL echo target MAC (auto or xx:xx:xx:xx:xx:xx)"
+    default "auto"
+    depends on BRIDGE_MODE_AWDL_ECHO
+
+config BRIDGE_AWDL_ECHO_GROUPS
+    int "AWDL echo probe groups per boot"
+    range 1 500
+    default 20
+    depends on BRIDGE_MODE_AWDL_ECHO
 
 config BRIDGE_AWDL_TX_PERIOD_MS
     int "AWDL probe interval (ms)"

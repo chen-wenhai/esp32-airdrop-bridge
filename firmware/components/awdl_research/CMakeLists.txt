@@ -1,3 +1,4 @@
-idf_component_register(SRCS "awdl_action.c" "awdl_frame.c" "awdl_probe.c"
+idf_component_register(SRCS "awdl_action.c" "awdl_data.c" "awdl_echo.c"
+                       "awdl_frame.c" "awdl_link.c" "awdl_probe.c"
                        INCLUDE_DIRS "include"
-                       PRIV_REQUIRES esp_wifi esp_timer freertos log)
+                       PRIV_REQUIRES esp_wifi esp_timer freertos log esp_hw_support)

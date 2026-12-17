@@ -124,6 +124,17 @@
 - 判定：发送路径的驱动返回已实测正常（每轮约 605 次 `ESP_OK`、零失败、堆稳定，无 panic 或异常复位）；接收路径能持续解析外部 AWDL PSF/MIF 与信道计划。但尚无独立抓包设备或对端证据确认本机发出的帧真正出现在空口并被目标 iPhone 接收，也未观察到与探测帧对应的对端响应。M2.2 记为“发送调用通过，空口与对端证据待补”，不标记为通过。
 - 串口原始日志 `awdl_tx_round1.log`、`awdl_tx_round2.log`、`awdl_tx_round3.log` 保存在本次会话工作区（`awdl_tx_serial.log` 为首次 35 秒抓取），未纳入版本库。
 
+## 2026-12-17 · M2.3 AWDL 同步 IPv6 Echo 探测初测
+
+- 新增独立实现的数据面与链路探测：`awdl_data.c`（非 QoS/QoS/A-MSDU 解析、LLC/SNAP、IPv6/ICMPv6 Echo Request 与校验和、NS 构造、Echo Reply 匹配）、`awdl_link.c`（完整 MIF TLV 解析、有效对端判定、对端时钟映射与信道窗口调度、回显对端信道计划的 MIF 构造）、`awdl_echo.c`（探测任务与接收观察）。参考 espDrop 固定提交的协议行为，未复制其 GPL 源码。
+- 主机测试新增 `test_awdl_data.c`、`test_awdl_link.c`，与已有三套 C 测试和 Python HTTP 下载测试全部通过（GCC 8.1，`-Wall -Wextra -Wpedantic -Werror`）。测试覆盖 Echo/NS 组帧与校验和、Echo Reply 匹配、QoS/A-MSDU 解码、MIF 构造→解析回环、逐字信道计划、跨 EAW 窗口调度。
+- `awdl_echo` 在 ESP-IDF v6.1.1 下交叉编译通过，镜像 794,064 字节（61% 分区剩余），项目零警告；经 COM4 烧录成功，794,064 字节哈希校验通过。应用版本标识 `f7f77e3-dirty`（提交前构建）。
+- 串口 42 秒采集，`awdl_echo: IPv6 echo probe started channel=6 target=auto groups=20 id=0xc880`。`auto` 选中 `82:9f:18:25:88:aa`，RSSI −69 dBm，`version=0xa2/2`，`plan=3/16 channels=16`。
+- 20 组探测全部在计划窗口内发送：每组 MIF 292 B、NS 112 B、Echo Request 96 B，共 60 次 `esp_wifi_80211_tx(WIFI_IF_STA, ..., false)` 调用均返回 `ESP_OK`，`failed=0 last_error=0`。首组计划 825,744 µs、实际 825,746 µs，整轮迟到 2–4 µs；`AWDL-ECHO-DONE groups=20 max_groups=20`。
+- 反向结果为空：42 秒内 `rx_data=0`、`rx_ipv6=0`、`replies=0`、`na=0`，无 `AWDL-ECHO-REPLY`。同期 wifi_manager 原始计数每 5 秒有数据帧（合计 488 个），但没有一个通过 AWDL 数据帧解析；因此既没有对端 Echo Reply 证据，也不能确定这些原始数据帧是否与本机探测相关。
+- 结论：调度、驱动接受与接收监测路径实机运行正常；没有取得目标对端可关联的 IPv6 响应，M2.3 未通过。下一步需在目标 iPhone 打开原生 AirDrop 后复测，并以目标 MAC 或强 RSSI 对端核对，区分是对端选择错误、目标不接受当前 MIF/选举状态，还是回包未被接收。
+- 原始串口日志 `awdl_echo_run1.log` 保存在会话工作区，未纳入版本库。
+
 ## 记录模板
 
 | 项目 | 记录 |
