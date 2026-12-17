@@ -1,6 +1,6 @@
 # S3 实机验证矩阵
 
-分别验证 S3 与 iPhone 的双向 AWDL 链路，以及 Windows 经 USB 网卡下载，再验证两条链路能否同时工作。实机已完成 M0、M1 无线基线和 M2.1 被动接收；M2.2 发送固件已通过主机测试和 ESP-IDF v6.1.1 交叉编译，待上板。双向 AWDL、USB 网卡与并行测试待验证。 [实验日志](experiment-log.md)
+分别验证 S3 与 iPhone 的双向 AWDL 链路，以及 Windows 经 USB 网卡下载，再验证两条链路能否同时工作。实机已完成 M0、M1 无线基线、M2.1 被动接收，以及 M3 的 USB 单项目前已通过枚举、IP 和 HTTP 下载校验；M2.2 发送固件已通过主机测试和 ESP-IDF v6.1.1 交叉编译，待上板。M3 的浏览器界面、拔插恢复仍待补，双向 AWDL 与并行测试待验证。 [实验日志](experiment-log.md)
 
 ## 测试准备
 
@@ -31,6 +31,8 @@ M2.2 的发送路径由 [AWDL 发送探测](../experiments/awdl_tx/README.md) �
 ## M3 · USB 网卡单项与 AWDL 并行
 
 [USB 单项](../experiments/usb_ncm/README.md)可先于 M2.3 进行。保持 SoftAP 关闭，在无可用 Wi-Fi 的 Windows 11 电脑上接入 S3 原生 USB 口。确认设备管理器识别 CDC-NCM 网卡并加载系统驱动，Windows 从该接口获得 IPv4 地址，浏览器能通过该接口打开状态页并下载 64 KiB 测试附件。核对长度及 SHA-256，记录地址、驱动、耗时及 USB 插拔后恢复下载的结果。
+
+2026-12-17 实测进展：Windows 原生 USB 口枚举为 `UsbNcm Host Device`，加载 `usbncm.inf` 并取得 `192.168.73.2/24`；状态页与 `/api/status` 返回 200，`/demo-download` 连续 5 次均为 65,536 字节且 SHA-256 匹配，单次 0.17–0.25 秒。浏览器界面保存与 USB 拔插恢复仍待验证。
 
 USB 单项和 M2.3 均通过后，使用同一个 AWDL 探测程序、iPhone 和信道设置。保持 SoftAP 关闭，只改变 USB 网卡及 Windows 下载负载。
 

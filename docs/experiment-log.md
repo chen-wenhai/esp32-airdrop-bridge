@@ -99,6 +99,15 @@
 - `usb_ncm/dependencies.lock` 由组件管理器更新为 IDF 6.1.1、锁文件版本 3.0.0；`esp_tinyusb` 2.4.0 与 `tinyusb` 0.21.0~6 版本未变。
 - 本次验证只到编译和链接：机器串口仍只有 `COM1`，没有开发板对应的 USB 转串口设备，因此未烧录、未上板。M2.2 的发送行为、空口证据和对端响应仍待实机验证。
 
+## 2026-12-17 · M3 USB CDC-NCM 单项实机验证（部分）
+
+- 开发板经原生 USB 口接入。Windows 将其枚举为 `USB\VID_303A&PID_4000` 复合设备，子接口为 `Espressif Systems USB net`（`UsbNcm Host Device`），加载 Microsoft 驱动 `usbncm.inf`，驱动版本日期 2010-02-20、版本号 10.0.26100.10248。此前 M3 初测的“未枚举出 NCM 设备”不再复现。板端当前运行的是此前的 `usb_ncm` 固件；本轮未取得串口日志，无法核对板端固件提交。
+- 网卡 `以太网 4` 由 DHCP 获得 `192.168.73.2/24`，DHCP 服务器为 `192.168.73.1`，无默认网关。设备侧地址 `192.168.73.1`。
+- `GET http://192.168.73.1/` 返回 200，页面为状态页并含 `/demo-download` 链接；`GET /api/status` 返回 200，`ap_clients` 为 `null`，可用堆约 345,000 B，最低可用堆最终为 338,344 B。
+- `GET /demo-download` 连续下载 5 次，每次都是 HTTP 200、65,536 字节，SHA-256 均为 `f0a3a4299328c597af0b56eaec469cd984b24aea6b5af3cfaa321e63e76d7033`，与预期一致。单次耗时 0.17–0.25 秒。
+- 尚未验证：实际浏览器界面的打开与保存、USB 拔插后的恢复下载、挂接 UART 日志。M3 单项记为“枚举、IP 与 HTTP 下载已通过，恢复与浏览器项待补”。
+- 本轮尝试烧录 `awdl_tx` 时，机器串口仍只有 `COM1`；开发板只连接了原生 USB 口，CH343 UART（COM4）与 USB Serial/JTAG（COM3）均为 Disconnected，因此未执行烧录，M2.2 仍待上板。
+
 ## 记录模板
 
 | 项目 | 记录 |
