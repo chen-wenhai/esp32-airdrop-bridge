@@ -13,7 +13,7 @@
 
 SoftAP 和独立的 [USB 网卡实验](../experiments/usb_ncm/README.md)复用 HTTP 服务。Wi-Fi 被动接收回调仅更新计数，日志由主任务定时输出。两种 Wi-Fi 工作方式通过实验配置互斥。
 
-`awdl_airdrop_tls` 在 `awdl_echo` 上叠加 `awdl_netif` 与 `airdrop_protocol`：lwIP 的 IPv6/TCP 出站帧经 `awdl_build_data_from_ethernet` 封入 AWDL，由 `awdl_echo` 在同步 channel-6 窗口批量发送；入站 TCP 帧经独立 ESP-NETIF 交给 lwIP。2026-12-18 实机已到达 TLS 1.2 会话并解出 iPhone `POST /Discover` 请求；用户两次确认较早 M4-B 实验固件变体上原生 UI 显示 `s3bridge`（第二轮无新 TLS/HTTP；最终轮为提前 200/RST 的旧版）。**当前 HEAD 最终固件（chunked 解码器）尚未复验 UI 展示**；完整 Discover 响应闭环、Apple 身份验证、`/Ask`、`/Upload` 与文件接收尚未通过，详见 [M4-B 实验说明](../experiments/awdl_airdrop_tls/README.md)。
+`awdl_airdrop_tls` 在 `awdl_echo` 上叠加 `awdl_netif` 与 `airdrop_protocol`：lwIP 的 IPv6/TCP 出站帧经 `awdl_build_data_from_ethernet` 封入 AWDL，由 `awdl_echo` 在同步 channel-6 窗口批量发送；入站 TCP 帧经独立 ESP-NETIF 交给 lwIP。2026-12-18 实机已到达 TLS 1.2 会话并解出 iPhone `POST /Discover` 请求；用户此前在较早 M4-B 实验固件变体上仅间歇观察到原生 UI 显示 `s3bridge`（第二轮无新 TLS/HTTP；最终轮为提前 200/RST 的旧版），第三轮（新实例）及最终轮之后均未再出现。**当前 HEAD 最终固件（chunked 解码器）尚未复验 UI 展示**；完整 Discover 响应闭环、Apple 身份验证、`/Ask`、`/Upload` 与文件接收尚未通过，详见 [M4-B 实验说明](../experiments/awdl_airdrop_tls/README.md)。
 
 ## 目标数据路径
 
