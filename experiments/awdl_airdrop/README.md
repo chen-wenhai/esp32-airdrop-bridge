@@ -1,16 +1,17 @@
-# M4 AirDrop 发现实验（尚未通过）
+# M4 AirDrop 发现实验（M4-A 服务发现接受性已实测，原生 UI 尚未通过）
 
-目标：让目标 iPhone 的原生 AirDrop 面板列出 ESP32-S3。本目录是 2026-12-18 的发现尝试，当前**未通过 iPhone 原生 UI 发现**，不要把日志中的公告发送成功等同于发现成功。
+目标：让目标 iPhone 的原生 AirDrop 面板列出 ESP32-S3。本目录是 2026-12-18 的发现实验：**M4-A/H1 已由分层诊断实机确认**——iPhone 在 Known-Answer 中回传本机 PTR（TTL 120）、继续查询本机实例 SRV/TXT/AAAA，并向 8771 发起 TCP SYN；但 **M4-B/H2 与 M4-C/H3 尚未通过**，8771 无监听/SYN-ACK，iPhone 原生面板仍未列出 S3。不要把公告发送或 SYN 到达等同于 AirDrop 应用层通信成功。
 
-> 2026-12-18 诊断口径修正：本实验只覆盖底层 AWDL/IPv6 与 mDNS/DNS-SD 报文收发以及 BLE 广播；**AirDrop 接收端 TCP/TLS/Discover 应用层尚未建立**。缺少 TLS 服务足以阻止后续 AirDrop 交互，但现有证据尚不能单独证明它就是 UI 不显示的直接原因。下一步按 [实机验证矩阵](../../docs/awdl-validation.md) 的 M4-A（H1 发现接受性）、M4-B（H2 接收端协议与身份能力）、M4-C（H3 原生 UI）分别验证。
+> 2026-12-18 诊断口径：本实验覆盖底层 AWDL/IPv6、mDNS/DNS-SD 与 BLE 广播；**AirDrop 接收端 TCP/TLS/Discover 应用层尚未建立**。最新证据已排除“iOS 未接受 mDNS 服务记录”的早期假设，首个已定位缺口是 AWDL 上没有 TCP 监听/SYN-ACK；TLS、Discover、身份验证与展示逻辑仍未知。按 [实机验证矩阵](../../docs/awdl-validation.md) 的 M4-A/B/C 分别取证。
 
 ## 固件行为
 
 基于已通过的 `awdl_echo` 窗口调度和 `awdl_link` MIF 构造，额外启用：
 
-1. `CONFIG_BRIDGE_AIRDROP_ADVERTISE`：每组窗口在 MIF 后发送一次 AWDL 承载的 IPv6/UDP mDNS 公告（DNS 239 字节，802.11 帧 327 字节），并在收到针对本机的 mDNS 查询时由独立 `mdns_responder` 任务 1 tick 内直接应答。
+1. `CONFIG_BRIDGE_AIRDROP_ADVERTISE`：每组窗口在 MIF 后发送一次 AWDL 承载的 IPv6/UDP mDNS 公告（DNS 239 字节，802.11 帧 327 字节），并在收到针对本机的 mDNS 查询时由独立 `mdns_responder` 任务经 4 深度队列应答。`airdrop_advert` 完整解析问题与 Known-Answer/PTR/SRV/TXT/AAAA 记录（含压缩名），按查询类型掩码构造应答；PTR 查询答 PTR + 附加 SRV/TXT/AAAA，SRV/TXT/AAAA/ANY 查询将对应记录放入 answer 段，其余为 additional。支持标准组播/QU 应答和 RFC 6762 旧式单播（源端口非 5353：复制事务 ID、回显问题、TTL=10、清除 cache-flush），并修复最小 37 字节 DNS PTR 查询（45 字节 UDP 数据报）被旧阈值丢弃的问题。
 2. MIF 内嵌 AirDrop 服务响应 TLV：PTR/SRV/TXT（`_airdrop._tcp.local`、服务实例 `f85b1b920e78`、目标主机 `s3bridge`、Advertised port `8771`）。
 3. `CONFIG_BRIDGE_BLE_AIRDROP`：NimBLE 非连接旧式 BLE 广播，22 字节 Apple manufacturer data（company `0x004c`、Continuity type `0x05`、version 1、四个零短哈希），限时 120 秒。
+4. 诊断日志：`AWDL-MDNS-RX/Q/RR/QUERY/REPLY` 记录来源、问题、Known-Answer、完整 AirDrop 记录与应答结果；`AWDL-TCP-RX` 只读记录发往本机链路本地地址的 TCP 段（尤其目的端口 8771），不生成 SYN-ACK。`AWDL-MDNS-SUMMARY` 在达到组数上限时输出统计。
 
 mDNS 公告内容：`f85b1b920e78._airdrop._tcp.local` PTR（answer），SRV 指向 `s3bridge.local:8771`、TXT `flags=136`、AAAA 为本机链路本地地址 `fe80::fa5b:1bff:fe92:0e78`（三条 additional，SRV/TXT/AAAA cache-flush）。服务 ID 由 STA MAC `f8:5b:1b:92:0e:78` 生成。
 
@@ -30,7 +31,7 @@ Push-Location firmware
 Pop-Location
 ```
 
-`experiments/awdl_airdrop/sdkconfig.defaults` 固定：AWDL_ECHO 模式、信道 6、80 组探测、广告主机 `s3bridge`、端口 8771、BLE 广播 120,000 ms、NimBLE 1 连接、软件共存。`sdkconfig.defaults` 指 `firmware/sdkconfig.defaults`。
+`experiments/awdl_airdrop/sdkconfig.defaults` 固定：AWDL_ECHO 模式、信道 6、500 组探测（诊断轮覆盖约 5 分钟发现窗口）、广告主机 `s3bridge`、端口 8771、BLE 广播 120,000 ms、NimBLE 1 连接、软件共存。`sdkconfig.defaults` 指 `firmware/sdkconfig.defaults`。修改默认组数后需删除生成的 `build/esp32s3/awdl_airdrop_ble/sdkconfig` 再构建才能让新默认值生效。
 
 ## 关键日志
 
@@ -38,7 +39,10 @@ Pop-Location
 - `awdl_echo: AirDrop advertiser active host=s3bridge.local port=8771 flags=136 service_id=f85b1b920e78`
 - `AWDL-ADVERT-TX group=... dns=239 frame=327 driver=ESP_OK host=s3bridge port=8771 flags=136`
 - `AWDL-MDNS-QUERY wanted=1 unicast=0 from=ea:93:60:95:eb:b3`
-- `AWDL-MDNS-REPLY unicast=0 frame=327 driver=ESP_OK queries=... responses=...`
+- `AWDL-MDNS-RX kind=query ... qd=... an=...`、`AWDL-MDNS-Q name=... type=... class=... qu=... match=...`、`AWDL-MDNS-RR section=... owner=... type=... ttl=... data/port/text=...`
+- `AWDL-MDNS-QUERY wanted=1 unicast=... legacy=... mask=0x... queued=1 dropped=0 queries=...`
+- `AWDL-MDNS-REPLY unicast=0 legacy=0 txid=0x0000 mask=0x1 dns=239 frame=327 driver=ESP_OK queries=... responses=... failures=0 dropped=0`
+- `AWDL-TCP-RX src_port=... dst_port=8771 flags=0xc2 seq=... ack=0 bytes=0 from=... tcp=... syn=... to_port=...`（仅入站观测，当前固件无监听）
 - `AWDL-ECHO-TX ... mif=387(ESP_OK)` 表示 MIF 已带内嵌 AirDrop 服务 TLV（无广告时 292 字节）。
 
 ## 2026-12-18 实测结果
@@ -48,7 +52,18 @@ Pop-Location
 - 最终 BLE + mDNS + MIF 稳定运行 90 秒：BLE 广播启动成功；80/80 广告帧 `ESP_OK`；目标 iPhone 的 11 次 mDNS 查询被识别，产生 9 次应答（同 tick 到达的查询合并应答），每次应答在 0–20 ms 内、驱动 `ESP_OK`；57 个 Echo Reply；无复位、无栈溢出、无看门狗。可用堆最低 176,688 B、最大内部连续块 139,264 B（BLE 启用后内存明显降低）。
 - **用户确认 iPhone 原生 AirDrop 面板始终未出现 `s3bridge`、AirDrop Code 或其他设备提示。M4 未通过。**
 
+### 分层诊断轮（当天稍晚，`m4a_run2_phone.log`、`m4a_run3_tcp.log`）
+
+- 构建：ESP-IDF v6.1.1 `awdl_airdrop_ble` 零告警，镜像 1,037,232 B（0xfd3b0）、应用分区余 49%，COM5 烧录哈希校验通过；7 项主机测试全部通过（含新增压缩名、截断/循环指针、Known-Answer、定向应答、旧式单播、最小 UDP 查询提取测试）。
+- **M4-A 达成**：iPhone `ea:93:60:95:eb:b3` 在多轮 PTR 查询的 Known-Answer 中回传本机 `f85b1b920e78._airdrop._tcp.local` PTR（自 +40.571 s 起 TTL 120），并直接查询本机实例 TXT 两次（+41.611 s、+42.651 s）；另一轮 +87.521 s 查询本机实例 SRV 与 `s3bridge.local` AAAA。该证据证明 iPhone 收到、解析、缓存并继续解析本机记录，不仅是驱动发送成功。mDNS 解析 malformed=0、队列 dropped=0；6 个匹配查询均 `driver=ESP_OK`。
+- **M4-B 断点**：诊断轮 +39.461 s 至 +110.771 s 收到 iPhone 对 8771 的 **46 个 TCP SYN**（13 个源端口，首包 flags 0xc2、重试 0x02），全部到达本机接收路径。没有 AWDL TCP 监听，因此无 SYN-ACK，也无 TLS ClientHello、`/Discover`、HTTP 或 `/Upload`。采集窗口内 101 个 Echo Reply、无复位/看门狗/解析错误。
+- **真实 iPhone 对照**：同轮 iPhone 自身发出 `957afbe2b208._airdrop._tcp.local`，TXT `flags=111611`、TTL 4500、端口 8770、目标 UUID `.local`、附加 NSEC(type 47)，并通告 `_services._dns-sd._udp.local PTR -> _airdrop._tcp.local`。本机匿名基线 `flags=136/8771/TTL120` 已被当前 iPhone 接受用于后续解析与 TCP 尝试，但 flags/端口/TTL 与 UI 展示的关系未知，不能把本轮视为所有 iOS 版本的兼容性结论。
+- 用户仍未在原生 AirDrop 面板看到 S3，M4-C/H3 未通过；BLE 可见性/角色仍未独立验证，但本轮 iOS 的 mDNS 接收、后续解析与 TCP 尝试证据不依赖 BLE 结论。完整时间线见 [实验日志](../../docs/experiment-log.md)。
+
 ## 待定位方向
 
-- 本机已证明：AirDrop mDNS 组播公告/查询应答在 AWDL 上双向收发（收查询、驱动的发送回调成功）、MIF 内嵌服务记录已发送、BLE AirDrop 型广播已启动、Echo Reply/Neighbor Advertisement 正常。但无法证明 iPhone 应用层接受了这些发现记录或把它加入 UI。
-- 未解决：iOS 对第三方接收者的服务发现准入、TXT `flags`/身份字段、SRV 主机名/端口、是否要求在 BLE 中扮演接收者而非发送者角色、AWDL BLE 广播载荷与地址要求、MIF service-response TLV 的压缩指针/编码是否被当前 iOS 接受、是否缺少 TLS `/Discover` 响应或证书身份。下一步建议在同一块 S3 与同一 iPhone 上跑 espDrop 的 receiver-oracle 对照并抓取 iPhone 附近的 Wi-Fi/BLE 通告，逐字段比较；或先实现接收者侧的 mDNS 精确查询应答（记录并核对 iPhone 查询的 QNAME/QTYPE/希望的单播位）。
+- 已由本轮证据解决：iOS 是否收到/解析本机 PTR 及后续记录、本机 mDNS 应答是否进入 iPhone 缓存、是否会出现 SRV/TXT/AAAA 后续请求、iOS 是否尝试连接广告的 8771 端口。答案均为是。
+- **当前首个工程断点**：C 实现没有在 AWDL 上提供 IPv6/TCP 监听与 SYN-ACK，iPhone 的 SYN 全部无响应。下一步接入自定义 AWDL ESP-NETIF（或等价的 lwIP 适配）：将发往本机的 AWDL 数据帧转交 lwIP、把 lwIP 出站 IPv6/TCP 帧在同步窗口封装回 AWDL 并发送；在 8771 建立真实监听，记录三次握手、TLS 握手与 `/Discover`。
+- TLS 阶段需使用明确标注为实验用途、非 Apple 身份的自签证书（或每设备独立生成的测试证书），分别报告“TLS 会话建立”“HTTP `/Discover` 请求结构与响应”“Apple 身份验证结果”；自签 TLS 成功或不含 Apple 校验记录只说明传输层连通，不等于 Apple Discover 身份验证通过。
+- 仍需实验区分：iOS 在 TCP/TLS/Discover 之后是否才把 S3 纳入原生 UI；BLE 角色/载荷是否影响展示；匿名 `flags=136` 还是当前真实接收者 `flags=111611`、4500/TTL、NSEC 记录组合才是 UI 必需；以及 iPhone 型号/iOS 构建号的记录。
+- 可进一步核对：对 iPhone 查询的 Known-Answer 做抑制判断（当前仅解析和记录、仍会应答）；决定是否补充 IPv4 A 查询策略；评估查询应答与 AWDL Echo 调度共用信道 6 的时延（诊断轮部分 Echo 组出现 2–5 ms 迟到，首轮 SYN 与多行 ESP_LOGI 同时出现，后续需压缩回调日志以降低干扰）。

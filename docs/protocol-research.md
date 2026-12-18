@@ -16,8 +16,11 @@
 
 ## 2026-12-18 原生发现观察
 
-- 已独立实现并实机发送匿名 Everyone 配置的 AirDrop mDNS 公告：服务 `_airdrop._tcp.local`，实例 `<12位十六进制>._airdrop._tcp.local`，SRV 目标 `s3bridge.local`、端口 8771，TXT `flags=136`，AAAA 为本机链路本地地址。公告作为 AWDL 承载的 IPv6 组播 UDP 发送，UDP 校验和经独立主机测试。
-- 目标 iPhone 在原生 AirDrop 面板打开时会发出 `_airdrop._tcp.local` mDNS 查询；本机解析到该查询并在 0–20 ms 内回送公告（驱动返回 `ESP_OK`）。同样已发出带 PTR/SRV/TXT 服务响应 TLV 的 MIF，并成功启动 Apple Continuity manufacturer data（`4c 00 05 12` ... version1、零短哈希）的 BLE 广播。但 iPhone 原生面板仍未把 S3 列为设备。下一步需对照 espDrop receiver-oracle/其他接收者在同一 iPhone 上的抓包，确认缺失字段、角色或身份层要求；本轮不把这些发送成功等同于发现成功。
+- 已独立实现并实机发送匿名 Everyone 配置的 AirDrop mDNS 公告：服务 `_airdrop._tcp.local`，实例 `<12位十六进制>._airdrop._tcp.local`，SRV 目标 `s3bridge.local`、端口 8771，TXT `flags=136`，AAAA 为本机链路本地地址。公告作为 AWDL 承载的 IPv6 组播 UDP 发送，UDP 校验和经独立主机测试。初轮另发带 PTR/SRV/TXT 服务响应 TLV 的 MIF，并启动 Apple Continuity manufacturer data（`4c 00 05 12` ... version1、零短哈希）BLE 广播。
+- **分层诊断轮（`m4a_run3_tcp.log` 与 `m4a_run2_phone.log`）已把结论从“发送成功”推进到 iOS 实际接受发现记录**：目标 iPhone `ea:93:60:95:eb:b3` 在 `_airdrop._tcp.local` PTR 查询的 Known-Answer 中回传本机 `f85b1b920e78._airdrop._tcp.local`（TTL 120，多轮重复）；随后直接查询本机实例的 TXT 两次（另一轮查询 SRV 与 `s3bridge.local` AAAA）；并在 +39.461 s 起向本机链路本地地址的 TCP 端口 8771 发起 SYN（诊断轮 46 个 SYN、13 个源端口，含重试）。mDNS 响应均由驱动 `ESP_OK` 提交，查询队列 0 丢弃，无解析错误或复位。这满足 M4-A/H1 的“iOS 发现并解析 S3 的 AirDrop DNS-SD 服务记录”。
+- **新发现的当前断点**：S3 尚无 AWDL 上的 TCP 监听，iPhone 的 SYN 没有收到 SYN-ACK，因此没有完成 TCP 三次握手、TLS ClientHello、`/Discover` 或后续应用层交互。iPhone 原生面板仍未把 S3 列为设备；M4-B/H2 与 M4-C/H3 仍未通过。
+- **真实 Apple 接收者对照（同轮被动抓取）**：iPhone 自身发出 `957afbe2b208._airdrop._tcp.local`，TXT `flags=111611`、TTL 4500、SRV 端口 8770、目标为 UUID `.local`，附加 NSEC(type 47)，并同时通告 `_services._dns-sd._udp.local PTR -> _airdrop._tcp.local`。本机仍使用 OpenDrop 历史匿名基线 `flags=136`/8771/TTL120；该基线已被当前 iPhone 接受并触发 TCP 尝试，但 TTL/TXT/端口/附加记录差异是否影响原生 UI 展示尚未知，不能直接等同于现代 Apple 接收者 profile。
+- **协议研究已知事实与未知**：本轮观测到 iPhone 使用标准 DNS-SD 多问查询、Known-Answer 抑制、PTR→实例 TXT/SRV 与主机 AAAA 解析、TCP 目的端口 8771；同时出现 `s3bridge.local` A(type 1) 查询，但 AWDL 路径为 IPv6 链路本地，本机没有 IPv4 A 记录且未伪造，仍收到 iPhone 对 IPv6 地址的 SYN。espDrop `d80c714` 的 receiver-oracle 使用自签实验证书与 `/Discover` 响应，但公开文档称原生 macOS discoverability 与后续 TLS 请求尚未硬件确认；因此不能把其代码或 self-signed TLS 连通等同于 iPhone 原生 UI 通过，也不能伪造 Apple 身份。下一步是在 AWDL 上接入真实 TCP 监听，随后分别验证 TLS 基础连通、明文 `/Discover` 请求及 Apple 身份验证边界。
 
 ## 后续协议证据
 

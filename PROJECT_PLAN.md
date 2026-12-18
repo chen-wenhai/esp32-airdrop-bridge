@@ -4,7 +4,7 @@
 **项目代号：** S3-AirDrop-Bridge\
 **文档版本：** V1.3\
 **制定日期：** 2026年12月9日\
-**更新日期：** 2026年12月11日\
+**更新日期：** 2026年12月18日\
 **项目性质：** 开源协议研究 / 嵌入式无线通信实验 / 原型开发\
 **首期主控：** ESP32-S3\
 **开发策略：** 低成本、低速率、无完整文件存储、分阶段验证
@@ -556,7 +556,7 @@ https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/coexist
 
 ## 10.2 每个阶段必须留下的记录
 
-M0 已在 ESP32-S3-DevKitC-1 上通过烧录和串口验收。M1 已确认 iPhone 的 BLE 发现、GATT 读取和断开后重连，以及在 AP 单项和共存配置下下载测试附件。M2 已通过：M2.1 在信道 6 重复捕获解析 AWDL 同步帧；M2.2 动作帧发送调用三轮零失败；M2.3 经 `awdl_echo` 在目标 iPhone 上三轮收到一致可关联的 IPv6 Echo Reply。M3 已通过：USB 单项经 Chrome 保存附件、哈希校验和物理拔插恢复验证；USB 空载与下载并行各三轮均有匹配对端响应且下载完整、链路稳定。M4 已开始但尚未通过，诊断口径已修正为：底层 AWDL/IPv6 与 mDNS 报文收发取得实测进展，AirDrop 接收端应用层（TCP/TLS/Discover/Ask/Upload）尚未建立，iPhone 原生 UI 未显示；不能表述为 AirDrop 协议通信已成功。后续以 M4-A（H1 服务发现接受性）、M4-B（H2 接收端协议与身份/Discover 能力）、M4-C（H3 原生 UI）分别取证，不互相推断；主计划 M5–M7 定义不变。详细状态见 [实验日志](docs/experiment-log.md) 与 [实机验证矩阵](docs/awdl-validation.md)。
+M0 已在 ESP32-S3-DevKitC-1 上通过烧录和串口验收。M1 已确认 iPhone 的 BLE 发现、GATT 读取和断开后重连，以及在 AP 单项和共存配置下下载测试附件。M2 已通过：M2.1 在信道 6 重复捕获解析 AWDL 同步帧；M2.2 动作帧发送调用三轮零失败；M2.3 经 `awdl_echo` 在目标 iPhone 上三轮收到一致可关联的 IPv6 Echo Reply。M3 已通过：USB 单项经 Chrome 保存附件、哈希校验和物理拔插恢复验证；USB 空载与下载并行各三轮均有匹配对端响应且下载完整、链路稳定。M4 尚未通过：M4-A/H1 已在 2026-12-18 实机确认，iPhone 在 mDNS Known-Answer 中回传本机 `f85b1b920e78._airdrop._tcp.local` PTR、主动查询本机实例的 SRV/TXT 与 `s3bridge.local` AAAA，并向广告端口 8771 发起 TCP SYN，说明 iOS 已接收、解析并采纳 S3 的 DNS-SD 服务记录；M4-B/H2 尚未实现，AWDL 上没有 TCP 监听/TLS/Discover，8771 SYN 无 SYN-ACK，iPhone 原生面板仍未列出 S3，M4-C/H3 未通过。后续以 M4-B（真实监听、TLS 会话、Discover 与身份分层证据）为重点；不能将服务发现接受或 TLS 连通等同于 AirDrop 文件协议或原生 UI 通过，主计划 M5–M7 定义不变。详细状态见 [实验日志](docs/experiment-log.md) 与 [实机验证矩阵](docs/awdl-validation.md)。
 
 每次实验记录：
 

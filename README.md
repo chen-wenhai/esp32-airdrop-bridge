@@ -2,9 +2,9 @@
 
 研究 ESP32-S3 能否独立接收 iPhone 原生 AirDrop，并通过 USB CDC-NCM 网卡将文件以 HTTP 流式传给 Windows 上的 Edge 或 Chrome。目标是离线运行，Windows 无需无线网卡，桥接设备仅使用有界 RAM 缓冲。
 
-现有固件提供 BLE 广播和只读 GATT、Wi-Fi SoftAP 和 HTTP 状态页、BLE/Wi-Fi 共存、独立的被动 Wi-Fi 帧计数，以及按观察到的 AWDL 对端信道计划发送 IPv6 Echo 探测的 `awdl_echo` 实验。状态页可流式下载 64 KiB 模拟文件。USB CDC-NCM 网卡已在 Windows 11 实机枚举，并通过 Chrome 保存附件与物理拔插恢复验证；USB 工程可选在同一固件中启用 AWDL Echo，并行验证结果见下。`awdl_airdrop` 实验已实测 AWDL/IPv6、mDNS 公告/应答、MIF 内嵌服务记录与 BLE 广播；**AirDrop 接收端应用层（TCP/TLS/Discover/Ask/Upload）尚未建立**，iPhone 原生面板未列出 S3，不能表述为 AirDrop 协议通信已成功。原生发现与文件接收按分层假设继续研究。
+现有固件提供 BLE 广播和只读 GATT、Wi-Fi SoftAP 和 HTTP 状态页、BLE/Wi-Fi 共存、独立的被动 Wi-Fi 帧计数，以及按观察到的 AWDL 对端信道计划发送 IPv6 Echo 探测的 `awdl_echo` 实验。状态页可流式下载 64 KiB 模拟文件。USB CDC-NCM 网卡已在 Windows 11 实机枚举，并通过 Chrome 保存附件与物理拔插恢复验证；USB 工程可选在同一固件中启用 AWDL Echo，并行验证结果见下。`awdl_airdrop` 实验已实测 AWDL/IPv6、mDNS 公告/应答、MIF 内嵌服务记录与 BLE 广播；**最新实机已确认 iPhone 接收并缓存本机 PTR、主动查询本机实例 SRV/TXT/AAAA，并向 8771 发起 TCP SYN**，证明服务发现被 iOS 接受并进入连接阶段。**AirDrop 接收端应用层（TCP 监听/TLS/Discover/Ask/Upload）尚未建立**，8771 SYN 无 SYN-ACK，iPhone 原生面板未列出 S3，不能表述为 AirDrop 协议通信已成功。原生发现与文件接收按分层假设继续研究。
 
-ESP32-S3-DevKitC-1 已通过烧录和串口验证。iPhone 已验证 BLE 读取和重连，以及热点单项和共存配置下的测试附件下载。AWDL 已验证被动接收；`awdl_tx` 发送调用三轮零失败；`awdl_echo` 的 M2.3 双向 IPv6 三轮收到真实 Echo Reply 并已通过。M3 也已通过：USB 单项经 Chrome 下载、哈希校验与拔插恢复验证；USB 空载三轮 16/15/19 个匹配回复；USB 下载并行三轮 18/14/18 个匹配回复，下载前/中/后均有回复且每轮 4 次附件全部哈希匹配。M4 进行中：发现固件能收发 AirDrop mDNS、回显服务记录并启动 BLE 广播，但原生 iPhone 列表未出现设备，M4 尚未通过。详见 [实验日志](docs/experiment-log.md)。
+ESP32-S3-DevKitC-1 已通过烧录和串口验证。iPhone 已验证 BLE 读取和重连，以及热点单项和共存配置下的测试附件下载。AWDL 已验证被动接收；`awdl_tx` 发送调用三轮零失败；`awdl_echo` 的 M2.3 双向 IPv6 三轮收到真实 Echo Reply 并已通过。M3 也已通过：USB 单项经 Chrome 下载、哈希校验与拔插恢复验证；USB 空载三轮 16/15/19 个匹配回复；USB 下载并行三轮 18/14/18 个匹配回复，下载前/中/后均有回复且每轮 4 次附件全部哈希匹配。M4 进行中：M4-A 已实机确认 iPhone 缓存 S3 的 PTR、继续查询本机实例 SRV/TXT/AAAA 并向 8771 发起 TCP SYN；M4-B 因尚未实现 AWDL 上 TCP 监听/TLS/Discover 而未通过，原生 iPhone 列表仍未出现设备。详见 [实验日志](docs/experiment-log.md)。
 
 ## 运行现有 SoftAP 共存实验
 
@@ -34,7 +34,7 @@ idf.py --version
 | [wifi_raw_frame](experiments/wifi_raw_frame/README.md) | 固定信道被动统计管理帧和数据帧 |
 | [awdl_tx](experiments/awdl_tx/README.md) | 固定信道发送受控 AWDL 动作帧并保留被动接收 |
 | [awdl_echo](experiments/awdl_echo/README.md) | 按对端 MIF 时钟与信道计划发送 MIF/NS/ICMPv6 Echo 并匹配回包 |
-| [awdl_airdrop](experiments/awdl_airdrop/README.md) | M4 发现尝试：AirDrop mDNS、MIF 内嵌服务记录与 BLE 广播（iPhone UI 未发现） |
+| [awdl_airdrop](experiments/awdl_airdrop/README.md) | M4 发现实验：AirDrop mDNS、MIF 内嵌服务记录与 BLE 广播；已实测 iPhone 缓存并后续查询本机记录、向 8771 发起 SYN（TCP/TLS 未实现，UI 未发现） |
 | [usb_ncm](experiments/usb_ncm/README.md) | 验证 Windows 经原生 USB 网卡访问状态页和下载附件 |
 
 上述配置共用 `firmware/` 下的 ESP-IDF 工程。构建产物和本地配置各自保存在 `firmware/build/esp32s3/<实验名>/`。

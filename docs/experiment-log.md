@@ -213,6 +213,21 @@
 
 - 证据纪律：不以 H1 某子项成功推断 H2 或 H3，不以 H2 建立推断 UI 必然展示；驱动返回、对端接收、协议解析、TLS、Discover、身份验证、UI 分别记录。涉及 Apple 私有身份机制仅使用合法取得的测试设备身份与公开协议资料，不伪造 Apple 身份。详细分层表见 [S3 实机验证矩阵](awdl-validation.md) 的 M4 章节。
 
+## 2026-12-18 · M4-A 服务发现被 iPhone 接受；断点定位到 TCP 8771 无监听
+
+- 审计与对照：复核项目 `awdl_airdrop_ble` 实现并对照公开 espDrop `d80c714`、OpenDrop 及本机 M4 日志。espDrop 的 BLE `0x4c 00 05` 零短哈希记录是发送端唤醒接收端的 profile，不是“接收端被 iPhone 列出”的证明；其 receiver-oracle 自签 TLS `/Discover` 同样未被原生 macOS/iPhone UI 硬件确认。当前项目 MIF 内嵌 TXT 空记录与 espDrop `awdl_tx.c` 一致；本机 mDNS 公告布局与参考一致。旧 `awdl_echo.c` 要求 UDP 数据报 IPv6 payload ≥48 B，会丢弃最小 37 B DNS PTR 查询（8 B UDP + 37 B DNS = 45 B），本轮已修复。
+- 代码改动：`airdrop_advert` 新增有界 `parse_message`（完整问题与 PTR/SRV/TXT/AAAA/未知记录、压缩指针、Known-Answer、TXT 多字符串拼接、截断/越界/循环指针拒绝）、按记录掩码构造应答（PTR/SRV/TXT/AAAA/ANY；标准 mDNS 与 RFC 6762 §6.7 旧式单播事务 ID、问题复制、TTL≤10、去 cache-flush）、`extract_mdns_udp` 最小长度校验；`awdl_echo` 使用 4 深度请求队列、定向应答、完整 `AWDL-MDNS-RX/Q/RR/QUERY/REPLY` 日志、`AWDL-MDNS-SUMMARY` 和只读 `AWDL-TCP-RX`。发现实验从 80 改为 500 组窗口。诊断轮 mDNS 响应仍使用匿名基线 `flags=136`、端口 8771、TTL 120。
+- 主机与构建：直接以 GCC 8.1 C11 `-Wall -Wextra -Wpedantic -Werror` 运行全部 6 个 C 主机测试（含扩展后的 `test_airdrop_advert`）与 1 个 Python HTTP 测试，7/7 通过；HTTP 测试需完整权限以绕过 DSH 沙箱临时目录 ACL。ESP-IDF v6.1.1 交叉编译 `awdl_airdrop_ble` 零告警，镜像 1,037,232 B（0xfd3b0），应用分区余 49%，COM5 烧录并哈希校验通过。运行时可用堆初值 165,284 B、最低 163,856 B、最大内部连续块 122,880 B（BLE + 500 组诊断队列）。
+- 第一轮诊断 `m4a_run2_phone.log`（80 组旧窗口，用户确认 iPhone 解锁亮屏、AirDrop 前景）：+1.521 s iPhone `ea:93:60:95:eb:b3` 发来 qd=4/an=4 查询，包含 `_airdrop._tcp.local` PTR 及 `s3bridge.local` A；+28.78 s 再次 PTR；80 组于 +80.151 s 完成（`AWDL-ECHO-DONE groups=80`，前 80 s 摘要 queries=2/replies_ok=2/dropped=0）；+87.521 s iPhone 主动查询 `f85b1b920e78._airdrop._tcp.local` SRV 与 `s3bridge.local` AAAA（qd=2/an=0），本机按 `mask=0xa` 应答 `ESP_OK`；+91.71 s 再查 PTR。这证明后续解析查询确实来自 iPhone，但该轮尚未观测 TCP。
+- 第二轮诊断 `m4a_run3_tcp.log`（500 组，115 s 采集；用户重新解锁并保持 AirDrop 面板前台）：
+  - +30.591 s 起选中 iPhone `ea:93:60:95:eb:b3`（RSSI −30 dBm）。整轮收到 101 个匹配 Echo Reply；mDNS 解析 malformed=0、队列 dropped=0、6 个匹配查询均 `driver=ESP_OK`；无复位、看门狗、栈溢出。采集结束于 115 s，早于 500 组完成，故没有终结 SUMMARY，统计由事件日志汇总。
+  - **iPhone 已缓存本机服务记录**：+39.521 s、+40.571 s、+43.721 s、+48.941 s 等查询的 Known-Answer/answer 段回传 `_airdrop._tcp.local PTR -> f85b1b920e78._airdrop._tcp.local`，自 +40.571 s 起 TTL 为 120（本机公告 TTL），与另一台接收者 `957afbe2b208` TTL 4500 同列。+39.551 s、+40.621 s、+43.771 s、+49.001 s 本机对 PTR 查询以 mask 0x1 应答，`driver=ESP_OK`、dns=239 B、frame=327 B。
+  - **iPhone 继续解析本机实例**：+40.571 s 查询中同时含 `s3bridge.local` A(type 1，本机无 IPv4 A 记录，未匹配)；+41.611 s 与 +42.651 s 直接查询 `f85b1b920e78._airdrop._tcp.local` TXT，本机各以 mask 0x4 定向应答 `ESP_OK`。结合第一轮 +87.521 s 的 SRV+AAAA 查询，iOS 已读取 PTR/SRV/TXT/AAAA 链路并继续解析。
+  - **iPhone 发起 TCP 连接尝试**：+39.461 s 首包 `AWDL-TCP-RX src_port=62754 dst_port=8771 flags=0xc2 seq=1188432249 ack=0 bytes=0`；+39.561 s 源端口 62755 第二个 flags 0xc2；随后同端口 flags 0x02 重试。至 +110.771 s 共 46 个 SYN 段，全部目的端口 8771，来自 13 个源端口 `62754,62755,62756,62757,62759,62761,62762,62763,62764,62766,62767,62768,62769`；没有非 SYN 的后续段。S3 当前未实现 AWDL TCP 监听，因此没有 SYN-ACK、TLS ClientHello、`/Discover` 或 HTTP 请求；这 46 个 SYN 仅证明 iPhone 侧发起连接且帧到达 S3 接收路径，不代表三次握手或 AirDrop 应用层通信成功。
+  - **真实 iPhone 对照公告**：+31.211 s/+34.281 s/+37.401 s 等收到同一 iPhone 的 mDNS response，实例 `957afbe2b208._airdrop._tcp.local`，TXT `flags=111611`、SRV/TXT class cache-flush、TTL 4500、SRV 端口 8770、目标 `bf4bd853-4470-45b4-aa2b-beada5b7ab3e.local`，并含 `_services._dns-sd._udp.local PTR -> _airdrop._tcp.local` 与额外 type 47(NSEC) 记录。它揭示当前 iOS 的真实 TTL/TXT/端口与历史匿名基线（136/8771/TTL120）不同；本轮不修改广告 profile，也不由 flags 差异推断 UI 通过。
+- **判定：M4-A/H1 服务发现接受性达成（mDNS/DNS-SD 层面）**：严格证据为 iPhone 将本机 PTR 放入 Known-Answer、主动查询本机实例 TXT 与主机 AAAA/SRV，并向 S3 地址的 8771 发 TCP SYN。此前“尚无 iPhone 发起 TCP 记录”的诊断口径已被本轮取代。M4-B/H2 尚未实现，直接断点是 AWDL 上没有 TCP 监听/SYN-ACK；M4-C/H3 原生 UI 仍未通过。未进入 TLS、Discover、身份验证、Ask 或 Upload；不将后续阶段任何结论前推。
+- 证据保留在工作区：`m4a_run1.log`（未见 AWDL 对端）、`m4a_run2_phone.log`、`m4a_run3_tcp.log` 及构建/烧录日志；未纳入版本库。iPhone 的具体型号与 iOS 构建号仍未采集。
+
 ## 记录模板
 
 | 项目 | 记录 |

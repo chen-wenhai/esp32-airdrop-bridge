@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-18 · M4-A 实机确认服务发现被接受，断点定位到 TCP 监听
+
+- 完善独立实现的 mDNS 发现层：完整解析问题与 PTR/SRV/TXT/AAAA 记录、压缩名与已知答案；按查询类型定向应答（PTR/SRV/TXT/AAAA/ANY 掩码），支持标准组播/QU 应答和 RFC 6762 旧式单播事务 ID、问题回显与 TTL 上限；修复旧实现会丢弃最小 37 字节 `_airdrop._tcp.local` PTR 查询（IPv6/UDP 负载 45 字节）的阈值错误。
+- `awdl_airdrop_ble` 增加 `AWDL-MDNS-RX/Q/RR/QUERY/REPLY` 与 `AWDL-TCP-RX` 分层日志及汇总；发现实验改为 500 组窗口，查询队列 4 深度，并保留 BLE Continuity 广播。全部 7 项主机测试通过，固件在 ESP-IDF v6.1.1 下零告警构建，镜像 1,037,232 字节，应用分区剩余 49%，COM5 烧录哈希校验通过。
+- **实机确认 H1/M4-A 服务发现接受性**：iPhone `ea:93:60:95:eb:b3` 在 mDNS 查询的 Known-Answer 中回传本机 `f85b1b920e78._airdrop._tcp.local` PTR（TTL 120），主动查询本机实例的 TXT，并在前一轮查询本机实例的 SRV 与 `s3bridge.local` AAAA。说明 iPhone 不仅收到，而且解析、缓存并继续解析了 S3 的 DNS-SD 记录；不再是“仅驱动返回成功”或“对端是否接受未知”。
+- **实机定位 M4-B 断点**：iPhone 向 S3 链路本地地址的 TCP 端口 8771 发起 46 个 SYN（来自 13 个源端口，含重试），当前固件没有 AWDL 上的 TCP 监听，因此无 SYN-ACK、无 TLS、无 `/Discover`。原生 AirDrop 面板仍未列出 S3，M4 未通过；下一步在 AWDL 上实现真实 TCP 监听和带自签实验证书的 TLS/Discover 接收端，不将 TLS 连通或 HTTP 200 等同于 Apple 身份验证或原生 UI 通过。
+
 ## 2026-12-18 · 修正 M4 诊断口径并拆分分层验证假设
 
 - 正式修正表述：不是 AirDrop 协议通信已成功而 UI 不显示；当前是底层 AWDL/IPv6、mDNS 报文收发取得实测进展，AirDrop 接收端应用层（TCP/TLS/Discover/Ask/Upload）尚未建立，原生 UI 未显示。缺少 TLS 服务不能单独用来断言 UI 不显示的直接原因。
