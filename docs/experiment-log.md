@@ -198,6 +198,21 @@
 - 当前能够确认的边界：mDNS 公告/查询应答在 AWDL 上可收发、Wi-Fi/UDP 校验和与组帧已主机验证、MIF 内嵌 AirDrop 服务响应已发送、BLE Apple Continuity 广播已启动、与 Echo Reply/NA 共存正常；不能确认 iPhone 应用层接受该服务为可显示接收者。待比较的方向包括 mDNS TXT/flags 与身份字段、BLE 角色/载荷、MIF 服务响应压缩格式、是否需实现 TLS `/Discover` 的服务身份或进一步原生发现准入行为。
 - 保留的串口证据在工作区：`awdl_airdrop_run1.log`–`run6.log`、`awdl_airdrop_ble_run1.log`（含栈溢出/看门狗诊断）与 `awdl_airdrop_ble_run2.log`（最终稳定否定结果），未纳入版本库。
 
+## 2026-12-18 · M4 诊断口径修正与分层验证计划
+
+- 正式修正此前容易产生的误读：**目前不是「AirDrop 协议通信成功但原生 UI 不显示」，而是「底层网络发现已取得实测进展，AirDrop 接收端应用层尚未建立」**。只实现了 AWDL/IPv6 Echo 链路、mDNS 公告与应答发送、DNS-SD/MIF 记录与 BLE 广播；未实现 AirDrop TCP 服务、TLS 会话、`/Discover`、`/Ask` 或 `/Upload`。没有观察到 iPhone 发起任何 AirDrop TCP/TLS 请求；过去记录的 HTTP 200 是 USB NCM 上本机状态页与演示附件下载，与 AirDrop 无关。
+- 缺少 TCP/TLS 服务端只能说明无法完成后续 AirDrop 协议交互，**不能仅据此断言它就是 UI 不显示的直接原因**。当前不能区分三种情况：iOS 在 mDNS/DNS-SD 阶段未接受设备；接受了服务公告但未加入展示候选；或需要进一步的设备身份/服务状态验证。
+- 保留的真实实测成果：AWDL 双向 IPv6 Echo Reply 三轮通过；IPv6 Neighbor Advertisement 正常；最终 M4 运行 80/80 公告帧驱动返回 `ESP_OK`、识别到 iPhone 11 次匹配 mDNS 查询、9 次应答提交驱动（同 tick 重复查询合并）、查询到应答 0–20 ms。严格结论仅到「ESP-IDF 驱动接受发送」，尚未证明对端收到、解析或采纳；M4 原生 UI 未通过。
+- 下一阶段不再盲目增加 mDNS 字段，而是建立能独立验证每层状态的接收端实验平台。为不与主计划里程碑 M5（文件接收）、M6（浏览器流式保存）、M7（最终联调）编号冲突，采用以下 M4 子阶段与假设：
+
+| 子阶段 | 假设 | 验证边界与当前状态 |
+| --- | --- | --- |
+| M4-A（H1）服务发现接受性 | iOS 能发现并解析 S3 的 AirDrop DNS-SD 服务记录 | 区分 ESP32 发送成功 / iPhone 收到 / iPhone 解析 / iPhone 后续相关记录请求。目前仅发送与查询到达有证据，iPhone 是否收到解析未知。下一步记录完整 QNAME/QTYPE/来源、单播位与后续 SRV/TXT/AAAA 交互，并在手机侧确认 BLE 广播可见性和接收者角色。 |
+| M4-B（H2）接收端协议能力 | S3 具备完成 AirDrop 接收端身份验证与 Discover 交互的能力 | 当前未实现。研究并实现 AWDL 上 TCP 监听、TLS 会话、Discover 数据结构、身份验证/证书要求；分别记录实验证书 TLS 连通与 Apple 身份验证结果，不把 TLS 握手成功视为 Discover 身份验证成功。 |
+| M4-C（H3）原生 UI 验证 | 满足系统发现条件后 iOS 将 S3 纳入原生 AirDrop 设备列表 | 当前未显示。按时间线分别记录 BLE 观察、mDNS 查询/后续交互、TCP 尝试、TLS 会话、Discover 请求、原生 UI 记录；仅用户面板明确显示 S3 时 H3 通过。 |
+
+- 证据纪律：不以 H1 某子项成功推断 H2 或 H3，不以 H2 建立推断 UI 必然展示；驱动返回、对端接收、协议解析、TLS、Discover、身份验证、UI 分别记录。涉及 Apple 私有身份机制仅使用合法取得的测试设备身份与公开协议资料，不伪造 Apple 身份。详细分层表见 [S3 实机验证矩阵](awdl-validation.md) 的 M4 章节。
+
 ## 记录模板
 
 | 项目 | 记录 |

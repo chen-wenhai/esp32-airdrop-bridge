@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-18 · 修正 M4 诊断口径并拆分分层验证假设
+
+- 正式修正表述：不是 AirDrop 协议通信已成功而 UI 不显示；当前是底层 AWDL/IPv6、mDNS 报文收发取得实测进展，AirDrop 接收端应用层（TCP/TLS/Discover/Ask/Upload）尚未建立，原生 UI 未显示。缺少 TLS 服务不能单独用来断言 UI 不显示的直接原因。
+- 将下一阶段拆为 H1/H2/H3，并映射为本项目 M4-A（服务发现接受性）、M4-B（接收端协议与身份/Discover 能力）、M4-C（原生 UI）三个子阶段，保持主计划 M5–M7 定义不变。
+- 更新 README、项目计划书、验证矩阵、实验日志与 awdl_airdrop 说明，明确驱动成功、对端接收、解析、TLS、Discover、身份验证与 UI 展示的证据边界。
+
 ## 2026-12-18 · M4 原生 AirDrop 发现尝试（未通过）
 
 - 新增独立实现的 `airdrop_advert`（匿名 Everyone mDNS 公告与查询解析）、AWDL IPv6/UDP 组帧/UDP 校验和、MIF 内嵌 AirDrop PTR/SRV/TXT 服务响应、`awdl_airdrop` 发现配置及可选 NimBLE BLE Continuity `0x05` 广播；新增/扩展主机测试全部通过。

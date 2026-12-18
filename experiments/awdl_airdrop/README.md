@@ -2,6 +2,8 @@
 
 目标：让目标 iPhone 的原生 AirDrop 面板列出 ESP32-S3。本目录是 2026-12-18 的发现尝试，当前**未通过 iPhone 原生 UI 发现**，不要把日志中的公告发送成功等同于发现成功。
 
+> 2026-12-18 诊断口径修正：本实验只覆盖底层 AWDL/IPv6 与 mDNS/DNS-SD 报文收发以及 BLE 广播；**AirDrop 接收端 TCP/TLS/Discover 应用层尚未建立**。缺少 TLS 服务足以阻止后续 AirDrop 交互，但现有证据尚不能单独证明它就是 UI 不显示的直接原因。下一步按 [实机验证矩阵](../../docs/awdl-validation.md) 的 M4-A（H1 发现接受性）、M4-B（H2 接收端协议与身份能力）、M4-C（H3 原生 UI）分别验证。
+
 ## 固件行为
 
 基于已通过的 `awdl_echo` 窗口调度和 `awdl_link` MIF 构造，额外启用：
