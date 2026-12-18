@@ -1,6 +1,6 @@
 # S3 实机验证矩阵
 
-分别验证 S3 与 iPhone 的双向 AWDL 链路，以及 Windows 经 USB 网卡下载，再验证两条链路能否同时工作。实机已完成 M0、M1 无线基线、M2.1 被动接收、**M2.3 双向 IPv6**（三轮 20/19/18 个匹配 Echo Reply）与 **M3 USB 单项及并行**：Chrome 真实保存 64 KiB 附件并哈希匹配、物理拔插后恢复；A 基线三轮 20/19/18；B USB 空载三轮 16/15/19；C USB 下载三轮 18/14/18，每轮 4 次完整下载均哈希匹配且下载前/中/后均有回复。**M4 进行中但未通过**：2026-12-18 实机确认 M4-A/H1——iPhone 在 mDNS Known-Answer 中回传本机 PTR、主动查询本机实例 SRV/TXT/AAAA，并向 8771 发起 TCP SYN；M4-B/H2 已取得阶段进展——实验接收端完成 TCP 三次握手、TLS 1.2 自签实验会话并解出 iPhone 的明文 `POST /Discover HTTP/1.1`（`User-Agent: AirDrop/1.0`、`Transfer-Encoding: chunked`）。最终固件已实现 chunked 请求体完整解码与匿名 200 binary plist 响应，但该响应闭环未在实机复验；Apple 身份验证、`/Ask`、`/Upload` 与原生 UI 均未通过，iPhone 原生面板仍未列出 S3。不能表述为「AirDrop 协议通信已成功，只是 UI 不显示」。 [实验日志](experiment-log.md)
+分别验证 S3 与 iPhone 的双向 AWDL 链路，以及 Windows 经 USB 网卡下载，再验证两条链路能否同时工作。实机已完成 M0、M1 无线基线、M2.1 被动接收、**M2.3 双向 IPv6**（三轮 20/19/18 个匹配 Echo Reply）、**M3 USB 单项及并行**，以及 M4 的多层阶段结果：M3 中 Chrome 真实保存 64 KiB 附件并哈希匹配、物理拔插后恢复；A 基线三轮 20/19/18；B USB 空载三轮 16/15/19；C USB 下载三轮 18/14/18，每轮 4 次完整下载均哈希匹配且下载前/中/后均有回复。**M4 尚未按当前最终固件通过**：M4-A/H1 已实机确认 iPhone 在 Known-Answer 回传本机 PTR、继续查询实例 SRV/TXT/AAAA 并向 8771 发起 TCP SYN；M4-B/H2 实验接收端完成 TCP 三次握手、TLS 1.2 自签实验会话并解出明文 `POST /Discover HTTP/1.1`（`User-Agent: AirDrop/1.0`、`Transfer-Encoding: chunked`）；M4-C/H3 有两轮用户正面观察——在“M4-B 第二轮验证”与“M4-B 最终轮采集”两次测试中，iPhone 原生 AirDrop UI 均出现 `s3bridge`。**但这两轮使用的是较早的实验固件变体（第二轮日志无新 TLS/HTTP 完成，最终轮是提前 200 后 RST 的旧版），当前 HEAD 最终固件（chunked 解码器，0xd7ae0）尚未在实机复验 UI 展示**；因此两次观察证明特定实验构建可被 iPhone 列出，不证明当前代码仍能显示，也不证明完整 Discover 200 响应被采纳、Apple 身份验证、`/Ask`、`/Upload` 或文件接收通过。 [实验日志](experiment-log.md)
 
 ## 测试准备
 
@@ -56,9 +56,9 @@ USB 单项和 M2.3 均通过后，使用同一个 AWDL 探测程序、iPhone 和
 
 C1 第 12 组在并行下载负载下发送时点迟到 1,165 µs，仍被驱动接受并收到对应 Echo Reply；其余观测迟到均较小。B/C 每轮启动期仅见固定的 2 MB 镜像头/16 MB 实物 Flash 与 TinyUSB 默认描述符提示，无运行时错误。M3 里程碑通过，详细时间戳、JSON、串口日志与浏览器结果为 2026-12-18 记录，见 [实验日志](experiment-log.md)。
 
-## M4 · 原生 AirDrop 发现与接收端协议（进行中，未通过）
+## M4 · 原生 AirDrop 发现与接收端协议（进行中，当前最终固件尚未通过验收）
 
-目标：用户自己的 iPhone 在原生 AirDrop 面板中看到 ESP32-S3，并能明确指认其名称。截至 2026-12-18 尚未出现该 UI 结果。
+目标：用户自己的 iPhone 在原生 AirDrop 面板中看到 ESP32-S3，并能明确指认其名称。**2026-12-18 用户确认：在“M4-B 第二轮验证”和“M4-B 最终轮采集”两次测试中，iPhone 原生 AirDrop UI 都出现了 `s3bridge`。** 这是 H3 的两次正面用户观察，但对应的是较早的实验固件变体；**当前 HEAD 最终固件尚未在实机复验 UI 展示，因此 M4-C 对当前固件的验收与主里程碑 M4 尚未通过。** 下一步应先烧录当前最终固件复验原生 UI，再继续完整响应/身份/文件接收研究。早期 M4-A 发现诊断轮当时未见 UI 的历史记录保留于下文，不再代表最新状态。
 
 2026-12-18 已做工作与实测：[awdl_airdrop 实验](../experiments/awdl_airdrop/README.md) 在 `awdl_echo` 调度上加入匿名 `_airdrop._tcp.local` mDNS 公告（PTR/SRV/TXT flags=136/AAAA）、查询解析与低延迟应答、MIF 内嵌 PTR/SRV/TXT 服务记录、BLE Continuity `0x05` 广播。最终稳定运行 90 秒：80/80 公告帧与 Echo 组驱动 OK，目标 iPhone 的 11 次 mDNS 查询产生 9 次即时应答、57 个 Echo Reply，无复位/看门狗；但用户确认 iPhone AirDrop 面板始终未出现 `s3bridge` 或类似提示。修复了过程中实际暴露的 `awdl_echo` 栈溢出（5,120→10,240 B）与 mDNS 应答任务忙等看门狗（`pdMS_TO_TICKS(1)==0`→`vTaskDelay(1)`）。
 
@@ -81,27 +81,27 @@ C1 第 12 组在并行下载负载下发送时点迟到 1,165 µs，仍被驱动
 - **TCP 三次握手与 TLS 1.2 已建立**：`m4b_run1_tls.log` 中 iPhone 与旧版服务器有 2 次完整 `AIRDROP-TLS-CONNECTED`（connection 3 源端口 62683；connection 9 源端口 62697），均为 `TLSv1.2 / TLS-ECDHE-RSA-WITH-AES-256-GCM-SHA384`、`peer_cert_bytes=0`；但当时服务器最后一段 TLS flight 发送延迟，iPhone 随后 RST，未发送 HTTP。76 个网络出站帧均 `ESP_OK`、无复位/看门狗。
 - **入站 AirDrop 请求已解出**：`m4b_run4_scheduled.log`（同步窗口批量发送 + `TCP_NODELAY` + 随机实例 `f04bf69356c7`）中，iPhone 从源端口 62780 连接 8771；服务器时钟 +47.654 s 报 `AIRDROP-TLS-CONNECTED`（`TLSv1.2`、同 cipher、自签实验证书、未请求客户端证书），+48.624 s 解出 `POST /Discover HTTP/1.1`、`User-Agent: AirDrop/1.0`、`Connection: close`、`Transfer-Encoding: chunked`。该轮 6/6 mDNS 应答 `ESP_OK`、71 个 Echo Reply、24/24 网络出站帧 `ESP_OK`，最低可用堆 153,984 B、最大内部连续块 131,072 B，无复位/看门狗。
 - **完整响应闭环未证实**：产生 `m4b_run4_scheduled.log` 的固件收到 HTTP 头即返回 200 并关闭，未读取 chunked 请求体，最终本机以 RST 结束；iPhone 是否采纳 158 B 响应、是否继续 `/Ask` 均未知。随后已实现有界 chunked 解码（8 KiB，读至零块后再应答）并编译入最终固件；后续 `m4b_run5_discover.log` 等轮次因 AWDL 可发送窗口与 RSA 签名就绪时刻错位，未再次达到 `AIRDROP-TLS-CONNECTED`，因此**最终 chunked 解码与完整 200 应答仅有构建证据，无实机闭环证据**。
-- **身份与 UI 边界**：公开自签实验证书已足以让该 iPhone 完成 TLS 1.2 并发送明文 `/Discover`，但未验证 Apple 身份/证书约束，未出现 `/Ask`、`/Upload` 或文件传输，原生 UI 未获得列出 S3 的确认。多轮表明当前原型在 AWDL 单信道固定窗口下的 TCP/TLS 握手可靠性仍受发送时序限制；一次成功不等于可重复通过。
+- **身份与 UI 边界（经用户确认更新，附当前固件限制）**：公开自签实验证书已足以让该 iPhone 完成 TLS 1.2 并发送明文 `/Discover`，但未验证 Apple 身份/证书约束，未出现 `/Ask`、`/Upload` 或文件传输。**用户随后确认：M4-B 第二轮验证（`m4b_run2_fast.log`）与最终轮采集（`m4b_run4_scheduled.log`）两次测试中，iPhone 原生 UI 都出现了 `s3bridge`**。第二轮日志使用固定实例 `f85b1b920e78`、低延迟直发变体，2/2 mDNS 应答、93 个 Echo Reply，但**没有新的 `AIRDROP-TLS-CONNECTED` 或 HTTP 请求**（仅 1 个来自旧源端口 57477 的 flags `0x19` 段）；最终轮使用新随机实例 `f04bf69356c7` 并完成 TLS 1.2 + 入站 `/Discover`，但该轮仍是收到头部即提前发 200 并 RST 的旧版。**两次 UI 观察均非当前 HEAD 最终固件**：最终固件随后仅完成构建/启动检查，后续轮次未再次完成 TLS 握手，也没有 UI 展示确认。因此 UI 展示不能归因于“完整 200 响应被接受”，不能断言自签证书是展示的必要或充分条件，也不能推断当前代码仍会显示；可能与 mDNS、缓存或实验接收端状态有关，展示触发时点与所需协议层未知。多轮也表明该原型在 AWDL 单信道固定窗口下的 TCP/TLS 握手可靠性仍受发送时序限制。
 
-**判定：** M4-B/H2 为**阶段进展、尚未完成**——TCP 监听/SYN-ACK、TLS 1.2 基础会话与入站 `/Discover` 请求已实机打通；完整 Discover 请求体解码后的 200 响应是否被 iPhone 接受、Apple 身份验证、`/Ask`/`/Upload` 与可重复性均未验证。M4-C/H3 未通过，M4 整体仍未通过。
+**判定：** M4-B/H2 为**阶段进展、尚未完成**——TCP 监听/SYN-ACK、TLS 1.2 基础会话与入站 `/Discover` 请求已实机打通；完整 Discover 请求体解码后的 200 响应是否被 iPhone 接受、Apple 身份验证、`/Ask`/`/Upload` 与可重复性均未验证。**M4-C/H3 有两轮实验固件的用户正面观察（原生 UI 出现 `s3bridge`），但当前 HEAD 最终固件尚未复验 UI 展示，故当前固件的 H3 验收与主里程碑 M4 尚未通过。** 下一步先复验当前最终固件的 UI 展示，再推进 M4-B 完整响应闭环与身份研究；M5 文件接收仍未开始。
 
 ### 修正后的诊断状态（2026-12-18）
 
 - **不再使用的表述**：「已经实现 AirDrop 协议通信，只是 iOS UI 不显示」。目前有 TCP 三次握手、TLS 1.2 自签实验会话与入站 `/Discover` 明文请求，但没有完整 Discover 响应被采纳的证据、没有 `/Ask`/`/Upload` 或文件传输；曾出现的本机 HTTP 200 由 S3 实验服务发出，不能据此推断 iPhone 接受。Windows 经 USB 访问的状态页 200 与 AirDrop 应用层无关。
-- **准确表述**：M4-A/H1 已实测确认；M4-B/H2 已打通到“iPhone 通过自签 TLS 1.2 发来 `POST /Discover`”，但完整 chunked 请求体解析、200 响应接受、Apple 身份验证和 `/Ask` 未证实；M4-C/H3 未通过，原生列表未确认展示 S3。M4 未通过。
-- **不能过度推断**：早期“iOS 在 mDNS/DNS-SD 阶段即未接受设备”的假设已被 Known-Answer 与后续查询否定。自签证书完成 TLS 并触发 `/Discover` 也不等于 Apple 身份验证通过或 UI 必然展示；仍需在完整 Discover 响应被接受后，区分展示逻辑与身份/服务状态验证要求。
+- **准确表述**：M4-A/H1 已实测确认；M4-B/H2 已打通到“iPhone 通过自签 TLS 1.2 发来 `POST /Discover`”，但完整 chunked 请求体解析、200 响应接受、Apple 身份验证和 `/Ask` 未证实；M4-C/H3 有两轮实验固件的用户正面观察（原生 UI 出现 `s3bridge`），但当前 HEAD 最终固件尚未复验，M4 尚未按当前固件通过。
+- **不能过度推断**：早期“iOS 在 mDNS/DNS-SD 阶段即未接受设备”的假设已被 Known-Answer 与后续查询否定。UI 出现在第二轮（该轮日志无新 TLS 完成）与最终轮（TLS + 入站 `/Discover`），说明不能把 UI 展示简单归因于 TLS/Discover 响应接受；也不能由自签 TLS 或 UI 出现推断 Apple 身份验证通过，更不能把较早实验变体的 UI 观察外推到当前最终固件。仍需区分 mDNS、缓存、TLS/Discover 与身份/展示逻辑的各自贡献，并复验当前固件。
 
 | 层级 | 当前实测状态 | 严格结论 |
 | --- | --- | --- |
 | BLE | 非连接 Continuity `0x05` 广播启动并运行 120 秒；最终轮无错误 | 驱动/协议栈启动成功；尚未验证接收者角色、iPhone 端接收与采集情况 |
 | AWDL | Echo Reply（M2.3 三轮 20/19/18；M4 中 75/57 等）与 Neighbor Advertisement 成功 | 链路与 IPv6 单播可达 |
 | mDNS | 初轮识别查询并应答；分层诊断轮 iPhone Known-Answer 回传本机 PTR，并直接查询本机实例 SRV/TXT/AAAA；6/6 应答驱动 `ESP_OK`、0 丢弃 | **已证明 iPhone 收到、解析、缓存并继续解析本机记录**；仅“驱动接受发送”仍是更弱证据 |
-| DNS-SD | PTR/SRV/TXT/AAAA 报文及 MIF 内嵌 PTR/SRV/TXT 已发送；本机 flags=136、端口 8771；同期真实 iPhone 公告 flags=111611、端口 8770、TTL 4500 | iOS 已接受本机服务用于后续解析与连接尝试；原生 UI 仍未展示 |
+| DNS-SD | PTR/SRV/TXT/AAAA 报文及 MIF 内嵌 PTR/SRV/TXT 已发送；本机 flags=136、端口 8771；同期真实 iPhone 公告 flags=111611、端口 8770、TTL 4500 | iOS 已接受本机服务用于后续解析与连接尝试；后续 M4-B 两次测试的实验变体中原生 UI 已出现 `s3bridge`，当前最终固件待复验 |
 | TCP | `awdl_airdrop_tls` 实现 AWDL ESP-NETIF 与 8771 监听；`m4b_run4_scheduled.log` 中 iPhone 源端口 62780 与 S3 完成三次握手并进入 TLS；早期只读轮曾无监听 | **已实机建立 TCP 连接**；但多轮握手完成率受 AWDL 窗口/签名时序影响，可靠性有限 |
 | TLS | 自签实验证书完成 TLS 1.2（run1 两次、run4 一次），cipher `TLS-ECDHE-RSA-WITH-AES-256-GCM-SHA384`，未请求客户端证书 | **传输层 TLS 会话已建立**；不是 Apple 身份验证，未验证 UI/Ask 所需证书或身份条件 |
 | Discover | `m4b_run4_scheduled.log` 解出 `POST /Discover HTTP/1.1`、`User-Agent: AirDrop/1.0`、`Transfer-Encoding: chunked`；旧版提前发 200 后 RST，最终 chunked 解码器未获实机复验 | **入站请求已解出；完整请求体→200 响应的接受闭环待验证** |
 | Ask / Upload | 未实现 | 未进入文件传输 |
-| 原生 UI | 用户多轮确认未显示 `s3bridge`、AirDrop Code 或类似提示 | 发现目标尚未实现 |
+| 原生 UI | 用户确认 M4-B 第二轮验证与最终轮采集两次测试中，iPhone 原生 AirDrop UI 都出现 `s3bridge`；两轮均为较早实验固件变体，当前 HEAD 最终固件未复验；早期 M4-A 诊断轮当时未见 | **特定实验构建可被列出；当前最终固件 M4-C/H3 尚未通过，M4 未验收** |
 
 ### 分层验证计划：M4-A / M4-B / M4-C
 
@@ -111,13 +111,13 @@ C1 第 12 组在并行下载负载下发送时点迟到 1,165 µs，仍被驱动
 | --- | --- | --- | --- | --- |
 | M4-A · 服务发现接受性 | H1：iOS 能发现并解析 S3 的 AirDrop DNS-SD 服务记录 | ESP32 发送响应成功 / iPhone 收到 / iPhone 成功解析 DNS-SD / iPhone 后续继续请求相关记录 / iPhone 发起 TCP | **达成**：iPhone Known-Answer 携带本机 PTR TTL 120，后续查询本机实例 TXT/SRV 与主机 AAAA，并向 8771 发 SYN。BLE 侧可见性/角色未独立验证，不影响该 H1 结论 | 保留完整 QNAME/QTYPE/QTXT/原因与 Known-Answer 日志；与真实 Apple 接收者（flags=111611/8770/TTL4500）对照 |
 | M4-B · 接收端协议能力 | H2：S3 具备完成 AirDrop 接收端身份验证和 Discover 交互的能力 | AWDL 上 TCP 监听 / TLS 会话 / Discover 请求与响应的数据结构 / 设备身份与证书要求 | **阶段进展、未完成**：TCP 监听/SYN-ACK、TLS 1.2 自签实验会话、入站 `/Discover` 明文请求已实机打通；完整 chunked 请求体解码与 200 响应接受未实机闭环，Apple 身份验证未验证，`/Ask`/`/Upload` 未实现 | 在成功 TLS 会话中验证 chunked 解码、完整 200 响应被接受及后续请求；评估握手时序可靠性；分别报告 TLS 与 Apple 身份验证结果，不将 TLS 连通等同身份通过 |
-| M4-C · 原生 UI 验证 | H3：满足系统发现条件后，iOS 将 S3 纳入原生 AirDrop 设备列表 | BLE 观察 / mDNS 查询及后续交互 / TCP 尝试 / TLS 会话 / Discover 请求 / UI 设备记录 | 目前仍无 UI 列出 S3 的确认；已观察到 mDNS→TCP→TLS 1.2→入站 `/Discover` 请求；完整响应采纳与展示逻辑未验证 | 逐层记录六类事件的时间线；仅在用户原生面板明确出现并指认 S3 时判通过 |
+| M4-C · 原生 UI 验证 | H3：满足系统发现条件后，iOS 将 S3 纳入原生 AirDrop 设备列表 | BLE 观察 / mDNS 查询及后续交互 / TCP 尝试 / TLS 会话 / Discover 请求 / UI 设备记录 | **两次正面观察，当前最终固件尚未通过**：用户确认第二轮验证与最终轮采集两次测试中原生 UI 均出现 `s3bridge`，但两轮均为较早实验变体——第二轮无新 TLS/HTTP 完成（固定实例、2/2 mDNS 应答），最终轮为新随机实例 TLS 1.2 + 入站 `/Discover` 且旧版提前 200/RST。当前 HEAD 最终固件（chunked 解码器）未复验 UI；展示触发与缓存/协议层关系仍需研究 | 先烧录当前最终固件复验并保留用户 UI 记录与对应串口日志；之后验证完整 Discover 响应被接受、`/Ask`、`/Upload` 与文件接收 |
 
 证据纪律：不因 ESP32 驱动返回 `ESP_OK` 推断对端接受；不因 H1 某子项成功推断 H2 或 H3；不因 TLS 握手成功推断 Apple Discover 身份验证成功；不因 H2 基础设施建立推断 UI 必然展示。涉及 Apple 私有身份机制，只以合法取得的测试设备身份与公开协议资料为边界，不以伪造 Apple 身份为目标。
 
 ## 结果判定
 
-- USB 单项和 A 至 C 通过后，进入 M4 原生发现和 M5 文件接收。
+- M4 尚未按当前最终固件通过：M4-A 已达成，M4-B 为阶段进展（TCP/TLS 1.2 与入站 `/Discover` 请求已打通），M4-C 有两次较早实验固件的用户正面 UI 观察但当前 HEAD 最终固件尚未复验。下一步先烧录当前最终固件复验原生 UI 展示，再继续完整 Discover 响应闭环、Apple 身份验证与 `/Ask`/`/Upload` 研究；M5 文件接收仍未开始。
 - USB 单项失败时，按设备枚举、IP 地址、HTTP 下载逐层定位。USB 单项和 A 通过而 B 或 C 可重复失败时，对比匹配响应、USB 链路、下载耗时与可用堆，定位并行负载下的故障。
 - A 已确认而 B 未通过时，按 TCP SYN/SYN-ACK、TLS 握手、`/Discover` 请求与响应、Apple 身份验证逐层定位。先完成实验证书下的 TLS/Discover 基础连通，文件接收协议留在后续阶段。
 
