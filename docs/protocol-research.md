@@ -14,6 +14,11 @@
 
 [ESP-IDF v5.5.6 Wi-Fi 头文件](https://github.com/espressif/esp-idf/blob/v5.5.6/components/esp_wifi/include/esp_wifi.h) · [v5.5 S3 Wi-Fi 指南](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-guides/wifi.html) · [espDrop 网络适配源码](https://github.com/Krydix/espDrop/blob/d80c71432e5e56ce0a6c8e1e9b2171d5028483ae/core/src/awdl_netif.c) · [espDrop 接收研究](https://github.com/Krydix/espDrop/blob/main/docs/receive-flow.md)
 
+## 2026-12-18 原生发现观察
+
+- 已独立实现并实机发送匿名 Everyone 配置的 AirDrop mDNS 公告：服务 `_airdrop._tcp.local`，实例 `<12位十六进制>._airdrop._tcp.local`，SRV 目标 `s3bridge.local`、端口 8771，TXT `flags=136`，AAAA 为本机链路本地地址。公告作为 AWDL 承载的 IPv6 组播 UDP 发送，UDP 校验和经独立主机测试。
+- 目标 iPhone 在原生 AirDrop 面板打开时会发出 `_airdrop._tcp.local` mDNS 查询；本机解析到该查询并在 0–20 ms 内回送公告（驱动返回 `ESP_OK`）。同样已发出带 PTR/SRV/TXT 服务响应 TLV 的 MIF，并成功启动 Apple Continuity manufacturer data（`4c 00 05 12` ... version1、零短哈希）的 BLE 广播。但 iPhone 原生面板仍未把 S3 列为设备。下一步需对照 espDrop receiver-oracle/其他接收者在同一 iPhone 上的抓包，确认缺失字段、角色或身份层要求；本轮不把这些发送成功等同于发现成功。
+
 ## 后续协议证据
 
 | 待验证项 | 需要留下的证据 |

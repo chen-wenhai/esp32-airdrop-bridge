@@ -187,6 +187,17 @@
 - **M3 判定：通过。** USB 单项已由 Chrome 真实保存与物理拔插恢复补齐；A 独立基线三轮均有匹配回复；B 空载三轮均有匹配回复且 USB 最终保持 200；C 下载三轮均同时满足“下载前、下载期间、下载后有关联回复”“下载期间有 Echo Request 发出”“每轮至少一个完整附件长度与 SHA-256 匹配”，且最终 USB HTTP 仍为 200、无异常复位。组合固件相对单用途 M2.3 固件的最大内部连续块由 245,760 B 降至 204,800 B，最低可用堆由约 278–280 KB 降至约 243–245 KB，但仍留有充足余量并保持稳定。按矩阵判定，现已满足进入 M4 原生 AirDrop 发现与后续接收协议实现的前置条件；尚未开始 M4。
 - 证据文件位于会话工作区：`M3_B1.json`–`M3_B3.json`、`M3_C1.json`–`M3_C3.json` 及其 `_serial.log`；浏览器结果为 `browser_download_result.txt`，落盘附件在 `browser_download_out/s3-bridge-demo.bin`。未纳入版本库。
 
+## 2026-12-18 · M4 原生 AirDrop 发现尝试（未通过）
+
+- 在已通过的 `awdl_echo` 调度上独立实现并通过主机测试：`airdrop_advert`（匿名 Everyone mDNS 公告与查询解析）、AWDL IPv6/UDP 组帧与 UDP 校验和、MIF 内嵌 PTR/SRV/TXT AirDrop 服务响应、可选的 NimBLE Apple Continuity BLE 广播。新增 `test_airdrop_advert` 并扩展 `test_awdl_data`、`test_awdl_link`，全部主机测试通过。
+- 第一版 Wi-Fi-only 发现固件 `awdl_airdrop`：主机名 `s3bridge`、端口 8771、flags 136、服务 ID `f85b1b920e78`、80 组；mDNS 公告 239 字节/DNS，802.11 帧 327 字节。首次采集 App 自动选中弱邻居且 36 秒内只发 22 组；复测选中目标 iPhone `ea:93:60:95:eb:b3`（−24 dBm）连发公告但无查询，用户确认 UI 不出现。
+- 加入 MIF 内嵌 PTR/SRV/TXT（MIF 292 → 387 字节）后，日志出现 iPhone 的 `AWDL-MDNS-QUERY wanted=1 unicast=0`。首个公开版本在约第 35 组检测到 `***ERROR*** A stack overflow in task awdl_echo`，随后多次 `rst:0xc (RTC_SW_CPU_RST)`；将任务栈从 5,120 提高到 10,240 字节后修复。修复版单次运行稳定完成 80 组：107/107 广告驱动 OK、95 个 Echo Reply、7 次查询、5 次应答（应答仍延迟到下一组约 1 秒），用户仍看不到设备。
+- 改为独立 `mdns_responder` 任务收到查询后立即回应：驱动返回 OK，查询到应答延迟降到 0–20 ms，室内目标 iPhone 的 9 次查询全部收到应答；随后发现 `pdMS_TO_TICKS(1)` 在默认 100 Hz tick 下为 0，导致高优先级任务忙等，日志出现 `task_wdt: Task watchdog got triggered ... IDLE0`。改为 `vTaskDelay(1)` 后修复。
+- 最后加入 BLE：`ble_airdrop_start(120000)` 启动 NimBLE 非连接旧式广播，22 字节 manufacturer data（`4c 00 05 12` + 8 零 + version 1 + 零短哈希与尾字节）。编译为 `awdl_airdrop_ble` 镜像 1,030,816 字节、分区余 49%、零警告。最终 90 秒采集（`awdl_airdrop_ble_run2.log`）：BLE 日志 `advertising Apple AirDrop Everyone profile for 120000 ms`，目标 iPhone 对端出现过 −28 dBm 并保持 AWDL 响应；80/80 广告帧、80/80 MIF+NS+Echo 均驱动 OK，11 次匹配 mDNS 查询得到 9 次应答（同 tick 到达的重复查询合并），57 个 Echo Reply，`AWDL-ECHO-DONE groups=80`；整轮无复位、无栈溢出、无看门狗、无运行错误。最低可用堆 176,688 B、最大内部连续块 139,264 B（启用 NimBLE/共存后的低点）。
+- 用户在 iPhone 解锁亮屏、AirDrop 面板保持前台并靠近开发板的多轮尝试中确认：**始终没有出现 `s3bridge`、`s3bridge.local`、AirDrop Code 或其它 S3 设备提示**，仍能看到附近其他设备。因此 M4 未通过，不标记完成。
+- 当前能够确认的边界：mDNS 公告/查询应答在 AWDL 上可收发、Wi-Fi/UDP 校验和与组帧已主机验证、MIF 内嵌 AirDrop 服务响应已发送、BLE Apple Continuity 广播已启动、与 Echo Reply/NA 共存正常；不能确认 iPhone 应用层接受该服务为可显示接收者。待比较的方向包括 mDNS TXT/flags 与身份字段、BLE 角色/载荷、MIF 服务响应压缩格式、是否需实现 TLS `/Discover` 的服务身份或进一步原生发现准入行为。
+- 保留的串口证据在工作区：`awdl_airdrop_run1.log`–`run6.log`、`awdl_airdrop_ble_run1.log`（含栈溢出/看门狗诊断）与 `awdl_airdrop_ble_run2.log`（最终稳定否定结果），未纳入版本库。
+
 ## 记录模板
 
 | 项目 | 记录 |

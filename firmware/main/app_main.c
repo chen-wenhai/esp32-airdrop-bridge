@@ -22,6 +22,9 @@
 #if CONFIG_BRIDGE_MODE_AWDL_ECHO
 #include "awdl_echo.h"
 #endif
+#if CONFIG_BRIDGE_BLE_AIRDROP
+#include "ble_airdrop.h"
+#endif
 #if CONFIG_BRIDGE_MODE_AP || CONFIG_BRIDGE_MODE_COEXIST
 #include "http_server.h"
 #endif
@@ -67,6 +70,9 @@ void app_main(void)
         .max_groups = CONFIG_BRIDGE_AWDL_ECHO_GROUPS,
     };
     ESP_ERROR_CHECK(awdl_echo_start(&echo_config, echo_mac));
+#if CONFIG_BRIDGE_BLE_AIRDROP
+    ESP_ERROR_CHECK(ble_airdrop_start(CONFIG_BRIDGE_BLE_AIRDROP_DURATION_MS));
+#endif
 #endif
 
     while (true) {

@@ -45,6 +45,16 @@ size_t awdl_build_neighbor_solicitation(uint8_t *frame, size_t capacity,
                                         const uint8_t self_mac[6], const uint8_t target_mac[6],
                                         uint16_t wifi_sequence, uint16_t awdl_sequence);
 
+// Builds a non-QoS AWDL data frame carrying an IPv6 UDP datagram with a
+// computed UDP checksum. The whole 802.11 frame is written to `frame`.
+size_t awdl_build_ipv6_udp_frame(uint8_t *frame, size_t capacity,
+                                 const uint8_t self_mac[6], const uint8_t destination_mac[6],
+                                 const uint8_t source_ip[16], const uint8_t destination_ip[16],
+                                 uint16_t source_port, uint16_t destination_port,
+                                 uint8_t hop_limit, uint16_t wifi_sequence,
+                                 uint16_t awdl_sequence, const uint8_t *payload,
+                                 size_t payload_length);
+
 // Parses one AWDL data frame (non-QoS, QoS, or first A-MSDU subframe).
 bool awdl_parse_data(const uint8_t *frame, size_t length, awdl_data_t *data);
 

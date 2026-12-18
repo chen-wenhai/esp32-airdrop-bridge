@@ -2,13 +2,18 @@
 
 #include <string.h>
 
+#include "sdkconfig.h"
 #include "awdl_data.h"
 #include "awdl_link.h"
+#if CONFIG_BRIDGE_AIRDROP_ADVERTISE
+#include "airdrop_advert.h"
+#endif
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 static const char *TAG = "awdl_echo";
@@ -17,7 +22,7 @@ enum {
     WINDOW_GUARD_US = 4000,
     DATA_GAP_MS = 2,
     PEER_STALE_US = 5000000,
-    ECHO_TASK_STACK = 5120,
+    ECHO_TASK_STACK = 10240,
     ECHO_TASK_PRIORITY = 5,
 };
 
@@ -36,6 +41,106 @@ typedef struct {
 
 static portMUX_TYPE echo_lock = portMUX_INITIALIZER_UNLOCKED;
 static echo_context_t echo;
+
+#if CONFIG_BRIDGE_AIRDROP_ADVERTISE
+typedef struct {
+    char service_id[13];
+    uint8_t ipv6[16];
+    bool query_pending;
+    bool query_unicast;
+    uint8_t query_mac[6];
+    uint8_t query_ip[16];
+    uint16_t query_port;
+    uint32_t queries_received;
+    uint32_t announcements;
+    uint32_t responses;
+} advert_state_t;
+
+static advert_state_t advert;
+static uint8_t advert_dns[512];
+static uint8_t advert_frame[AWDL_DATA_FRAME_MAX];
+static SemaphoreHandle_t advert_mutex;
+
+static esp_err_t transmit_advertisement(const uint8_t self_mac[6], bool unicast,
+                                        const uint8_t target_mac[6], const uint8_t target_ip[16],
+                                        uint16_t target_port, uint16_t *wifi_sequence,
+                                        uint16_t *awdl_sequence, size_t *frame_length,
+                                        size_t *dns_bytes_out)
+{
+    static const uint8_t multicast_mac[6] = {0x33, 0x33, 0x00, 0x00, 0x00, 0xfb};
+    static const uint8_t multicast_ip[16] = {
+        0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xfb,
+    };
+    const size_t dns_bytes = airdrop_advert_build_announcement(
+        advert_dns, sizeof(advert_dns), advert.service_id, CONFIG_BRIDGE_AIRDROP_HOSTNAME,
+        CONFIG_BRIDGE_AIRDROP_PORT, AIRDROP_ADVERT_FLAGS_ANONYMOUS, advert.ipv6);
+    *dns_bytes_out = dns_bytes;
+    if (dns_bytes == 0) {
+        *frame_length = 0;
+        return ESP_ERR_INVALID_SIZE;
+    }
+    const size_t length = awdl_build_ipv6_udp_frame(
+        advert_frame, sizeof(advert_frame), self_mac, unicast ? target_mac : multicast_mac,
+        advert.ipv6, unicast ? target_ip : multicast_ip, AIRDROP_ADVERT_MDNS_PORT,
+        unicast ? target_port : AIRDROP_ADVERT_MDNS_PORT, 255, (*wifi_sequence)++,
+        (*awdl_sequence)++, advert_dns, dns_bytes);
+    *frame_length = length;
+    if (length == 0) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    return esp_wifi_80211_tx(WIFI_IF_STA, advert_frame, (int)length, false);
+}
+
+static void mdns_responder_task(void *argument)
+{
+    (void)argument;
+    uint16_t wifi_sequence = 0x900;
+    uint16_t awdl_sequence = 0x900;
+    for (;;) {
+        bool answer = false;
+        bool answer_unicast = false;
+        uint8_t answer_mac[6] = {0};
+        uint8_t answer_ip[16] = {0};
+        uint8_t self_mac[6] = {0};
+        uint16_t answer_port = 0;
+        portENTER_CRITICAL(&echo_lock);
+        if (advert.query_pending) {
+            answer = true;
+            answer_unicast = advert.query_unicast;
+            memcpy(answer_mac, advert.query_mac, 6);
+            memcpy(answer_ip, advert.query_ip, 16);
+            answer_port = advert.query_port;
+            memcpy(self_mac, echo.self_mac, 6);
+            advert.query_pending = false;
+        }
+        portEXIT_CRITICAL(&echo_lock);
+        if (!answer) {
+            // At 100 Hz pdMS_TO_TICKS(1) is zero; always block for one tick
+            // so the idle task and BLE/Wi-Fi stacks keep running.
+            vTaskDelay(1);
+            continue;
+        }
+        xSemaphoreTake(advert_mutex, portMAX_DELAY);
+        size_t frame_length = 0;
+        size_t dns_bytes = 0;
+        const esp_err_t result = transmit_advertisement(
+            self_mac, answer_unicast, answer_mac, answer_ip, answer_port,
+            &wifi_sequence, &awdl_sequence, &frame_length, &dns_bytes);
+        xSemaphoreGive(advert_mutex);
+        portENTER_CRITICAL(&echo_lock);
+        if (result == ESP_OK) {
+            ++advert.responses;
+        }
+        const uint32_t received = advert.queries_received;
+        const uint32_t responses = advert.responses;
+        portEXIT_CRITICAL(&echo_lock);
+        ESP_LOGI(TAG, "AWDL-MDNS-REPLY unicast=%u frame=%u driver=%s queries=%lu responses=%lu",
+                 answer_unicast ? 1u : 0u, (unsigned)frame_length,
+                 esp_err_to_name(result), (unsigned long)received,
+                 (unsigned long)responses);
+    }
+}
+#endif
 
 static uint16_t get_be16(const uint8_t *p)
 {
@@ -171,6 +276,34 @@ void awdl_echo_observe_rx(const uint8_t *frame, size_t length, int rssi, uint64_
                 memcpy(reply_source, ipv6.source, 16);
             }
         }
+#if CONFIG_BRIDGE_AIRDROP_ADVERTISE
+        if (ipv6.next_header == 17 && data.payload_length >= 48 &&
+            get_be16(data.payload + 4) >= 48) {
+            const uint8_t *udp = data.payload + 40;
+            const uint16_t udp_length = get_be16(udp + 4);
+            if (get_be16(udp + 2) == AIRDROP_ADVERT_MDNS_PORT && udp_length >= 12 &&
+                (size_t)udp_length <= data.payload_length - 40) {
+                airdrop_mdns_query_t query;
+                if (airdrop_advert_parse_query(udp + 8, udp_length - 8, advert.service_id,
+                                               CONFIG_BRIDGE_AIRDROP_HOSTNAME, &query) &&
+                    query.wanted) {
+                    portENTER_CRITICAL(&echo_lock);
+                    ++advert.queries_received;
+                    if (!advert.query_pending || query.unicast) {
+                        advert.query_pending = true;
+                        advert.query_unicast = query.unicast;
+                        memcpy(advert.query_mac, data.source, 6);
+                        memcpy(advert.query_ip, ipv6.source, 16);
+                        advert.query_port = get_be16(udp);
+                    }
+                    portEXIT_CRITICAL(&echo_lock);
+                    ESP_LOGI(TAG, "AWDL-MDNS-QUERY wanted=1 unicast=%u from=%02x:%02x:%02x:%02x:%02x:%02x",
+                             query.unicast ? 1u : 0u, data.source[0], data.source[1],
+                             data.source[2], data.source[3], data.source[4], data.source[5]);
+                }
+            }
+        }
+#endif
     }
     portENTER_CRITICAL(&echo_lock);
     ++echo.counts.rx_data_frames;
@@ -278,13 +411,45 @@ static void echo_task(void *argument)
         wait_until_us(scheduled);
         const uint64_t actual = now_us();
 
+#if CONFIG_BRIDGE_AIRDROP_ADVERTISE
+        const awdl_mif_service_t mif_service = {
+            .service_id = advert.service_id,
+            .host_name = CONFIG_BRIDGE_AIRDROP_HOSTNAME,
+            .port = CONFIG_BRIDGE_AIRDROP_PORT,
+        };
+        const size_t mif_length = awdl_build_mif_frame_service(
+            mif_frame, sizeof(mif_frame), self_mac, &peer, actual, wifi_sequence++,
+            "s3-bridge", &mif_service);
+#else
         const size_t mif_length = awdl_build_mif_frame(mif_frame, sizeof(mif_frame), self_mac,
                                                        &peer, actual, wifi_sequence++, "s3-bridge");
+#endif
         const esp_err_t mif_result = mif_length == 0
             ? ESP_ERR_INVALID_SIZE
             : esp_wifi_80211_tx(WIFI_IF_STA, mif_frame, (int)mif_length, false);
         record_tx(true, false, mif_result);
 
+        vTaskDelay(pdMS_TO_TICKS(DATA_GAP_MS));
+#if CONFIG_BRIDGE_AIRDROP_ADVERTISE
+        size_t advert_length = 0;
+        size_t advert_dns_length = 0;
+        xSemaphoreTake(advert_mutex, portMAX_DELAY);
+        const esp_err_t advert_result = transmit_advertisement(
+            self_mac, false, NULL, NULL, 0, &wifi_sequence, &awdl_sequence, &advert_length,
+            &advert_dns_length);
+        xSemaphoreGive(advert_mutex);
+        portENTER_CRITICAL(&echo_lock);
+        if (advert_result == ESP_OK) {
+            ++advert.announcements;
+        }
+        portEXIT_CRITICAL(&echo_lock);
+        ESP_LOGI(TAG, "AWDL-ADVERT-TX group=%lu dns=%u frame=%u driver=%s "
+                      "host=%s port=%u flags=%u",
+                 (unsigned long)(groups + 1), (unsigned)advert_dns_length,
+                 (unsigned)advert_length, esp_err_to_name(advert_result),
+                 CONFIG_BRIDGE_AIRDROP_HOSTNAME, (unsigned)CONFIG_BRIDGE_AIRDROP_PORT,
+                 (unsigned)AIRDROP_ADVERT_FLAGS_ANONYMOUS);
+#endif
         vTaskDelay(pdMS_TO_TICKS(DATA_GAP_MS));
         const size_t ns_length = awdl_build_neighbor_solicitation(
             ns_frame, sizeof(ns_frame), self_mac, peer.mac, wifi_sequence++, awdl_sequence++);
@@ -348,9 +513,26 @@ esp_err_t awdl_echo_start(const awdl_echo_config_t *config, const uint8_t self_m
     echo.channel = config->channel;
     echo.max_groups = config->max_groups;
     echo.echo_identifier = identifier;
+#if CONFIG_BRIDGE_AIRDROP_ADVERTISE
+    advert = (advert_state_t){0};
+    airdrop_advert_service_id(self_mac, advert.service_id);
+    awdl_link_local_from_mac(self_mac, advert.ipv6);
+#endif
     echo.initialized = true;
     portEXIT_CRITICAL(&echo_lock);
 
+#if CONFIG_BRIDGE_AIRDROP_ADVERTISE
+    if (advert_mutex == NULL) {
+        advert_mutex = xSemaphoreCreateMutex();
+    }
+    if (advert_mutex == NULL ||
+        xTaskCreate(mdns_responder_task, "mdns_responder", 4096, NULL, 7, NULL) != pdPASS) {
+        portENTER_CRITICAL(&echo_lock);
+        echo.initialized = false;
+        portEXIT_CRITICAL(&echo_lock);
+        return ESP_ERR_NO_MEM;
+    }
+#endif
     if (xTaskCreate(echo_task, "awdl_echo", ECHO_TASK_STACK, NULL, ECHO_TASK_PRIORITY, NULL) != pdPASS) {
         portENTER_CRITICAL(&echo_lock);
         echo.initialized = false;
@@ -360,6 +542,11 @@ esp_err_t awdl_echo_start(const awdl_echo_config_t *config, const uint8_t self_m
     ESP_LOGI(TAG, "IPv6 echo probe started channel=%u target=%s groups=%lu id=0x%04x",
              (unsigned)config->channel, target_set ? config->target_mac : "auto",
              (unsigned long)config->max_groups, (unsigned)identifier);
+#if CONFIG_BRIDGE_AIRDROP_ADVERTISE
+    ESP_LOGI(TAG, "AirDrop advertiser active host=%s.local port=%u flags=%u service_id=%s",
+             CONFIG_BRIDGE_AIRDROP_HOSTNAME, (unsigned)CONFIG_BRIDGE_AIRDROP_PORT,
+             (unsigned)AIRDROP_ADVERT_FLAGS_ANONYMOUS, advert.service_id);
+#endif
     return ESP_OK;
 }
 

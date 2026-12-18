@@ -65,6 +65,18 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME awdl_link COMMAND test_awdl_link)
 
+add_executable(test_airdrop_advert test_airdrop_advert.c
+               "${awdl_dir}/airdrop_advert.c")
+target_include_directories(test_airdrop_advert PRIVATE "${awdl_dir}/include")
+set_target_properties(test_airdrop_advert PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_airdrop_advert PRIVATE /W4 /WX)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_airdrop_advert PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME airdrop_advert COMMAND test_airdrop_advert)
+
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(http_server_dir "../firmware/components/http_server")
 add_library(demo_download_host SHARED

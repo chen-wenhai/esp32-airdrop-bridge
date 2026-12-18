@@ -7,6 +7,7 @@ enum {
     LLC_HEADER_BYTES = 8,
     AWDL_DATA_HEADER_BYTES = 8,
     IPV6_HEADER_BYTES = 40,
+    UDP_HEADER_BYTES = 8,
     ICMPV6_HEADER_BYTES = 4,
     ICMPV6_ECHO_BYTES = 16,
     ICMPV6_NS_BYTES = 32,
@@ -114,12 +115,12 @@ static uint8_t *write_llc_and_awdl_header(uint8_t *cursor, uint16_t awdl_sequenc
 
 static uint8_t *write_ipv6_header(uint8_t *cursor, uint16_t payload_length,
                                   const uint8_t source[16], const uint8_t target[16],
-                                  uint8_t hop_limit)
+                                  uint8_t hop_limit, uint8_t next_header)
 {
     memset(cursor, 0, IPV6_HEADER_BYTES);
     cursor[0] = 0x60;
     put_be16(cursor + 4, payload_length);
-    cursor[6] = 58;
+    cursor[6] = next_header;
     cursor[7] = hop_limit;
     memcpy(cursor + 8, source, 16);
     memcpy(cursor + 24, target, 16);
@@ -143,7 +144,7 @@ size_t awdl_build_echo_request(uint8_t *frame, size_t capacity, const uint8_t se
     awdl_link_local_from_mac(target_mac, target_ip);
 
     uint8_t *icmp = write_llc_and_awdl_header(frame + IEEE80211_HEADER_BYTES, awdl_sequence);
-    icmp = write_ipv6_header(icmp, ICMPV6_ECHO_BYTES, source_ip, target_ip, 64);
+    icmp = write_ipv6_header(icmp, ICMPV6_ECHO_BYTES, source_ip, target_ip, 64, 58);
     icmp[0] = 128; // Echo Request.
     icmp[1] = 0;
     put_be16(icmp + 4, identifier);
@@ -170,7 +171,7 @@ size_t awdl_build_neighbor_solicitation(uint8_t *frame, size_t capacity,
     awdl_link_local_from_mac(target_mac, target_ip);
 
     uint8_t *icmp = write_llc_and_awdl_header(frame + IEEE80211_HEADER_BYTES, awdl_sequence);
-    icmp = write_ipv6_header(icmp, ICMPV6_NS_BYTES, source_ip, target_ip, 255);
+    icmp = write_ipv6_header(icmp, ICMPV6_NS_BYTES, source_ip, target_ip, 255, 58);
     icmp[0] = 135; // Neighbor Solicitation.
     icmp[1] = 0;
     memcpy(icmp + 8, target_ip, 16);
@@ -179,6 +180,49 @@ size_t awdl_build_neighbor_solicitation(uint8_t *frame, size_t capacity,
     memcpy(icmp + 26, self_mac, 6);
     put_be16(icmp + 2, icmpv6_checksum(source_ip, target_ip, icmp, ICMPV6_NS_BYTES));
     return NS_TOTAL_BYTES;
+}
+
+size_t awdl_build_ipv6_udp_frame(uint8_t *frame, size_t capacity,
+                                 const uint8_t self_mac[6], const uint8_t destination_mac[6],
+                                 const uint8_t source_ip[16], const uint8_t destination_ip[16],
+                                 uint16_t source_port, uint16_t destination_port,
+                                 uint8_t hop_limit, uint16_t wifi_sequence,
+                                 uint16_t awdl_sequence, const uint8_t *payload,
+                                 size_t payload_length)
+{
+    if (!frame || !self_mac || !destination_mac || !source_ip || !destination_ip ||
+        (!payload && payload_length != 0) || payload_length > 0xffff - UDP_HEADER_BYTES) {
+        return 0;
+    }
+    const size_t udp_length = UDP_HEADER_BYTES + payload_length;
+    const size_t total = IEEE80211_HEADER_BYTES + LLC_HEADER_BYTES + AWDL_DATA_HEADER_BYTES +
+                         IPV6_HEADER_BYTES + udp_length;
+    if (capacity < total || total > 0xffff) {
+        return 0;
+    }
+    memset(frame, 0, total);
+    write_wifi_data_header(frame, self_mac, destination_mac, wifi_sequence);
+    uint8_t *udp = write_llc_and_awdl_header(frame + IEEE80211_HEADER_BYTES, awdl_sequence);
+    udp = write_ipv6_header(udp, (uint16_t)udp_length, source_ip, destination_ip, hop_limit, 17);
+    put_be16(udp, source_port);
+    put_be16(udp + 2, destination_port);
+    put_be16(udp + 4, (uint16_t)udp_length);
+    put_be16(udp + 6, 0);
+    if (payload_length != 0) {
+        memcpy(udp + UDP_HEADER_BYTES, payload, payload_length);
+    }
+    uint32_t sum = 0;
+    sum = checksum_add(sum, source_ip, 16);
+    sum = checksum_add(sum, destination_ip, 16);
+    const uint8_t tail[8] = {0, 0, (uint8_t)(udp_length >> 8), (uint8_t)udp_length, 0, 0, 0, 17};
+    sum = checksum_add(sum, tail, sizeof(tail));
+    sum = checksum_add(sum, udp, udp_length);
+    uint16_t checksum = checksum_fold(sum);
+    if (checksum == 0) {
+        checksum = 0xffff;
+    }
+    put_be16(udp + 6, checksum);
+    return total;
 }
 
 static bool parse_msdu(const uint8_t *msdu, size_t length, awdl_data_t *data)

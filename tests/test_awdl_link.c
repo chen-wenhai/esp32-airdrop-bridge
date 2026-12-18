@@ -176,10 +176,85 @@ static void test_mif_rejects(void)
     assert(!awdl_parse_mif_peer(frame, length, -30, now, &parsed));
 }
 
+static void test_mif_airdrop_service(void)
+{
+    awdl_peer_t peer = make_peer();
+    uint8_t frame[AWDL_MIF_FRAME_MAX];
+    const awdl_mif_service_t service = {
+        .service_id = "f85b1b920e78",
+        .host_name = "s3bridge",
+        .port = 8771,
+    };
+    const size_t length = awdl_build_mif_frame_service(
+        frame, sizeof(frame), self_mac, &peer, 10429984, 1, "s3-bridge", &service);
+    assert(length == 387); // 292-byte base MIF + 87 + 8-byte host name.
+
+    // Service response TLVs start after the version TLV.
+    size_t pos = 292;
+    // PTR: type 2 TLV, value length 24, owner _airdrop._tcp.local (c0 07),
+    // record type 12, data length 15, instance [len=12][hex id][c0 00].
+    assert(frame[pos] == 2 && frame[pos + 1] == 24 && frame[pos + 2] == 0);
+    assert(frame[pos + 3] == 3 && frame[pos + 4] == 0); // owner length + 1.
+    assert(frame[pos + 5] == 0xc0 && frame[pos + 6] == 0x07);
+    assert(frame[pos + 7] == 12);
+    assert(frame[pos + 8] == 15 && frame[pos + 9] == 0);
+    assert(frame[pos + 12] == 0x0c);
+    assert(memcmp(frame + pos + 13, service.service_id, 12) == 0);
+    assert(frame[pos + 25] == 0xc0 && frame[pos + 26] == 0x00);
+    pos += 27;
+
+    // SRV: value length 39, owner is the instance name, record type 33,
+    // priority/weight zero, port 8771, target s3bridge + pointer c0 0c.
+    assert(frame[pos] == 2 && frame[pos + 1] == 39 && frame[pos + 2] == 0);
+    assert(frame[pos + 3] == 16 && frame[pos + 4] == 0);
+    assert(frame[pos + 5] == 0x0c && memcmp(frame + pos + 6, service.service_id, 12) == 0);
+    assert(frame[pos + 18] == 0xc0 && frame[pos + 19] == 0x07);
+    assert(frame[pos + 20] == 33);
+    assert(frame[pos + 21] == 17 && frame[pos + 22] == 0);
+    const size_t srv = pos + 25;
+    assert(frame[srv] == 0 && frame[srv + 1] == 0 && frame[srv + 2] == 0 && frame[srv + 3] == 0);
+    assert(frame[srv + 4] == 0x22 && frame[srv + 5] == 0x43);
+    assert(frame[srv + 6] == 8 && memcmp(frame + srv + 7, "s3bridge", 8) == 0);
+    assert(frame[srv + 15] == 0xc0 && frame[srv + 16] == 0x0c);
+    pos += 42;
+
+    // TXT: value length 23, record type 16, one empty string.
+    assert(frame[pos] == 2 && frame[pos + 1] == 23 && frame[pos + 2] == 0);
+    assert(frame[pos + 3] == 16 && frame[pos + 4] == 0);
+    assert(frame[pos + 5] == 0x0c && memcmp(frame + pos + 6, service.service_id, 12) == 0);
+    assert(frame[pos + 18] == 0xc0 && frame[pos + 19] == 0x07);
+    assert(frame[pos + 20] == 16);
+    assert(frame[pos + 21] == 1 && frame[pos + 22] == 0);
+    assert(frame[pos + 25] == 0);
+    pos += 26;
+    assert(pos == length);
+
+    // The parser still accepts the MIF as a valid peer observation.
+    awdl_peer_t parsed;
+    assert(awdl_parse_mif_peer(frame, length, -30, 10429984, &parsed));
+    assert(awdl_peer_usable(&parsed));
+
+    assert(awdl_build_mif_frame_service(frame, length - 1, self_mac, &peer, 10429984, 1,
+                                        "s3-bridge", &service) == 0);
+    awdl_mif_service_t bad = service;
+    bad.port = 0;
+    assert(awdl_build_mif_frame_service(frame, sizeof(frame), self_mac, &peer, 10429984, 1,
+                                        "s3-bridge", &bad) == 0);
+    bad = service;
+    bad.service_id = "short";
+    assert(awdl_build_mif_frame_service(frame, sizeof(frame), self_mac, &peer, 10429984, 1,
+                                        "s3-bridge", &bad) == 0);
+    bad = service;
+    bad.host_name = "bad host";
+    assert(awdl_build_mif_frame_service(frame, sizeof(frame), self_mac, &peer, 10429984, 1,
+                                        "s3-bridge", &bad) == 0);
+}
+
 int main(void)
 {
     test_schedule();
     test_mif_round_trip();
     test_mif_rejects();
+    test_mif_airdrop_service();
     return 0;
 }

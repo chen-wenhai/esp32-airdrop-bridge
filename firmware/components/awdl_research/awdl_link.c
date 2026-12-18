@@ -276,10 +276,46 @@ static void write_channel_plan(uint8_t *value, const awdl_channel_plan_t *plan)
     }
 }
 
-size_t awdl_build_mif_frame(uint8_t *frame, size_t capacity,
-                            const uint8_t self_mac[6], const awdl_peer_t *peer,
-                            uint64_t now_us, uint16_t wifi_sequence,
-                            const char *name)
+// AWDL service-response TLV type 2: DNS-style owner name, record type,
+// class/flags zero, then record data.
+static uint8_t *append_service_record(uint8_t *cursor, const uint8_t *owner,
+                                      size_t owner_length, uint8_t record_type,
+                                      const uint8_t *data, size_t data_length)
+{
+    const uint16_t value_length = (uint16_t)(2 + owner_length + 1 + 2 + 2 + data_length);
+    uint8_t *value = append_tlv(cursor, 2, value_length);
+    put_le16(value, (uint16_t)(owner_length + 1));
+    memcpy(value + 2, owner, owner_length);
+    value[2 + owner_length] = record_type;
+    put_le16(value + 3 + owner_length, (uint16_t)data_length);
+    put_le16(value + 5 + owner_length, 0);
+    memcpy(value + 7 + owner_length, data, data_length);
+    return cursor + TLV_HEADER_BYTES + value_length;
+}
+
+static bool service_label_valid(const char *label, size_t minimum, size_t maximum)
+{
+    if (!label) {
+        return false;
+    }
+    const size_t length = strlen(label);
+    if (length < minimum || length > maximum) {
+        return false;
+    }
+    for (size_t i = 0; i < length; ++i) {
+        const char c = label[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+size_t awdl_build_mif_frame_service(uint8_t *frame, size_t capacity,
+                                    const uint8_t self_mac[6], const awdl_peer_t *peer,
+                                    uint64_t now_us, uint16_t wifi_sequence,
+                                    const char *name, const awdl_mif_service_t *service)
 {
     if (!frame || !self_mac || !peer || !name || !awdl_peer_usable(peer) || now_us < peer->observed_us) {
         return 0;
@@ -291,6 +327,16 @@ size_t awdl_build_mif_frame(uint8_t *frame, size_t capacity,
     if (name_length == 0 || name_length > 31) {
         return 0;
     }
+    size_t service_bytes = 0;
+    size_t host_name_length = 0;
+    if (service) {
+        if (!service_label_valid(service->service_id, 12, 12) ||
+            !service_label_valid(service->host_name, 1, 31) || service->port == 0) {
+            return 0;
+        }
+        host_name_length = strlen(service->host_name);
+        service_bytes = 87 + host_name_length;
+    }
     uint64_t reference = 0;
     if (!sync_reference(peer, &reference) || now_us < reference) {
         return 0;
@@ -301,7 +347,8 @@ size_t awdl_build_mif_frame(uint8_t *frame, size_t capacity,
     const size_t required = MAC_HEADER_BYTES + ACTION_HEADER_BYTES +
                             (3 + 73) + (3 + ELECTION_V1_BYTES) + (3 + 41) +
                             (3 + ELECTION_V2_BYTES) + (3 + 11) + (3 + 9) +
-                            (3 + 4 + name_length) + (3 + 15) + (3 + VERSION_BYTES);
+                            (3 + 4 + name_length) + (3 + 15) + (3 + VERSION_BYTES) +
+                            service_bytes;
     if (capacity < required || required > AWDL_MIF_FRAME_MAX) {
         return 0;
     }
@@ -419,5 +466,42 @@ size_t awdl_build_mif_frame(uint8_t *frame, size_t capacity,
     value[1] = 1;
     cursor += 3 + VERSION_BYTES;
 
+    if (service) {
+        static const uint8_t owner[] = {0xc0, 0x07}; // _airdrop._tcp.local.
+        uint8_t instance[15];
+        instance[0] = 12;
+        memcpy(instance + 1, service->service_id, 12);
+        instance[13] = 0xc0;
+        instance[14] = 0x07;
+        uint8_t ptr_data[15];
+        memcpy(ptr_data, instance, sizeof(ptr_data));
+        ptr_data[14] = 0x00;
+        cursor = append_service_record(cursor, owner, sizeof(owner), 12, ptr_data,
+                                       sizeof(ptr_data));
+
+        uint8_t srv_data[9 + 31];
+        memset(srv_data, 0, sizeof(srv_data));
+        srv_data[4] = (uint8_t)(service->port >> 8);
+        srv_data[5] = (uint8_t)service->port;
+        srv_data[6] = (uint8_t)host_name_length;
+        memcpy(srv_data + 7, service->host_name, host_name_length);
+        srv_data[7 + host_name_length] = 0xc0;
+        srv_data[8 + host_name_length] = 0x0c;
+        cursor = append_service_record(cursor, instance, sizeof(instance), 33, srv_data,
+                                       7 + host_name_length + 2);
+
+        static const uint8_t empty_txt[] = {0};
+        cursor = append_service_record(cursor, instance, sizeof(instance), 16, empty_txt,
+                                       sizeof(empty_txt));
+    }
     return (size_t)(cursor - frame);
+}
+
+size_t awdl_build_mif_frame(uint8_t *frame, size_t capacity,
+                            const uint8_t self_mac[6], const awdl_peer_t *peer,
+                            uint64_t now_us, uint16_t wifi_sequence,
+                            const char *name)
+{
+    return awdl_build_mif_frame_service(frame, capacity, self_mac, peer, now_us,
+                                        wifi_sequence, name, NULL);
 }

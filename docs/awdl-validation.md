@@ -1,6 +1,6 @@
 # S3 实机验证矩阵
 
-分别验证 S3 与 iPhone 的双向 AWDL 链路，以及 Windows 经 USB 网卡下载，再验证两条链路能否同时工作。实机已完成 M0、M1 无线基线、M2.1 被动接收、**M2.3 双向 IPv6**（三轮 20/19/18 个匹配 Echo Reply）与 **M3 USB 单项及并行**：Chrome 真实保存 64 KiB 附件并哈希匹配、物理拔插后恢复；A 基线三轮 20/19/18；B USB 空载三轮 16/15/19；C USB 下载三轮 18/14/18，每轮 4 次完整下载均哈希匹配且下载前/中/后均有回复。矩阵判定已满足进入 M4 原生 AirDrop 发现的条件；M4/M5 等后续阶段尚未完成。 [实验日志](experiment-log.md)
+分别验证 S3 与 iPhone 的双向 AWDL 链路，以及 Windows 经 USB 网卡下载，再验证两条链路能否同时工作。实机已完成 M0、M1 无线基线、M2.1 被动接收、**M2.3 双向 IPv6**（三轮 20/19/18 个匹配 Echo Reply）与 **M3 USB 单项及并行**：Chrome 真实保存 64 KiB 附件并哈希匹配、物理拔插后恢复；A 基线三轮 20/19/18；B USB 空载三轮 16/15/19；C USB 下载三轮 18/14/18，每轮 4 次完整下载均哈希匹配且下载前/中/后均有回复。矩阵判定已满足进入 M4 的条件。**M4 已开始但未通过**：独立实现了 mDNS 公告/即时应答、MIF 内嵌服务响应与 BLE AirDrop 型广播，iPhone 能发来查询且本机应答驱动成功，但 iPhone 原生 AirDrop 面板始终未列出 S3；M5 及以后尚未完成。 [实验日志](experiment-log.md)
 
 ## 测试准备
 
@@ -57,6 +57,14 @@ USB 单项和 M2.3 均通过后，使用同一个 AWDL 探测程序、iPhone 和
 C1 第 12 组在并行下载负载下发送时点迟到 1,165 µs，仍被驱动接受并收到对应 Echo Reply；其余观测迟到均较小。B/C 每轮启动期仅见固定的 2 MB 镜像头/16 MB 实物 Flash 与 TinyUSB 默认描述符提示，无运行时错误。M3 里程碑通过，详细时间戳、JSON、串口日志与浏览器结果为 2026-12-18 记录，见 [实验日志](experiment-log.md)。
 
 ## 结果判定
+
+## M4 · 原生 AirDrop 发现（进行中，未通过）
+
+目标：用户自己的 iPhone 在原生 AirDrop 面板中看到 ESP32-S3，并能明确指认其名称。截至 2026-12-18 尚未出现该 UI 结果。
+
+2026-12-18 已做工作与实测：[awdl_airdrop 实验](../experiments/awdl_airdrop/README.md) 在 `awdl_echo` 调度上加入匿名 `_airdrop._tcp.local` mDNS 公告（PTR/SRV/TXT flags=136/AAAA）、查询解析与低延迟应答、MIF 内嵌 PTR/SRV/TXT 服务记录、BLE Continuity `0x05` 广播。最终稳定运行 90 秒：80/80 公告帧与 Echo 组驱动 OK，目标 iPhone 的 11 次 mDNS 查询产生 9 次即时应答、57 个 Echo Reply，无复位/看门狗；但用户确认 iPhone AirDrop 面板始终未出现 `s3bridge` 或类似提示。修复了过程中实际暴露的 `awdl_echo` 栈溢出（5,120→10,240 B）与 mDNS 应答任务忙等看门狗（`pdMS_TO_TICKS(1)==0`→`vTaskDelay(1)`）。
+
+判定：M4 未通过。需继续定位 iPhone 对发现记录的接受条件（服务/TXT/身份字段、BLE 接收者角色、MIF 内嵌记录格式或 TLS 发现响应），建议用同一 S3 与 iPhone 对照 espDrop receiver-oracle 并比较抓包。
 
 - USB 单项和 A 至 C 通过后，进入 M4 原生发现和 M5 文件接收。
 - USB 单项失败时，按设备枚举、IP 地址、HTTP 下载逐层定位。USB 单项和 A 通过而 B 或 C 可重复失败时，对比匹配响应、USB 链路、下载耗时与可用堆，定位并行负载下的故障。

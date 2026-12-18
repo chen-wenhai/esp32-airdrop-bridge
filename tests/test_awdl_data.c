@@ -263,6 +263,52 @@ static void test_ethernet(void)
     assert(awdl_build_echo_request(NULL, 96, self_mac, peer_mac, 1, 2, 3, 4) == 0);
 }
 
+static void test_udp_frame(void)
+{
+    uint8_t frame[AWDL_DATA_FRAME_MAX];
+    static const uint8_t payload[] = {1, 2, 3, 4, 5};
+    static const uint8_t multicast_mac[6] = {0x33, 0x33, 0, 0, 0, 0xfb};
+    static const uint8_t source_ip[16] = {
+        0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0xfa, 0x5b, 0x1b, 0xff, 0xfe, 0x92, 0x0e, 0x78,
+    };
+    static const uint8_t destination_ip[16] = {
+        0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xfb,
+    };
+    const size_t length = awdl_build_ipv6_udp_frame(
+        frame, sizeof(frame), self_mac, multicast_mac, source_ip, destination_ip, 5353, 5353,
+        255, 0x123, 0x42, payload, sizeof(payload));
+    assert(length == 93);
+    assert(frame[0] == 0x08 && memcmp(frame + 4, multicast_mac, 6) == 0);
+    assert(memcmp(frame + 10, self_mac, 6) == 0);
+    awdl_data_t data;
+    awdl_ipv6_t ipv6;
+    assert(awdl_parse_data(frame, length, &data));
+    assert(memcmp(data.destination, multicast_mac, 6) == 0);
+    assert(awdl_parse_ipv6(&data, &ipv6));
+    assert(ipv6.next_header == 17 && ipv6.hop_limit == 255);
+    assert(memcmp(ipv6.source, source_ip, 16) == 0);
+    assert(memcmp(ipv6.destination, destination_ip, 16) == 0);
+    const uint8_t *udp = data.payload + 40;
+    assert(be16(udp) == 5353 && be16(udp + 2) == 5353);
+    assert(be16(udp + 4) == 13);
+    assert(be16(udp + 6) != 0);
+    assert(memcmp(udp + 8, payload, sizeof(payload)) == 0);
+    // Independent one's complement check over IPv6 pseudo header and UDP.
+    uint32_t sum = 0;
+    sum = sum_bytes(sum, source_ip, 16);
+    sum = sum_bytes(sum, destination_ip, 16);
+    static const uint8_t tail[8] = {0, 0, 0, 13, 0, 0, 0, 17};
+    sum = sum_bytes(sum, tail, sizeof(tail));
+    sum = sum_bytes(sum, udp, 13);
+    while (sum >> 16) {
+        sum = (sum & 0xffffu) + (sum >> 16);
+    }
+    assert(sum == 0xffffu);
+    assert(awdl_build_ipv6_udp_frame(frame, 92, self_mac, multicast_mac, source_ip,
+                                     destination_ip, 5353, 5353, 255, 1, 2, payload,
+                                     sizeof(payload)) == 0);
+}
+
 int main(void)
 {
     test_link_local();
@@ -272,5 +318,6 @@ int main(void)
     test_qos_and_amsdu();
     test_rejects();
     test_ethernet();
+    test_udp_frame();
     return 0;
 }

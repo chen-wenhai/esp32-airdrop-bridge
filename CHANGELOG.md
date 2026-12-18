@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-18 · M4 原生 AirDrop 发现尝试（未通过）
+
+- 新增独立实现的 `airdrop_advert`（匿名 Everyone mDNS 公告与查询解析）、AWDL IPv6/UDP 组帧/UDP 校验和、MIF 内嵌 AirDrop PTR/SRV/TXT 服务响应、`awdl_airdrop` 发现配置及可选 NimBLE BLE Continuity `0x05` 广播；新增/扩展主机测试全部通过。
+- 发现并修复 `awdl_echo` 任务栈溢出（5,120→10,240 B）与 `mdns_responder` 的 `pdMS_TO_TICKS(1)==0` 看门狗忙等；最终固件在 90 秒内 80/80 广告与 Echo 组驱动 OK、目标 iPhone 11 次 mDNS 查询得到 9 次即时应答、57 个 Echo Reply、稳定无错误。
+- 用户在 iPhone 解锁亮屏、AirDrop 面板前台并靠近开发板的多次尝试中始终未看到 `s3bridge`/AirDrop Code，因此 M4 未通过；记录完整诊断和后续方向，更新 README、验证矩阵、实验日志、实验说明与计划书。
+
 ## 2026-12-18 · M3 USB 单项完成与并行工况通过
 
 - USB NCM 工程新增可选 `CONFIG_USB_NCM_AWDL_ECHO` 组合构建与默认配置；Wi-Fi 初始化容忍 USB 工程已创建 netif/default event loop。组合镜像在 ESP-IDF v6.1.1 下零警告编译、烧录校验通过。

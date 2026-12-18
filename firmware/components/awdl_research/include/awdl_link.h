@@ -6,7 +6,7 @@
 
 #define AWDL_MAX_CHANNELS 16
 #define AWDL_TU_US 1024UL
-#define AWDL_MIF_FRAME_MAX 384
+#define AWDL_MIF_FRAME_MAX 512
 
 typedef struct {
     uint8_t count;
@@ -64,6 +64,12 @@ typedef struct {
     uint8_t device_class;
 } awdl_peer_t;
 
+typedef struct {
+    const char *service_id;
+    const char *host_name;
+    uint16_t port;
+} awdl_mif_service_t;
+
 // Parses an AWDL 1.0 MIF action frame (MAC header first, no FCS).
 bool awdl_parse_mif_peer(const uint8_t *frame, size_t length, int rssi,
                          uint64_t observed_us, awdl_peer_t *peer);
@@ -85,3 +91,10 @@ size_t awdl_build_mif_frame(uint8_t *frame, size_t capacity,
                             const uint8_t self_mac[6], const awdl_peer_t *peer,
                             uint64_t now_us, uint16_t wifi_sequence,
                             const char *name);
+
+// Same as awdl_build_mif_frame(), optionally appending AWDL-embedded AirDrop
+// service response TLVs (PTR/SRV/TXT for _airdrop._tcp.local).
+size_t awdl_build_mif_frame_service(uint8_t *frame, size_t capacity,
+                                    const uint8_t self_mac[6], const awdl_peer_t *peer,
+                                    uint64_t now_us, uint16_t wifi_sequence,
+                                    const char *name, const awdl_mif_service_t *service);
