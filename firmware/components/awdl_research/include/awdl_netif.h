@@ -39,7 +39,13 @@ void awdl_netif_receive(const awdl_data_t *data);
 // Called from the echo task at each synchronized channel-6 window. Drains at
 // most maximum_frames frames from lwIP's bounded TX queue, wraps each one in
 // AWDL and submits it to the radio. Returns the number of frames drained.
+// Compiled only for CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH.
 size_t awdl_netif_flush_tx(const uint8_t self_mac[6], uint16_t *wifi_sequence,
                            uint16_t *awdl_sequence, size_t maximum_frames);
+
+// Opens a bounded immediate-transmit window. Compiled only for
+// CONFIG_BRIDGE_AIRDROP_NETIF_TX_GATED; called from the echo task at each
+// synchronized channel-6 window.
+void awdl_netif_open_window(uint32_t duration_ms);
 
 awdl_netif_stats_t awdl_netif_stats(void);

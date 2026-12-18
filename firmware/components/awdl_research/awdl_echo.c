@@ -821,11 +821,15 @@ static void echo_task(void *argument)
         const uint64_t actual = now_us();
 
 #if CONFIG_BRIDGE_AIRDROP_NETIF
-        // Batch-send lwIP TCP ACKs and any queued TLS flight frames at the
-        // start of this synchronized peer window. TCP_NODELAY on the listener
-        // ensures CCS and Finished are queued together.
+        // Select the experimental lwIP TX scheduling mode at each synchronized
+        // peer window. Batch flushes queued frames together; gated opens a
+        // bounded immediate window; immediate mode needs no call here.
         if (awdl_netif_is_started()) {
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH
             (void)awdl_netif_flush_tx(self_mac, &wifi_sequence, &awdl_sequence, 10);
+#elif CONFIG_BRIDGE_AIRDROP_NETIF_TX_GATED
+            awdl_netif_open_window(250);
+#endif
         }
 #endif
 #if CONFIG_BRIDGE_AIRDROP_ADVERTISE

@@ -9,13 +9,13 @@
 - ✅ **已解密入站 AirDrop 请求**：`m4b_run4_scheduled.log` 记录 `AIRDROP-TLS-CONNECTED` 后解出：
   `POST /Discover HTTP/1.1`、`User-Agent: AirDrop/1.0`、`Connection: close`、`Transfer-Encoding: chunked`。
 - ⚠️ **完整 `/Discover` 响应未被验证接受**：产生上述证据的固件当时尚未读取 chunked 请求体，收到头部即发送 158 B binary plist 200 响应并关闭；连接随后由本机以未读数据 RST 收尾，iPhone 是否采纳响应未知。最终固件已实现有界 chunked 解码（8 KiB）、读至零块后再发送 `Content-Length: 200`，但后续实机轮次因 AWDL 窗口与 RSA 签名时序波动未再次完成 TLS 握手，因此**最终响应处理代码仅有构建与代码审查，未完成实机闭环**。
-- ⚠️ **原生 UI 仅间歇出现，且阳性均对应较早实验固件变体**：用户此前确认“M4-B 第二轮验证”（`m4b_run2_fast.log`，低延迟直发 + `TCP_NODELAY`，固定实例，无新 TLS/HTTP 完成）与“M4-B 最终轮采集”（`m4b_run4_scheduled.log`，同步窗口批量发送 + `TCP_NODELAY`，随机实例，TLS 1.2 + 入站 `/Discover`，随后旧版提前 200 并 RST）时，iPhone 原生 AirDrop UI 出现过 `s3bridge`；但最新补充“M4-B 第三轮（新实例）”（`m4b_run3_fast.log`，只增加随机实例，仍为低延迟直发 + `TCP_NODELAY`，未完成 TLS）**没有出现**，最终轮采集之后的各轮（run5–run8）也**没有再出现**。此前实机轮次/启动检查镜像为 `0xd7ae0`；当前 HEAD 源码在提取独立 chunked 解码模块后构建为 `0xd7c20`（尚未烧录），尚未在实机复验 UI 展示。因此这些观察不可重复，不能断言当前代码仍能显示，M4-C/H3 与 M4 尚未按当前源码通过。
+- ⚠️ **原生 UI 仅间歇出现，且阳性均对应较早实验固件变体**：用户此前确认“M4-B 第二轮验证”（`m4b_run2_fast.log`，低延迟直发 + `TCP_NODELAY`，固定实例，无新 TLS/HTTP 完成）与“M4-B 最终轮采集”（`m4b_run4_scheduled.log`，同步窗口批量发送 + `TCP_NODELAY`，随机实例，TLS 1.2 + 入站 `/Discover`，随后旧版提前 200 并 RST）时，iPhone 原生 AirDrop UI 出现过 `s3bridge`；但最新补充“M4-B 第三轮（新实例）”（`m4b_run3_fast.log`，只增加随机实例，仍为低延迟直发 + `TCP_NODELAY`，未完成 TLS）**没有出现**，最终轮采集之后的各轮（run5–run8）也**没有再出现**。此前实机轮次/启动检查镜像为 `0xd7ae0`；当前 HEAD 源码在提取独立 chunked 解码模块并加入可切换发送调度后，默认 BATCH 构建为 `0xd7c70`（尚未烧录），尚未在实机复验 UI 展示。因此这些观察不可重复，不能断言当前代码仍能显示，M4-C/H3 与 M4 尚未按当前源码通过。
 - ❌ 完整 `/Discover` 200 响应被采纳、`/Ask`、`/Upload`、Apple 身份验证与文件接收均未通过；不得声称 M4-B 完整协议闭环、M4 或 M5 已完成。
 
 ## 固件组成
 
 - [awdl_netif.c](../../firmware/components/awdl_research/awdl_netif.c)：独立 Ethernet 形态 ESP-NETIF，MTU 1460；lwIP 出站队列深度 10，入站队列深度 4；对端 IPv6 邻居在 RX 任务首次见到时插入 lwIP NDP 缓存；RX 回调只把目的为本机链路本地地址的 IPv6/TCP 帧交给 lwIP。
-- `awdl_echo.c`：保留 M4-A 的 mDNS/MIF/BLE 参数（本实验关闭 BLE），每个 AWDL channel-6 窗口调用 `awdl_netif_flush_tx()` 批量发送 lwIP 已排队的 TCP 段。TCP/TLS 的吞吐与握手时延受该调度影响。
+- `awdl_echo.c`：保留 M4-A 的 mDNS/MIF/BLE 参数（本实验关闭 BLE）；按 `CONFIG_BRIDGE_AIRDROP_NETIF_TX_MODE` 在同步窗口调用批量 `awdl_netif_flush_tx()`（BATCH，默认）或打开 250 ms 门控窗口 `awdl_netif_open_window()`（GATED），IMMEDIATE 模式由独立 TX 任务立即发送。TCP/TLS 的吞吐与握手时延受该调度影响。
 - [airdrop_tls.c](../../firmware/components/airdrop_protocol/airdrop_tls.c)：单连接 mbedTLS 4.1.1 服务端，接受最多 64 次连接；接受套接字设置 `TCP_NODELAY`，握手超时 45 s、请求读取 20 s、响应发送 20 s；请求缓冲 16 KiB、头上限 4 KiB。只对 `POST /Discover HTTP/1.` 返回 200 + 固定匿名 binary plist（`ReceiverComputerName=s3bridge`、`ReceiverModelName=ESP32-S3`、`ReceiverMediaCapabilities=b'{"Version": 1}'`）；其他路径返回 404，不产生 `ReceiverRecordData`。
 - [airdrop_http.c](../../firmware/components/airdrop_protocol/airdrop_http.c) / [airdrop_http.h](../../firmware/components/airdrop_protocol/include/airdrop_http.h)：从 TLS 任务提取出的纯 C `Transfer-Encoding` 头解析与有界 chunked 解码模块；chunked 解码体上限 8 KiB，读到终止零块及可选 trailer 后才返回 COMPLETE，由 `airdrop_tls.c` 调用；不引入新的协议路径。
 - [s3bridge_lab_cert.pem](../../firmware/components/airdrop_protocol/certs/s3bridge_lab_cert.pem) 与 [s3bridge_lab_key.pem](../../firmware/components/airdrop_protocol/certs/s3bridge_lab_key.pem)：公开、自签、RSA-2048、CN=`s3bridge-lab-invalid`，仅用于实验；私钥随源码公开，禁止生产使用。
@@ -37,7 +37,9 @@ Push-Location firmware
 Pop-Location
 ```
 
-配置：AWDL_ECHO 模式、AWDL AirDrop 广告、`awdl_netif` 与实验 TLS 监听开启；端口 8771；每次启动随机 12 位十六进制 DNS-SD 实例 ID（主机仍为 `s3bridge.local`、IPv6 仍由 STA MAC 派生）；`CONFIG_BRIDGE_AWDL_ECHO_GROUPS=0` 表示探测与发送窗口无组数上限；关闭 BLE 与软件共存以释放 RAM 给 lwIP/mbedTLS；mbedTLS 输入/输出记录上限均 4096 B。上次实机轮次/启动检查镜像为 0xd7ae0（883,424 B）；提取 chunked 解码模块后的当前源码构建为 0xd7c20（883,744 B，应用分区剩余 57%），尚未烧录；构建无本项目源代码告警。
+配置：AWDL_ECHO 模式、AWDL AirDrop 广告、`awdl_netif` 与实验 TLS 监听开启；端口 8771；每次启动随机 12 位十六进制 DNS-SD 实例 ID（主机仍为 `s3bridge.local`、IPv6 仍由 STA MAC 派生）；`CONFIG_BRIDGE_AWDL_ECHO_GROUPS=0` 表示探测与发送窗口无组数上限；关闭 BLE 与软件共存以释放 RAM 给 lwIP/mbedTLS；mbedTLS 输入/输出记录上限均 4096 B。上次实机轮次/启动检查镜像为 0xd7ae0（883,424 B）；当前源码默认 BATCH 构建为 0xd7c70（883,824 B，应用分区剩余 56%），IMMEDIATE 构建为 0xd7c80（883,840 B），GATED 构建为 0xd7ce0（883,936 B），均尚未烧录；三种模式构建均无本项目源代码告警。
+
+发送调度模式（`BRIDGE_AIRDROP_NETIF_TX_MODE`）：默认 `BATCH` 对应 run4 的同步窗口批量发送；`IMMEDIATE` 对应 run2/run3 的独立高优先级立即发送任务；`GATED` 对应 run6/run7 的同步窗口内 250 ms 门控即时发送。切换时仅改该 choice，保持实例 ID 策略、`TCP_NODELAY`、chunked 解码和其他配置不变；启动日志会输出 `AWDL-NETIF-TX-MODE mode=...`。三种模式均未做单变量实机对照。
 
 ## 关键日志
 
@@ -60,9 +62,9 @@ Pop-Location
 
 ## 下一步验证
 
-1. **先复验当前最终固件能否显示**：烧录当前 HEAD 源码构建的固件（独立 chunked 解码模块，`0xd7c20`，尚未烧录），在手机原生 AirDrop 面板亮屏并靠近开发板时采集，确认能否再次完成 TCP/TLS 1.2 与 `/Discover`，以及 UI 是否仍出现 `s3bridge`；记录 UI 展示时点相对 mDNS 应答、缓存、TLS 握手与 Discover 交互的位置。只有复验确认后才更新 M4-C/H3 与 M4 验收状态。
+1. **先复验当前最终固件能否显示**：烧录当前 HEAD 源码默认 BATCH 构建的固件（独立 chunked 解码模块 + 可切换发送调度，`0xd7c70`，尚未烧录），在手机原生 AirDrop 面板亮屏并靠近开发板时采集，确认能否再次完成 TCP/TLS 1.2 与 `/Discover`，以及 UI 是否仍出现 `s3bridge`；记录 UI 展示时点相对 mDNS 应答、缓存、TLS 握手与 Discover 交互的位置。只有复验确认后才更新 M4-C/H3 与 M4 验收状态。
 2. 在获得完整 TLS 握手的会话中确认最终固件读出 chunked 请求体（预期 `chunked=1 body>0`、`body_prefix=62706c6973743030` 即 `bplist00`），记录 `http_status=0`、客户端对完整 200 响应的 ACK/FIN，以及是否继续发送 `/Ask` 或其它请求。
 3. `airdrop_http` 主机测试已覆盖 chunked 分片、扩展、多块、trailer、容量上限与错误长度（主机测试 8/8 通过）；TLS 任务内部的握手与 HTTP 响应状态机仍未做主机级替换测试，下一步可补 mbedTLS 传输层模拟测试。
 4. 复验当前固件 UI 后，比较匿名 `flags=136/8771/TTL120` 与真实 Apple 接收者 `flags=111611/8770/TTL4500/NSEC` 的影响，并区分 mDNS、缓存、TLS/Discover 与身份/展示逻辑的贡献。
-5. 设计单变量重复对照解释第三轮与最终轮差异：在相同 TX 调度/TCP_NODELAY 下只切换固定/随机实例，并记录前一轮残留缓存、PTR 后是否有 TXT/SRV 查询、UI 出现时点；不要同时改动随机实例、TX 调度和响应处理后再归因。
+5. 用已保留的 BATCH/IMMEDIATE/GATED 模式做单变量重复对照解释第三轮与最终轮差异：固定随机实例策略与 `TCP_NODELAY`，只切换 `BRIDGE_AIRDROP_NETIF_TX_MODE`，并记录前一轮残留缓存、PTR 后是否有 TXT/SRV 查询、TLS 握手与 UI 出现时点；不要同时改动随机实例、TX 调度和响应处理后再归因。
 6. 不通过伪造 Apple 身份、证书或验证记录绕过身份层；若 UI 仍需 Apple 身份，应结论为需合法测试身份或路线调整，并保持证据边界。

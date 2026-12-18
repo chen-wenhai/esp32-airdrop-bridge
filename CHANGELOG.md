@@ -1,6 +1,14 @@
 # 变更记录
 
-## 2026-12-18 · 提取 chunked 解码为纯 C 模块并新增主机测试（8/8 通过；当前源码镜像 0xd7c20 尚未烧录）
+## 2026-12-18 · 将 M4-B 发送调度保留为三种可切换实验模式（三种构建通过；默认镜像 0xd7c70 尚未烧录）
+
+- **背景**：第二轮→第三轮只增加随机实例，第三轮→最终轮改回同步窗口批量发送；最终轮之后又尝试过门控发送再回退批量发送。为支持后续单变量复验，把这些调度保留为编译期可切换模式，而不是每次重新手改源码。
+- **Kconfig**：在 [Kconfig.projbuild](firmware/main/Kconfig.projbuild) 新增 `choice BRIDGE_AIRDROP_NETIF_TX_MODE`，默认 `BRIDGE_AIRDROP_NETIF_TX_BATCH`；`BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE` 对应第二轮/第三轮的独立高优先级 `tx_task` 立即发送；`BRIDGE_AIRDROP_NETIF_TX_GATED` 对应第六/第七轮的同步窗口内 250 ms 门控即时发送。`TCP_NODELAY`、随机实例、chunked 解码与响应内容均不随模式变化；`awdl_echo.c` 仅在 BATCH/GATED 模式下调用相应窗口入口，IMMEDIATE 模式无需窗口调用。
+- **实现**：[awdl_netif.c](firmware/components/awdl_research/awdl_netif.c) 将组帧/提交/日志提取为共享 `submit_frame()`；BATCH 仍由 `awdl_netif_flush_tx()` 在 echo 同步窗口批量发送，IMMEDIATE/GATED 使用独立 TX 任务及 netif 私有序号；GATED 增加 `awdl_netif_open_window()` 并由 echo 任务打开 250 ms 窗口。启动日志新增 `AWDL-NETIF-TX-MODE mode=batch|immediate|gated`，便于后续日志归属。
+- **验证**：ESP-IDF v6.1.1 下三种模式均构建成功且本项目源代码无编译警告：默认 BATCH `0xd7c70`（883,824 B，应用分区余 56%）、IMMEDIATE `0xd7c80`（883,840 B）、GATED `0xd7ce0`（883,936 B）；三个独立构建目录的 `sdkconfig` 分别只启用对应模式。主机测试仍为 **8/8 通过**（本次未改协议模块）。
+- **边界**：三种模式的新镜像**均未烧录、未做实机验证**；板子上次运行的仍是 `0xd7ae0`。M4-C/H3、完整 Discover 200 响应闭环、Apple 身份验证、`/Ask`、`/Upload`、文件接收与 M5 均未完成，M4 尚未按当前源码通过验收。
+
+## 2026-12-18 · 提取 chunked 解码为纯 C 模块并新增主机测试（8/8 通过；当时构建镜像 0xd7c20 尚未烧录）
 
 - 将 HTTP `Transfer-Encoding` 解析与有界 chunked 请求体解码从 `airdrop_tls.c` 提取到独立的 [airdrop_http.c](firmware/components/airdrop_protocol/airdrop_http.c) / [airdrop_http.h](firmware/components/airdrop_protocol/include/airdrop_http.h)；TLS 任务调用相同语义的纯 C 接口，仍为 8 KiB 上限、读至终止零块（及可选 trailer）后才返回 COMPLETE，并在 `POST /Discover` 完成请求体后才发送匿名 200。头检测改为按逗号分隔 token 精确匹配 `chunked`（不区分大小写），避免把 `notchunked` 等误判为 chunked；协议路径与响应内容未变。
 - 新增 [test_airdrop_http.c](tests/test_airdrop_http.c) 并接入 [tests/CMakeLists.txt](tests/CMakeLists.txt)，覆盖大小写/多值头、多块、十六进制大小写、chunk extension、trailer、嵌入 NUL、逐前缀增量解析、输出容量上限、8192 B 最大解码体、溢出/截断/错误分隔符等。主机测试 **8/8 通过**（原有 7 项 + `airdrop_http`）；ESP-IDF v6.1.1 `awdl_airdrop_tls` 增量构建成功，镜像 `0xd7c20`（883,744 B，应用分区余 57%），本组件无编译警告。

@@ -86,6 +86,26 @@ config BRIDGE_AIRDROP_NETIF
         channel windows. A lab-only self-signed TLS /Discover listener runs
         on BRIDGE_AIRDROP_PORT. /Ask and /Upload remain disabled.
 
+choice BRIDGE_AIRDROP_NETIF_TX_MODE
+    prompt "AWDL netif transmit scheduling"
+    default BRIDGE_AIRDROP_NETIF_TX_BATCH
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Experimental control for the M4-B transmit-timing study. Keep all
+        other settings (instance ID, TCP_NODELAY, chunked decoder) identical
+        when comparing modes. Batch matches the run4/default path, immediate
+        matches run2/run3, and gated matches the run6/run7 experiment.
+
+config BRIDGE_AIRDROP_NETIF_TX_BATCH
+    bool "Synchronized-window batch flush (run4/default)"
+
+config BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE
+    bool "Immediate high-priority TX task (run2/run3)"
+
+config BRIDGE_AIRDROP_NETIF_TX_GATED
+    bool "Gated immediate TX inside synchronized window (run6/run7)"
+endchoice
+
 config BRIDGE_AWDL_TX_PERIOD_MS
     int "AWDL probe interval (ms)"
     range 10 5000

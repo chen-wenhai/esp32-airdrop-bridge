@@ -3,10 +3,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "sdkconfig.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_net_stack.h"
 #include "esp_wifi.h"
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_GATED
+#include "esp_timer.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -16,12 +20,26 @@
 
 static const char *TAG = "awdl_netif";
 
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH
+#define AWDL_NETIF_TX_MODE_NAME "batch"
+#elif CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE
+#define AWDL_NETIF_TX_MODE_NAME "immediate"
+#elif CONFIG_BRIDGE_AIRDROP_NETIF_TX_GATED
+#define AWDL_NETIF_TX_MODE_NAME "gated"
+#else
+#error "Select a BRIDGE_AIRDROP_NETIF_TX_* mode"
+#endif
+
 enum {
     NETIF_RX_QUEUE_DEPTH = 4,
     NETIF_TX_QUEUE_DEPTH = 10,
     NETIF_TX_MAX_BYTES = AWDL_NETIF_MTU + 14,
     NETIF_RX_TASK_STACK = 4096,
     NETIF_RX_TASK_PRIORITY = 5,
+#if !CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH
+    NETIF_TX_TASK_STACK = 4096,
+    NETIF_TX_TASK_PRIORITY = 12,
+#endif
 };
 
 typedef struct {
@@ -50,6 +68,13 @@ static uint8_t own_mac[6];
 static uint8_t own_ipv6[16];
 static bool initialized;
 static awdl_netif_stats_t stats;
+#if !CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH
+static uint16_t net_wifi_sequence = 0x2000;
+static uint16_t net_awdl_sequence = 0x4000;
+#endif
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_GATED
+static volatile uint32_t tx_window_until_ms;
+#endif
 static bool have_last_neighbor;
 static uint8_t last_neighbor_ip[16];
 static uint8_t last_neighbor_mac[6];
@@ -196,6 +221,44 @@ static void rx_task(void *argument)
     }
 }
 
+static bool submit_frame(const net_frame_t *frame, const uint8_t self_mac[6],
+                         uint16_t *wifi_sequence, uint16_t *awdl_sequence)
+{
+    const size_t raw_length = awdl_build_data_from_ethernet(
+        radio_raw_scratch, sizeof(radio_raw_scratch), self_mac, *wifi_sequence,
+        *awdl_sequence, frame->bytes, frame->length);
+    if (raw_length == 0) {
+        ++stats.tx_build_failed;
+        return false;
+    }
+    ++(*wifi_sequence);
+    ++(*awdl_sequence);
+    const esp_err_t result = esp_wifi_80211_tx(WIFI_IF_STA, radio_raw_scratch,
+                                               (int)raw_length, false);
+    if (result == ESP_OK) {
+        ++stats.tx_radio_ok;
+    } else {
+        ++stats.tx_radio_failed;
+    }
+    const uint8_t *ip = frame->bytes + 14;
+    const uint8_t next = frame->length >= 54 ? ip[6] : 0;
+    unsigned source_port = 0;
+    unsigned destination_port = 0;
+    uint8_t flags = 0;
+    if (next == 6 && frame->length >= 14 + 40 + 14) {
+        source_port = (unsigned)((frame->bytes[54] << 8) | frame->bytes[55]);
+        destination_port = (unsigned)((frame->bytes[56] << 8) | frame->bytes[57]);
+        flags = frame->bytes[67];
+    }
+    ESP_LOGI(TAG, "AWDL-NETIF-TX eth=%u raw=%u next=%u tcp_src=%u tcp_dst=%u flags=0x%02x "
+                  "driver=%s ok=%lu failed=%lu",
+             (unsigned)frame->length, (unsigned)raw_length, (unsigned)next,
+             source_port, destination_port, (unsigned)flags, esp_err_to_name(result),
+             (unsigned long)stats.tx_radio_ok, (unsigned long)stats.tx_radio_failed);
+    return true;
+}
+
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH
 size_t awdl_netif_flush_tx(const uint8_t self_mac[6], uint16_t *wifi_sequence,
                            uint16_t *awdl_sequence, size_t maximum_frames)
 {
@@ -208,42 +271,66 @@ size_t awdl_netif_flush_tx(const uint8_t self_mac[6], uint16_t *wifi_sequence,
     size_t flushed = 0;
     while (flushed < maximum_frames &&
            xQueueReceive(tx_queue, &radio_tx_scratch, 0) == pdTRUE) {
-        const size_t raw_length = awdl_build_data_from_ethernet(
-            radio_raw_scratch, sizeof(radio_raw_scratch), self_mac, *wifi_sequence,
-            *awdl_sequence, radio_tx_scratch.bytes, radio_tx_scratch.length);
-        if (raw_length == 0) {
-            ++stats.tx_build_failed;
+        if (!submit_frame(&radio_tx_scratch, self_mac, wifi_sequence, awdl_sequence)) {
             ++flushed;
             continue;
         }
-        ++(*wifi_sequence);
-        ++(*awdl_sequence);
-        const esp_err_t result = esp_wifi_80211_tx(WIFI_IF_STA, radio_raw_scratch,
-                                                   (int)raw_length, false);
-        if (result == ESP_OK) {
-            ++stats.tx_radio_ok;
-        } else {
-            ++stats.tx_radio_failed;
-        }
-        const uint8_t *ip = radio_tx_scratch.bytes + 14;
-        const uint8_t next = radio_tx_scratch.length >= 54 ? ip[6] : 0;
-        unsigned source_port = 0;
-        unsigned destination_port = 0;
-        uint8_t flags = 0;
-        if (next == 6 && radio_tx_scratch.length >= 14 + 40 + 14) {
-            source_port = (unsigned)((radio_tx_scratch.bytes[54] << 8) | radio_tx_scratch.bytes[55]);
-            destination_port = (unsigned)((radio_tx_scratch.bytes[56] << 8) | radio_tx_scratch.bytes[57]);
-            flags = radio_tx_scratch.bytes[67];
-        }
-        ESP_LOGI(TAG, "AWDL-NETIF-TX eth=%u raw=%u next=%u tcp_src=%u tcp_dst=%u flags=0x%02x "
-                      "driver=%s ok=%lu failed=%lu",
-                 (unsigned)radio_tx_scratch.length, (unsigned)raw_length, (unsigned)next,
-                 source_port, destination_port, (unsigned)flags, esp_err_to_name(result),
-                 (unsigned long)stats.tx_radio_ok, (unsigned long)stats.tx_radio_failed);
         ++flushed;
     }
     return flushed;
 }
+#else
+static void transmit_one_frame(const net_frame_t *frame)
+{
+    (void)submit_frame(frame, own_mac, &net_wifi_sequence, &net_awdl_sequence);
+}
+#endif
+
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE
+static void tx_task(void *argument)
+{
+    (void)argument;
+    for (;;) {
+        if (xQueueReceive(tx_queue, &radio_tx_scratch, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        transmit_one_frame(&radio_tx_scratch);
+        for (unsigned i = 0; i < NETIF_TX_QUEUE_DEPTH; ++i) {
+            if (xQueueReceive(tx_queue, &radio_tx_scratch, 0) != pdTRUE) {
+                break;
+            }
+            transmit_one_frame(&radio_tx_scratch);
+        }
+    }
+}
+#elif CONFIG_BRIDGE_AIRDROP_NETIF_TX_GATED
+void awdl_netif_open_window(uint32_t duration_ms)
+{
+    if (!initialized || duration_ms == 0) {
+        return;
+    }
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    const uint32_t until_ms = now_ms + duration_ms;
+    if ((int32_t)(until_ms - tx_window_until_ms) > 0) {
+        tx_window_until_ms = until_ms;
+    }
+}
+
+static void tx_task(void *argument)
+{
+    (void)argument;
+    for (;;) {
+        const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        if ((int32_t)(now_ms - tx_window_until_ms) >= 0) {
+            vTaskDelay(1);
+            continue;
+        }
+        if (xQueueReceive(tx_queue, &radio_tx_scratch, pdMS_TO_TICKS(2)) == pdTRUE) {
+            transmit_one_frame(&radio_tx_scratch);
+        }
+    }
+}
+#endif
 
 esp_err_t awdl_netif_start(const uint8_t self_mac[6])
 {
@@ -311,7 +398,14 @@ esp_err_t awdl_netif_start(const uint8_t self_mac[6])
                     NETIF_RX_TASK_PRIORITY, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
+#if !CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH
+    if (xTaskCreate(tx_task, "awdl_netif_tx", NETIF_TX_TASK_STACK, NULL,
+                    NETIF_TX_TASK_PRIORITY, NULL) != pdPASS) {
+        return ESP_ERR_NO_MEM;
+    }
+#endif
     initialized = true;
+    ESP_LOGI(TAG, "AWDL-NETIF-TX-MODE mode=%s", AWDL_NETIF_TX_MODE_NAME);
     ESP_LOGI(TAG, "AWDL esp-netif ready mtu=%u own=%02x:%02x:%02x:%02x:%02x:%02x "
                   "ipv6=%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x "
                   "rx_queue=%u tx_queue=%u",

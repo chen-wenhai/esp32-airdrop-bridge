@@ -252,12 +252,19 @@
 - **结论与下一步**：M4-A/H1 已达成；M4-B/H2 为阶段进展（TCP/TLS 1.2 与入站 `/Discover` 请求已实测，完整 chunked 响应接受/Apple 身份验证/`/Ask`/`/Upload` 未通过）；M4-C/H3 仅有第二轮与最终轮采集时的间歇性 UI 观察，第三轮（新实例）与最终轮之后均未再出现，最终固件待复验。下一步先烧录当前源码构建的固件，在实机复验 TLS/Discover 与原生 UI 是否仍出现 `s3bridge`，并记录 UI 展示时点相对 mDNS、缓存、TLS 与 Discover 的位置；之后继续完整 200 响应闭环、Apple 身份约束研究及 M5 文件接收。不能由自签证书或一次 UI 出现推断 Apple 身份验证通过或展示可重复，不伪造 Apple 身份。
 - **证据保留在工作区**：`m4b_run1_tls.log`、`m4b_run2_fast.log`、`m4b_run3_fast.log`、`m4b_run4_scheduled.log`、`m4b_run5_discover.log`、`m4b_run6_gated.log`、`m4b_run7_gated.log`、`m4b_run8_final.log` 及构建/烧录日志未纳入版本库；用户 UI 观察为对话证据，未记录精确时间点。
 
-## 2026-12-18 · 提取 chunked 解码为纯 C 模块并补齐主机测试（8/8 通过；当前源码镜像 0xd7c20 尚未烧录）
+## 2026-12-18 · 提取 chunked 解码为纯 C 模块并补齐主机测试（8/8 通过；当时构建镜像 0xd7c20 尚未烧录）
 
 - **代码改动**：将 `Transfer-Encoding` 解析与有界 chunked 请求体解码从 `airdrop_tls.c` 移到新模块 [airdrop_http.c](../../firmware/components/airdrop_protocol/airdrop_http.c) / [airdrop_http.h](../../firmware/components/airdrop_protocol/include/airdrop_http.h)，并加入 `airdrop_protocol` 的 `CMakeLists.txt`。`airdrop_tls.c` 改为调用 `airdrop_has_chunked_transfer_encoding()` 与 `airdrop_chunked_decode()`；仍使用 8 KiB `decoded_body` 上限，读到终止零块及可选 trailer 才完成并发送 200。头解析改为按逗号分隔 token 精确匹配 `chunked`（不区分大小写），避免 `notchunked` 等误判；`POST /Discover` 的响应内容与仅允许 `/Discover` 的边界未变。
 - **主机测试**：新增 [test_airdrop_http.c](../../tests/test_airdrop_http.c) 并接入 [tests/CMakeLists.txt](../../tests/CMakeLists.txt)。覆盖 `Transfer-Encoding` 大小写/多值列表/非 token、多个 chunk、十六进制大小写、chunk extension、trailer、嵌入 NUL、逐前缀增量解析、输出容量不足、8192 B 精确上限、溢出/截断/错误分隔符与 NULL/空输入。直接 GCC 8.1 C11 `-Wall -Wextra -Wpedantic -Werror` 编译运行通过；完整 CMake/CTest 套件 **8/8 通过**（原 7 项 + `airdrop_http`）。
 - **固件构建**：ESP-IDF v6.1.1 下 `awdl_airdrop_tls` 增量构建成功，重新编译 `airdrop_http.c` 与 `airdrop_tls.c`，镜像 `0xd7c20`（883,744 B，应用分区余 57%），本项目源代码无编译警告。构建日志保存在工作区 `m4b_build8_http_module.log`。
 - **边界**：上述新镜像仅完成主机测试与交叉编译，**尚未烧录、未做实机验证**；上次实机轮次/启动检查使用的镜像仍为 `0xd7ae0`。此次改动不改变此前 UI/TLS/Discover 实机观察及限制：M4-C/H3 与 M4 仍未按当前源码通过验收，完整 `/Discover` 200 响应接受、Apple 身份验证、`/Ask`、`/Upload`、文件接收与 M5 均未完成。
+
+## 2026-12-18 · 将 M4-B 发送调度保留为三种可切换实验模式（三种构建通过；默认 0xd7c70 尚未烧录）
+
+- **目的**：第二轮/第三轮、最终轮、最终轮之后的实验差异中同时混有随机实例、发送时序和响应处理改动；为后续单变量复验，把已经验证过行为的发送调度保留为编译期 choice，而不是每次重新手改源码。随机实例仍由 `CONFIG_BRIDGE_AIRDROP_RANDOM_SERVICE_ID` 控制，`TCP_NODELAY`、chunked 解码与响应内容不受模式影响。
+- **Kconfig 与代码**：`Kconfig.projbuild` 新增 `choice BRIDGE_AIRDROP_NETIF_TX_MODE`，默认 `BRIDGE_AIRDROP_NETIF_TX_BATCH`；`BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE` 对应 run2/run3 的独立高优先级 `tx_task` 立即发送；`BRIDGE_AIRDROP_NETIF_TX_GATED` 对应 run6/run7 的同步窗口内 250 ms 门控即时发送。`awdl_netif.c` 提取共享 `submit_frame()`；BATCH 仍由 `awdl_netif_flush_tx()` 在 echo 同步窗口批量发送，IMMEDIATE/GATED 使用独立 TX 任务及 netif 私有序号，GATED 增加 `awdl_netif_open_window()` 并由 `awdl_echo.c` 在同步窗口调用。启动日志新增 `AWDL-NETIF-TX-MODE mode=batch|immediate|gated`。
+- **构建验证**：ESP-IDF v6.1.1 下三种模式均构建成功且本项目源代码无编译警告。默认 BATCH：`0xd7c70`（883,824 B，应用分区余 56%）；IMMEDIATE：`0xd7c80`（883,840 B）；GATED：`0xd7ce0`（883,936 B）。三个独立构建目录的 `sdkconfig` 分别只启用对应模式；构建日志为工作区 `m4b_build9_tx_modes.log`、`m4b_build10_tx_immediate.log`、`m4b_build11_tx_gated.log`。主机测试未改协议模块，仍为 8/8 通过。
+- **边界**：三种新镜像**均未烧录、未做实机验证**；板子上次运行的仍是 `0xd7ae0`。模式切换只让后续 A/B 对照成为可能，本身不证明任何调度能稳定显示 UI 或完成 Discover；M4-C/H3、完整 Discover 200 响应闭环、Apple 身份验证、`/Ask`、`/Upload`、文件接收与 M5 均未完成。
 
 ## 记录模板
 
