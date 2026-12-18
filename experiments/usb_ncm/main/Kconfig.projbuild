@@ -1,0 +1,28 @@
+menu "USB NCM experiment"
+
+config USB_NCM_AWDL_ECHO
+    bool "Enable AWDL IPv6 echo probe alongside USB NCM"
+    default n
+    help
+        Keeps the USB CDC-NCM network and HTTP server running while
+        following a peer AWDL MIF schedule and sending IPv6 echo probes.
+
+if USB_NCM_AWDL_ECHO
+
+config USB_NCM_WIFI_CHANNEL
+    int "AWDL Wi-Fi channel"
+    range 1 14
+    default 6
+
+config USB_NCM_ECHO_TARGET
+    string "AWDL echo target MAC (auto or xx:xx:xx:xx:xx:xx)"
+    default "auto"
+
+config USB_NCM_ECHO_GROUPS
+    int "AWDL echo probe groups per boot"
+    range 1 500
+    default 20
+
+endif
+
+endmenu

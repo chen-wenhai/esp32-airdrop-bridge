@@ -3,7 +3,7 @@
 #include <string.h>
 #include "sdkconfig.h"
 #include "awdl_action.h"
-#if CONFIG_BRIDGE_MODE_AWDL_ECHO
+#if CONFIG_BRIDGE_MODE_AWDL_ECHO || CONFIG_USB_NCM_AWDL_ECHO
 #include "awdl_echo.h"
 #include "esp_timer.h"
 #endif
@@ -34,8 +34,18 @@ static rx_window_t rx_window;
 
 static esp_err_t init_driver(void)
 {
-    ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif initialization failed");
-    ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "event loop creation failed");
+    // The USB NCM experiment initializes netif and the default event loop
+    // before Wi-Fi starts. Treat an existing default loop as success.
+    esp_err_t result = esp_netif_init();
+    if (result != ESP_OK && result != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "netif initialization failed: %s", esp_err_to_name(result));
+        return result;
+    }
+    result = esp_event_loop_create_default();
+    if (result != ESP_OK && result != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "event loop creation failed: %s", esp_err_to_name(result));
+        return result;
+    }
 
     wifi_init_config_t config = WIFI_INIT_CONFIG_DEFAULT();
     ESP_RETURN_ON_ERROR(esp_wifi_init(&config), TAG, "Wi-Fi initialization failed");
@@ -104,7 +114,7 @@ static void count_frame(void *buffer, wifi_promiscuous_pkt_type_t type)
     const wifi_promiscuous_pkt_t *packet = buffer;
     awdl_action_t action;
     awdl_action_result_t result = AWDL_ACTION_UNRELATED;
-#if CONFIG_BRIDGE_MODE_AWDL_ECHO
+#if CONFIG_BRIDGE_MODE_AWDL_ECHO || CONFIG_USB_NCM_AWDL_ECHO
     if (packet && packet->rx_ctrl.rx_state == 0 && packet->rx_ctrl.sig_len >= 4 &&
         (type == WIFI_PKT_MGMT || type == WIFI_PKT_DATA)) {
         awdl_echo_observe_rx(packet->payload, packet->rx_ctrl.sig_len - 4,

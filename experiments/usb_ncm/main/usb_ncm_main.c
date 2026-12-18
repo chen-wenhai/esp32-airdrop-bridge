@@ -1,11 +1,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "sdkconfig.h"
+#if CONFIG_USB_NCM_AWDL_ECHO
+#include "awdl_echo.h"
+#include "esp_heap_caps.h"
+#include "nvs_flash.h"
+#include "wifi_manager.h"
+#endif
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "http_server.h"
 #include "tinyusb.h"
 #include "tinyusb_default_config.h"
@@ -88,4 +96,41 @@ void app_main(void)
     ESP_ERROR_CHECK(bridge_http_server_start(NULL));
 
     ESP_LOGI(TAG, "USB CDC-NCM ready at http://" IPSTR "/", IP2STR(&usb_ip.ip));
+
+#if CONFIG_USB_NCM_AWDL_ECHO
+    esp_err_t nvs_result = nvs_flash_init();
+    if (nvs_result == ESP_ERR_NVS_NO_FREE_PAGES || nvs_result == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        nvs_result = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(nvs_result);
+
+    ESP_ERROR_CHECK(wifi_manager_start_tx_probe(CONFIG_USB_NCM_WIFI_CHANNEL));
+    uint8_t echo_mac[6];
+    ESP_ERROR_CHECK(wifi_manager_local_mac(echo_mac));
+    const awdl_echo_config_t echo_config = {
+        .channel = CONFIG_USB_NCM_WIFI_CHANNEL,
+        .target_mac = CONFIG_USB_NCM_ECHO_TARGET,
+        .max_groups = CONFIG_USB_NCM_ECHO_GROUPS,
+    };
+    ESP_ERROR_CHECK(awdl_echo_start(&echo_config, echo_mac));
+
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(5000));
+        wifi_manager_log_rx_counts();
+        awdl_echo_counts_t echo_counts;
+        awdl_echo_take_counts(&echo_counts);
+        ESP_LOGI(TAG, "AWDL echo: groups=%u mif_ok=%u ns_ok=%u echo_ok=%u failed=%u "
+                      "last_error=%d valid_mifs=%u rx_data=%u rx_ipv6=%u replies=%u na=%u",
+                 echo_counts.groups, echo_counts.mif_ok, echo_counts.ns_ok, echo_counts.echo_ok,
+                 echo_counts.driver_failed, echo_counts.last_error, echo_counts.valid_mifs,
+                 echo_counts.rx_data_frames, echo_counts.rx_ipv6_frames,
+                 echo_counts.echo_replies, echo_counts.neighbor_advertisements);
+        ESP_LOGI(TAG, "heap=%u B min_heap=%u B largest_internal_block=%u B",
+                 (unsigned)esp_get_free_heap_size(),
+                 (unsigned)esp_get_minimum_free_heap_size(),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL |
+                                                            MALLOC_CAP_8BIT));
+    }
+#endif
 }

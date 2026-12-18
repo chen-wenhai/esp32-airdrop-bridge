@@ -556,7 +556,7 @@ https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/coexist
 
 ## 10.2 每个阶段必须留下的记录
 
-M0 已在 ESP32-S3-DevKitC-1 上通过烧录和串口验收。M1 已确认 iPhone 的 BLE 发现、GATT 读取和断开后重连，以及在 AP 单项和共存配置下下载测试附件。M2.1 已在信道 6 重复捕获并解析 AWDL 同步帧，主动发送和双向 IPv6 待验证。USB 网卡单项固件已实现并启动，Windows 侧验收结果见 [实验日志](docs/experiment-log.md)。
+M0 已在 ESP32-S3-DevKitC-1 上通过烧录和串口验收。M1 已确认 iPhone 的 BLE 发现、GATT 读取和断开后重连，以及在 AP 单项和共存配置下下载测试附件。M2 已通过：M2.1 在信道 6 重复捕获解析 AWDL 同步帧；M2.2 动作帧发送调用三轮零失败；M2.3 经 `awdl_echo` 在目标 iPhone 上三轮收到一致可关联的 IPv6 Echo Reply。M3 已通过：USB 单项经 Chrome 保存附件、哈希校验和物理拔插恢复验证；USB 空载与下载并行各三轮均有匹配对端响应且下载完整、链路稳定。当前下一步为 M4 原生 AirDrop 发现，尚未开始。详细证据见 [实验日志](docs/experiment-log.md) 与 [实机验证矩阵](docs/awdl-validation.md)。
 
 每次实验记录：
 
