@@ -77,6 +77,21 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME airdrop_advert COMMAND test_airdrop_advert)
 
+set(airdrop_protocol_dir "../firmware/components/airdrop_protocol")
+add_executable(test_airdrop_http test_airdrop_http.c
+               "${airdrop_protocol_dir}/airdrop_http.c")
+target_include_directories(test_airdrop_http PRIVATE
+                           "${airdrop_protocol_dir}/include")
+set_target_properties(test_airdrop_http PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_airdrop_http PRIVATE /W4 /WX)
+    target_compile_definitions(test_airdrop_http PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_airdrop_http PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME airdrop_http COMMAND test_airdrop_http)
+
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(http_server_dir "../firmware/components/http_server")
 add_library(demo_download_host SHARED

@@ -1,4 +1,4 @@
-idf_component_register(SRCS "airdrop_tls.c"
+idf_component_register(SRCS "airdrop_tls.c" "airdrop_http.c"
                        INCLUDE_DIRS "include"
                        PRIV_REQUIRES lwip mbedtls esp_timer freertos log)
 

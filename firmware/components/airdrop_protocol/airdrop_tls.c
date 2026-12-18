@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "airdrop_http.h"
 #include "discover_response.inc"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -121,122 +122,6 @@ static bool parse_content_length(const uint8_t *headers, size_t header_bytes, si
     return true;
 }
 
-static bool contains_case_insensitive(const uint8_t *data, size_t length, const char *needle)
-{
-    const size_t needle_length = strlen(needle);
-    if (needle_length == 0 || length < needle_length) {
-        return false;
-    }
-    for (size_t i = 0; i + needle_length <= length; ++i) {
-        if (starts_with_case(data + i, length - i, needle)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool has_chunked_transfer_encoding(const uint8_t *headers, size_t header_bytes)
-{
-    size_t offset = 0;
-    while (offset + 1 < header_bytes) {
-        size_t end = offset;
-        while (end + 1 < header_bytes && !(headers[end] == '\r' && headers[end + 1] == '\n')) {
-            ++end;
-        }
-        if (starts_with_case(headers + offset, end - offset, "Transfer-Encoding:") &&
-            contains_case_insensitive(headers + offset, end - offset, "chunked")) {
-            return true;
-        }
-        if (end + 1 >= header_bytes) {
-            break;
-        }
-        offset = end + 2;
-    }
-    return false;
-}
-
-enum {
-    CHUNK_INVALID = -1,
-    CHUNK_INCOMPLETE = 0,
-    CHUNK_COMPLETE = 1,
-};
-
-// Bounded decoder for the HTTP/1.1 chunked request body used by AirDrop's
-// /Discover. No bytes leave request_buffer except the de-framed payload, which
-// is capped to decoded_body[]. Returns COMPLETE only after the terminating
-// zero-length chunk (and optional trailers) has been received.
-static int decode_chunked_request_body(const uint8_t *wire, size_t wire_length,
-                                       size_t *decoded_length)
-{
-    size_t position = 0;
-    size_t output = 0;
-    for (;;) {
-        size_t line_end = position;
-        while (line_end + 1 < wire_length &&
-               !(wire[line_end] == '\r' && wire[line_end + 1] == '\n')) {
-            ++line_end;
-        }
-        if (line_end + 1 >= wire_length) {
-            return CHUNK_INCOMPLETE;
-        }
-        size_t chunk_bytes = 0;
-        bool have_digit = false;
-        for (size_t p = position; p < line_end; ++p) {
-            const uint8_t c = wire[p];
-            if (c == ';' || c == ' ' || c == '\t') {
-                break;
-            }
-            unsigned digit;
-            if (c >= '0' && c <= '9') {
-                digit = (unsigned)(c - '0');
-            } else if (c >= 'a' && c <= 'f') {
-                digit = (unsigned)(c - 'a' + 10);
-            } else if (c >= 'A' && c <= 'F') {
-                digit = (unsigned)(c - 'A' + 10);
-            } else {
-                return CHUNK_INVALID;
-            }
-            if (chunk_bytes > (SIZE_MAX - digit) / 16) {
-                return CHUNK_INVALID;
-            }
-            chunk_bytes = chunk_bytes * 16 + digit;
-            have_digit = true;
-        }
-        if (!have_digit) {
-            return CHUNK_INVALID;
-        }
-        position = line_end + 2;
-        if (chunk_bytes == 0) {
-            if (position + 2 <= wire_length && wire[position] == '\r' &&
-                wire[position + 1] == '\n') {
-                *decoded_length = output;
-                return CHUNK_COMPLETE;
-            }
-            for (size_t end = position; end + 3 < wire_length; ++end) {
-                if (memcmp(wire + end, "\r\n\r\n", 4) == 0) {
-                    *decoded_length = output;
-                    return CHUNK_COMPLETE;
-                }
-            }
-            return CHUNK_INCOMPLETE;
-        }
-        if (chunk_bytes > TLS_DECODED_BODY_BYTES - output ||
-            chunk_bytes > SIZE_MAX - position - 2) {
-            return CHUNK_INVALID;
-        }
-        if (position + chunk_bytes + 2 > wire_length) {
-            return CHUNK_INCOMPLETE;
-        }
-        memcpy(decoded_body + output, wire + position, chunk_bytes);
-        output += chunk_bytes;
-        position += chunk_bytes;
-        if (wire[position] != '\r' || wire[position + 1] != '\n') {
-            return CHUNK_INVALID;
-        }
-        position += 2;
-    }
-}
-
 static bool tls_write_all(const uint8_t *bytes, size_t length, int64_t deadline_us, int *status)
 {
     size_t written = 0;
@@ -313,7 +198,7 @@ static int serve_http(void)
                     return -1;
                 }
                 if (header_bytes != 0) {
-                    chunked = has_chunked_transfer_encoding(request_buffer, header_bytes);
+                    chunked = airdrop_has_chunked_transfer_encoding(request_buffer, header_bytes);
                     if (!parse_content_length(request_buffer, header_bytes, &body_bytes) ||
                         (!chunked && body_bytes > sizeof(request_buffer) - header_bytes)) {
                         return -1;
@@ -323,12 +208,13 @@ static int serve_http(void)
             }
             if (header_bytes != 0 && !body_complete) {
                 if (chunked) {
-                    const int chunk_result = decode_chunked_request_body(
-                        request_buffer + header_bytes, received - header_bytes, &body_bytes);
-                    if (chunk_result == CHUNK_INVALID) {
+                    const airdrop_chunk_result_t chunk_result = airdrop_chunked_decode(
+                        request_buffer + header_bytes, received - header_bytes, decoded_body,
+                        sizeof(decoded_body), &body_bytes);
+                    if (chunk_result == AIRDROP_CHUNK_INVALID) {
                         return -1;
                     }
-                    body_complete = chunk_result == CHUNK_COMPLETE;
+                    body_complete = chunk_result == AIRDROP_CHUNK_COMPLETE;
                 } else if (received >= header_bytes + body_bytes) {
                     if (body_bytes != 0 && body_bytes <= TLS_DECODED_BODY_BYTES) {
                         memcpy(decoded_body, request_buffer + header_bytes, body_bytes);
