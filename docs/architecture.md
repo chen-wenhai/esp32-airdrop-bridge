@@ -8,8 +8,12 @@
 | `ble_manager` | 初始化 NimBLE、维护普通广播和一个 GATT 连接 | BLE 设备名和只读测试特征 |
 | `wifi_manager` | 根据实验启动 SoftAP 或固定信道被动监听 | AP 地址与连接数，或分类型帧计数 |
 | `http_server` | 读取可选的热点客户端计数，通过流缓冲发送分块测试数据 | `GET /` 状态页、`GET /api/status` JSON、`GET /demo-download` 附件 |
+| `awdl_research` | AWDL 帧解析/组帧、对端时钟与信道窗口调度、mDNS 发现与只读 TCP 观测；`awdl_netif` 把 lwIP IPv6/TCP 帧接入同步 AWDL 收发 | 链路证据、发现日志，或实验性 IPv6/TCP 连接 |
+| `airdrop_protocol` | M4-B 实验：8771 TCP/TLS 1.2 监听、自签实验证书、匿名 `/Discover` 请求解析与 binary plist 响应；不含 `/Ask`、`/Upload` 或文件写入 | TLS 会话日志、解密后的 HTTP 请求与匿名发现响应 |
 
 SoftAP 和独立的 [USB 网卡实验](../experiments/usb_ncm/README.md)复用 HTTP 服务。Wi-Fi 被动接收回调仅更新计数，日志由主任务定时输出。两种 Wi-Fi 工作方式通过实验配置互斥。
+
+`awdl_airdrop_tls` 在 `awdl_echo` 上叠加 `awdl_netif` 与 `airdrop_protocol`：lwIP 的 IPv6/TCP 出站帧经 `awdl_build_data_from_ethernet` 封入 AWDL，由 `awdl_echo` 在同步 channel-6 窗口批量发送；入站 TCP 帧经独立 ESP-NETIF 交给 lwIP。2026-12-18 实机已到达 TLS 1.2 会话并解出 iPhone `POST /Discover` 请求；完整 Discover 响应闭环、Apple 身份验证、`/Ask`、`/Upload` 与 UI 展示尚未通过，详见 [M4-B 实验说明](../experiments/awdl_airdrop_tls/README.md)。
 
 ## 目标数据路径
 
@@ -20,7 +24,7 @@ iPhone 原生 AirDrop → AWDL → AirDrop 接收 → 有界数据流 → HTTP �
 | 后续组件 | 接口边界 |
 | --- | --- |
 | [awdl_research](../firmware/components/awdl_research/README.md) | 验证驱动、信道同步和邻居链路，输出可用于后续实验的链路证据 |
-| [airdrop_protocol](../firmware/components/airdrop_protocol/README.md) | 处理发现、会话和文件协议，并将解析后的数据块交给流模块 |
+| [airdrop_protocol](../firmware/components/airdrop_protocol/README.md) | 在现有 M4-B 实验 TLS/匿名 Discover 入口之上，后续处理 `/Ask` 同意、`/Upload` 与归档增量解析，并将有界数据块交给流模块 |
 | USB 网卡 | 在 S3 的原生 USB OTG 口通过 TinyUSB 提供 CDC-NCM，接入 ESP-NETIF，并报告链路与 IP 状态 |
 
 USB 链路使用点对点 IPv4 网络。原型优先通过 DHCP 为 Windows 分配地址，USB 接口无需默认网关和互联网转发。HTTP 服务复用现有状态页和流式下载接口，链路状态由当前接收端网络接口提供。USB 模式关闭 SoftAP，设备侧 Wi-Fi 用于 AWDL，BLE 仍与 Wi-Fi 共享射频。原型先验证 Windows 11 的系统驱动，再测下载负载下的 AWDL 响应和 RAM。浏览器上传可复用 USB 上的 HTTP 链路，后续反向传输仍需实现 AirDrop 发送端。 [ESP32-S3 USB Device 文档](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-reference/peripherals/usb_device.html) · [Windows 内置 USB 类驱动](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/supported-usb-classes)

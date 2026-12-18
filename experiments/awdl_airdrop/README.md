@@ -63,7 +63,7 @@ Pop-Location
 ## 待定位方向
 
 - 已由本轮证据解决：iOS 是否收到/解析本机 PTR 及后续记录、本机 mDNS 应答是否进入 iPhone 缓存、是否会出现 SRV/TXT/AAAA 后续请求、iOS 是否尝试连接广告的 8771 端口。答案均为是。
-- **当前首个工程断点**：C 实现没有在 AWDL 上提供 IPv6/TCP 监听与 SYN-ACK，iPhone 的 SYN 全部无响应。下一步接入自定义 AWDL ESP-NETIF（或等价的 lwIP 适配）：将发往本机的 AWDL 数据帧转交 lwIP、把 lwIP 出站 IPv6/TCP 帧在同步窗口封装回 AWDL 并发送；在 8771 建立真实监听，记录三次握手、TLS 握手与 `/Discover`。
+- **本配置之后的进展**：独立 [awdl_airdrop_tls](../awdl_airdrop_tls/README.md) 实验已加入 `awdl_netif` 与 `airdrop_protocol`，实机打通 8771 TCP 三次握手、自签 TLS 1.2 与入站 `POST /Discover HTTP/1.1`（`User-Agent: AirDrop/1.0`、chunked）明文请求；该配置本身仍仅用于 M4-A 发现诊断，不含 TCP/TLS 服务端。当前待闭环点已推进为完整 chunked 请求体解码后的 200 响应是否被 iPhone 采纳，以及 Apple 身份约束与 UI 展示。
 - TLS 阶段需使用明确标注为实验用途、非 Apple 身份的自签证书（或每设备独立生成的测试证书），分别报告“TLS 会话建立”“HTTP `/Discover` 请求结构与响应”“Apple 身份验证结果”；自签 TLS 成功或不含 Apple 校验记录只说明传输层连通，不等于 Apple Discover 身份验证通过。
 - 仍需实验区分：iOS 在 TCP/TLS/Discover 之后是否才把 S3 纳入原生 UI；BLE 角色/载荷是否影响展示；匿名 `flags=136` 还是当前真实接收者 `flags=111611`、4500/TTL、NSEC 记录组合才是 UI 必需；以及 iPhone 型号/iOS 构建号的记录。
 - 可进一步核对：对 iPhone 查询的 Known-Answer 做抑制判断（当前仅解析和记录、仍会应答）；决定是否补充 IPv4 A 查询策略；评估查询应答与 AWDL Echo 调度共用信道 6 的时延（诊断轮部分 Echo 组出现 2–5 ms 迟到，首轮 SYN 与多行 ESP_LOGI 同时出现，后续需压缩回调日志以降低干扰）。

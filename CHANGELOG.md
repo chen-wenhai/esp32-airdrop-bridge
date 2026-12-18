@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-18 · M4-B 实验接收端：AWDL TCP/TLS 1.2 与入站 `/Discover` 请求打通
+
+- 新增 `awdl_netif`：在 `awdl_research` 内建立独立 Ethernet 形态 ESP-NETIF，把 lwIP IPv6/TCP 出站帧封入 AWDL，把目的为本机链路本地地址的入站 TCP 帧转交 lwIP；RX 任务按源 IPv6/源 MAC 写入 lwIP NDP 邻居缓存；`awdl_echo` 在同步 channel-6 窗口批量发送 lwIP 队列。新增 `awdl_build_data_from_ethernet` 与主机回环测试，全部 7 项主机测试通过。
+- 新增 `airdrop_protocol` 实验组件与 `awdl_airdrop_tls` 配置：8771 端口 IPv6/TCP 监听、mbedTLS 4.1.1 单连接 TLS 1.2 服务端、公开自签 RSA-2048 实验证书/私钥（CN=`s3bridge-lab-invalid`，非 Apple 身份）、匿名 158 B binary plist `/Discover` 响应；仅允许匿名 `/Discover`，`/Ask` 与 `/Upload` 返回 404/不实现。关闭 BLE 释放 RAM；每次启动随机 12 位 DNS-SD 实例 ID；`CONFIG_BRIDGE_AWDL_ECHO_GROUPS=0` 保持窗口任务常驻。
+- **实机打通 TCP 与 TLS 1.2**：`m4b_run1_tls.log` 记录两次完整 `AIRDROP-TLS-CONNECTED`（`TLSv1.2 / TLS-ECDHE-RSA-WITH-AES-256-GCM-SHA384`，`peer_cert_bytes=0`），但服务器最后一段 TLS 记录发送过慢，iPhone 随后 RST，未发出 HTTP。改为同步窗口批量发送、`TCP_NODELAY` 与随机实例后，`m4b_run4_scheduled.log` 在连接源端口 62780 上于服务器时钟 +47.654 s 完成 TLS 1.2，并在 +48.624 s 解出 `POST /Discover HTTP/1.1`、`User-Agent: AirDrop/1.0`、`Connection: close`、`Transfer-Encoding: chunked`。
+- **尚未闭环**：产生上述证据的固件尚未读取 chunked 请求体即提前发送 200 并关闭，最终本地 RST，iPhone 是否接受响应未知。随后已实现有界 chunked 解码器（8 KiB 解码体，读至零块后再应答）并编译入最终固件（0xd7ae0 / 883,424 B，分区余 57%），但后续轮次因 AWDL 对端窗口与 RSA 运算时序错位未再次完成 TLS 握手，最终响应处理未取得实机闭环证据。自签证书可让 iPhone 完成 TLS 并发出 `/Discover`，不等于 Apple 身份验证或原生 UI 通过；M4 仍未通过，不声称 `/Ask`、`/Upload` 或文件接收成功。
+
 ## 2026-12-18 · M4-A 实机确认服务发现被接受，断点定位到 TCP 监听
 
 - 完善独立实现的 mDNS 发现层：完整解析问题与 PTR/SRV/TXT/AAAA 记录、压缩名与已知答案；按查询类型定向应答（PTR/SRV/TXT/AAAA/ANY 掩码），支持标准组播/QU 应答和 RFC 6762 旧式单播事务 ID、问题回显与 TTL 上限；修复旧实现会丢弃最小 37 字节 `_airdrop._tcp.local` PTR 查询（IPv6/UDP 负载 45 字节）的阈值错误。

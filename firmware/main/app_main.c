@@ -25,6 +25,10 @@
 #if CONFIG_BRIDGE_BLE_AIRDROP
 #include "ble_airdrop.h"
 #endif
+#if CONFIG_BRIDGE_AIRDROP_NETIF
+#include "airdrop_tls.h"
+#include "awdl_netif.h"
+#endif
 #if CONFIG_BRIDGE_MODE_AP || CONFIG_BRIDGE_MODE_COEXIST
 #include "http_server.h"
 #endif
@@ -64,12 +68,18 @@ void app_main(void)
     ESP_ERROR_CHECK(wifi_manager_start_tx_probe(CONFIG_BRIDGE_WIFI_CHANNEL));
     uint8_t echo_mac[6];
     ESP_ERROR_CHECK(wifi_manager_local_mac(echo_mac));
+#if CONFIG_BRIDGE_AIRDROP_NETIF
+    ESP_ERROR_CHECK(awdl_netif_start(echo_mac));
+#endif
     const awdl_echo_config_t echo_config = {
         .channel = CONFIG_BRIDGE_WIFI_CHANNEL,
         .target_mac = CONFIG_BRIDGE_AWDL_ECHO_TARGET,
         .max_groups = CONFIG_BRIDGE_AWDL_ECHO_GROUPS,
     };
     ESP_ERROR_CHECK(awdl_echo_start(&echo_config, echo_mac));
+#if CONFIG_BRIDGE_AIRDROP_NETIF
+    ESP_ERROR_CHECK(airdrop_tls_listener_start(CONFIG_BRIDGE_AIRDROP_PORT));
+#endif
 #if CONFIG_BRIDGE_BLE_AIRDROP
     ESP_ERROR_CHECK(ble_airdrop_start(CONFIG_BRIDGE_BLE_AIRDROP_DURATION_MS));
 #endif

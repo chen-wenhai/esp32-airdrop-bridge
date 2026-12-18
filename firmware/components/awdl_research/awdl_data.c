@@ -340,3 +340,27 @@ bool awdl_data_to_ethernet(const awdl_data_t *data, uint8_t *ethernet,
     *length = total;
     return true;
 }
+
+size_t awdl_build_data_from_ethernet(uint8_t *frame, size_t capacity,
+                                     const uint8_t self_mac[6], uint16_t wifi_sequence,
+                                     uint16_t awdl_sequence, const uint8_t *ethernet,
+                                     size_t ethernet_length)
+{
+    if (!frame || !self_mac || !ethernet || ethernet_length < AWDL_ETHERNET_HEADER_BYTES ||
+        get_be16(ethernet + 12) != 0x86dd) {
+        return 0;
+    }
+    const size_t payload_length = ethernet_length - AWDL_ETHERNET_HEADER_BYTES;
+    const size_t total = IEEE80211_HEADER_BYTES + LLC_HEADER_BYTES + AWDL_DATA_HEADER_BYTES +
+                         payload_length;
+    if (capacity < total || total > AWDL_DATA_FRAME_MAX) {
+        return 0;
+    }
+    memset(frame, 0, total);
+    write_wifi_data_header(frame, self_mac, ethernet, wifi_sequence);
+    uint8_t *payload = write_llc_and_awdl_header(frame + IEEE80211_HEADER_BYTES, awdl_sequence);
+    if (payload_length != 0) {
+        memcpy(payload, ethernet + AWDL_ETHERNET_HEADER_BYTES, payload_length);
+    }
+    return total;
+}

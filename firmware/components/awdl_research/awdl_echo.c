@@ -8,6 +8,9 @@
 #if CONFIG_BRIDGE_AIRDROP_ADVERTISE
 #include "airdrop_advert.h"
 #endif
+#if CONFIG_BRIDGE_AIRDROP_NETIF
+#include "awdl_netif.h"
+#endif
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -662,6 +665,13 @@ void awdl_echo_observe_rx(const uint8_t *frame, size_t length, int rssi, uint64_
     }
     awdl_ipv6_t ipv6;
     const bool has_ipv6 = awdl_parse_ipv6(&data, &ipv6);
+#if CONFIG_BRIDGE_AIRDROP_NETIF
+    if (has_ipv6 && memcmp(data.source, local_mac, 6) != 0) {
+        // Hand TCP segments to lwIP before doing the diagnostic formatting
+        // below; socket ACK/SYN-ACK latency matters for the phone's deadlines.
+        awdl_netif_receive(&data);
+    }
+#endif
     bool reply = false;
     bool neighbor_adv = false;
     uint16_t reply_id = 0;
@@ -810,6 +820,14 @@ static void echo_task(void *argument)
         wait_until_us(scheduled);
         const uint64_t actual = now_us();
 
+#if CONFIG_BRIDGE_AIRDROP_NETIF
+        // Batch-send lwIP TCP ACKs and any queued TLS flight frames at the
+        // start of this synchronized peer window. TCP_NODELAY on the listener
+        // ensures CCS and Finished are queued together.
+        if (awdl_netif_is_started()) {
+            (void)awdl_netif_flush_tx(self_mac, &wifi_sequence, &awdl_sequence, 10);
+        }
+#endif
 #if CONFIG_BRIDGE_AIRDROP_ADVERTISE
         const awdl_mif_service_t mif_service = {
             .service_id = advert.service_id,
@@ -913,7 +931,19 @@ esp_err_t awdl_echo_start(const awdl_echo_config_t *config, const uint8_t self_m
     echo.echo_identifier = identifier;
 #if CONFIG_BRIDGE_AIRDROP_ADVERTISE
     advert = (advert_state_t){0};
+#if CONFIG_BRIDGE_AIRDROP_RANDOM_SERVICE_ID
+    uint8_t service_bytes[6] = {0};
+    bool service_nonzero = false;
+    while (!service_nonzero) {
+        for (unsigned i = 0; i < sizeof(service_bytes); ++i) {
+            service_bytes[i] = (uint8_t)(esp_random() & 0xffu);
+            service_nonzero = service_nonzero || service_bytes[i] != 0;
+        }
+    }
+    airdrop_advert_service_id(service_bytes, advert.service_id);
+#else
     airdrop_advert_service_id(self_mac, advert.service_id);
+#endif
     awdl_link_local_from_mac(self_mac, advert.ipv6);
 #endif
     echo.initialized = true;

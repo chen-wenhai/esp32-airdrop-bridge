@@ -1,0 +1,363 @@
+#include "awdl_netif.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_netif_net_stack.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "lwip/netif.h"
+#include "lwip/priv/nd6_priv.h"
+#include "lwip/tcpip.h"
+
+static const char *TAG = "awdl_netif";
+
+enum {
+    NETIF_RX_QUEUE_DEPTH = 4,
+    NETIF_TX_QUEUE_DEPTH = 10,
+    NETIF_TX_MAX_BYTES = AWDL_NETIF_MTU + 14,
+    NETIF_RX_TASK_STACK = 4096,
+    NETIF_RX_TASK_PRIORITY = 5,
+};
+
+typedef struct {
+    uint16_t length;
+    uint8_t bytes[NETIF_TX_MAX_BYTES];
+} net_frame_t;
+
+typedef struct {
+    esp_netif_driver_base_t base;
+} net_driver_t;
+
+typedef struct {
+    struct netif *netif;
+    ip6_addr_t address;
+    uint8_t mac[6];
+    err_t result;
+    bool created;
+} neighbor_mapping_t;
+
+static net_driver_t driver;
+static esp_netif_t *awdl_netif;
+static struct netif *lwip_netif;
+static QueueHandle_t rx_queue;
+static QueueHandle_t tx_queue;
+static uint8_t own_mac[6];
+static uint8_t own_ipv6[16];
+static bool initialized;
+static awdl_netif_stats_t stats;
+static bool have_last_neighbor;
+static uint8_t last_neighbor_ip[16];
+static uint8_t last_neighbor_mac[6];
+
+// Each of these belongs to exactly one serialized context: tx scratch to the
+// lwIP tcpip thread, rx scratch to the RX task, radio scratch to echo_task.
+static net_frame_t driver_tx_scratch;
+static net_frame_t rx_task_scratch;
+static net_frame_t promiscuous_rx_scratch;
+static net_frame_t radio_tx_scratch;
+static uint8_t radio_raw_scratch[AWDL_DATA_FRAME_MAX];
+
+static void add_neighbor_on_tcpip(void *argument)
+{
+    neighbor_mapping_t *mapping = argument;
+    int selected = -1;
+    for (int index = 0; index < LWIP_ND6_NUM_NEIGHBORS; ++index) {
+        if (neighbor_cache[index].state != ND6_NO_ENTRY &&
+            ip6_addr_eq(&neighbor_cache[index].next_hop_address, &mapping->address)) {
+            selected = index;
+            break;
+        }
+        if (selected < 0 && neighbor_cache[index].state == ND6_NO_ENTRY) {
+            selected = index;
+            mapping->created = true;
+        }
+    }
+    if (selected < 0) {
+        mapping->result = ERR_MEM;
+        return;
+    }
+    struct nd6_neighbor_cache_entry *entry = &neighbor_cache[selected];
+    if (entry->q != NULL) {
+        mapping->result = ERR_INPROGRESS;
+        return;
+    }
+    ip6_addr_copy(entry->next_hop_address, mapping->address);
+    entry->netif = mapping->netif;
+    memset(entry->lladdr, 0, sizeof(entry->lladdr));
+    memcpy(entry->lladdr, mapping->mac, sizeof(mapping->mac));
+    entry->isrouter = 0;
+    entry->state = ND6_REACHABLE;
+    entry->counter.reachable_time = reachable_time;
+    mapping->result = ERR_OK;
+}
+
+static void learn_neighbor(const uint8_t source_ip[16], const uint8_t source_mac[6])
+{
+    neighbor_mapping_t mapping = {
+        .netif = lwip_netif,
+        .result = ERR_IF,
+    };
+    memcpy(&mapping.address, source_ip, sizeof(mapping.address));
+    ip6_addr_assign_zone(&mapping.address, IP6_UNICAST, lwip_netif);
+    memcpy(mapping.mac, source_mac, sizeof(mapping.mac));
+    const err_t callback = tcpip_callback_wait(add_neighbor_on_tcpip, &mapping);
+    if (callback == ERR_OK && mapping.result == ERR_OK) {
+        if (mapping.created) {
+            ++stats.neighbors_added;
+        } else {
+            ++stats.neighbors_refreshed;
+        }
+        ESP_LOGI(TAG, "AWDL-NEIGHBOR source=%02x%02x:%02x%02x:%02x%02x:%02x%02x:"
+                      "%02x%02x:%02x%02x:%02x%02x:%02x%02x peer=%02x:%02x:%02x:%02x:%02x:%02x "
+                      "created=%u",
+                 source_ip[0], source_ip[1], source_ip[2], source_ip[3],
+                 source_ip[4], source_ip[5], source_ip[6], source_ip[7],
+                 source_ip[8], source_ip[9], source_ip[10], source_ip[11],
+                 source_ip[12], source_ip[13], source_ip[14], source_ip[15],
+                 source_mac[0], source_mac[1], source_mac[2], source_mac[3],
+                 source_mac[4], source_mac[5], mapping.created ? 1u : 0u);
+    } else {
+        ++stats.neighbor_failed;
+        ESP_LOGW(TAG, "AWDL-NEIGHBOR failed callback=%d result=%d", callback, mapping.result);
+    }
+}
+
+static esp_err_t driver_transmit(void *handle, void *buffer, size_t length)
+{
+    (void)handle;
+    if (!initialized || tx_queue == NULL || !buffer || length < 14 ||
+        length > NETIF_TX_MAX_BYTES) {
+        ++stats.tx_queue_dropped;
+        return ESP_ERR_INVALID_SIZE;
+    }
+    driver_tx_scratch.length = (uint16_t)length;
+    memcpy(driver_tx_scratch.bytes, buffer, length);
+    if (xQueueSend(tx_queue, &driver_tx_scratch, 0) != pdTRUE) {
+        ++stats.tx_queue_dropped;
+        return ESP_ERR_NO_MEM;
+    }
+    ++stats.tx_enqueued;
+    return ESP_OK;
+}
+
+static void driver_free_rx(void *handle, void *buffer)
+{
+    (void)handle;
+    free(buffer);
+}
+
+static esp_err_t driver_post_attach(esp_netif_t *netif, esp_netif_iodriver_handle handle)
+{
+    net_driver_t *attached = handle;
+    attached->base.netif = netif;
+    esp_netif_action_start(netif, NULL, 0, NULL);
+    esp_netif_action_connected(netif, NULL, 0, NULL);
+    return ESP_OK;
+}
+
+static void rx_task(void *argument)
+{
+    (void)argument;
+    for (;;) {
+        if (xQueueReceive(rx_queue, &rx_task_scratch, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        if (rx_task_scratch.length < 14 + 40) {
+            ++stats.rx_inject_failed;
+            continue;
+        }
+        const uint8_t *ipv6 = rx_task_scratch.bytes + 14;
+        const uint8_t *source_ip = ipv6 + 8;
+        const uint8_t *source_mac = rx_task_scratch.bytes + 6;
+        if (!have_last_neighbor || memcmp(source_ip, last_neighbor_ip, 16) != 0 ||
+            memcmp(source_mac, last_neighbor_mac, 6) != 0) {
+            learn_neighbor(source_ip, source_mac);
+            memcpy(last_neighbor_ip, source_ip, 16);
+            memcpy(last_neighbor_mac, source_mac, 6);
+            have_last_neighbor = true;
+        }
+        uint8_t *owned = malloc(rx_task_scratch.length);
+        if (!owned) {
+            ++stats.rx_inject_failed;
+            continue;
+        }
+        memcpy(owned, rx_task_scratch.bytes, rx_task_scratch.length);
+        const esp_err_t result = esp_netif_receive(awdl_netif, owned, rx_task_scratch.length, NULL);
+        if (result == ESP_OK) {
+            ++stats.rx_injected;
+        } else {
+            ++stats.rx_inject_failed;
+        }
+    }
+}
+
+size_t awdl_netif_flush_tx(const uint8_t self_mac[6], uint16_t *wifi_sequence,
+                           uint16_t *awdl_sequence, size_t maximum_frames)
+{
+    if (!initialized || !self_mac || !wifi_sequence || !awdl_sequence) {
+        return 0;
+    }
+    if (maximum_frames == 0 || maximum_frames > NETIF_TX_QUEUE_DEPTH) {
+        maximum_frames = NETIF_TX_QUEUE_DEPTH;
+    }
+    size_t flushed = 0;
+    while (flushed < maximum_frames &&
+           xQueueReceive(tx_queue, &radio_tx_scratch, 0) == pdTRUE) {
+        const size_t raw_length = awdl_build_data_from_ethernet(
+            radio_raw_scratch, sizeof(radio_raw_scratch), self_mac, *wifi_sequence,
+            *awdl_sequence, radio_tx_scratch.bytes, radio_tx_scratch.length);
+        if (raw_length == 0) {
+            ++stats.tx_build_failed;
+            ++flushed;
+            continue;
+        }
+        ++(*wifi_sequence);
+        ++(*awdl_sequence);
+        const esp_err_t result = esp_wifi_80211_tx(WIFI_IF_STA, radio_raw_scratch,
+                                                   (int)raw_length, false);
+        if (result == ESP_OK) {
+            ++stats.tx_radio_ok;
+        } else {
+            ++stats.tx_radio_failed;
+        }
+        const uint8_t *ip = radio_tx_scratch.bytes + 14;
+        const uint8_t next = radio_tx_scratch.length >= 54 ? ip[6] : 0;
+        unsigned source_port = 0;
+        unsigned destination_port = 0;
+        uint8_t flags = 0;
+        if (next == 6 && radio_tx_scratch.length >= 14 + 40 + 14) {
+            source_port = (unsigned)((radio_tx_scratch.bytes[54] << 8) | radio_tx_scratch.bytes[55]);
+            destination_port = (unsigned)((radio_tx_scratch.bytes[56] << 8) | radio_tx_scratch.bytes[57]);
+            flags = radio_tx_scratch.bytes[67];
+        }
+        ESP_LOGI(TAG, "AWDL-NETIF-TX eth=%u raw=%u next=%u tcp_src=%u tcp_dst=%u flags=0x%02x "
+                      "driver=%s ok=%lu failed=%lu",
+                 (unsigned)radio_tx_scratch.length, (unsigned)raw_length, (unsigned)next,
+                 source_port, destination_port, (unsigned)flags, esp_err_to_name(result),
+                 (unsigned long)stats.tx_radio_ok, (unsigned long)stats.tx_radio_failed);
+        ++flushed;
+    }
+    return flushed;
+}
+
+esp_err_t awdl_netif_start(const uint8_t self_mac[6])
+{
+    if (initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!self_mac) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memcpy(own_mac, self_mac, sizeof(own_mac));
+    awdl_link_local_from_mac(self_mac, own_ipv6);
+    rx_queue = xQueueCreate(NETIF_RX_QUEUE_DEPTH, sizeof(net_frame_t));
+    tx_queue = xQueueCreate(NETIF_TX_QUEUE_DEPTH, sizeof(net_frame_t));
+    if (!rx_queue || !tx_queue) {
+        ESP_LOGE(TAG, "queue allocation failed rx=%p tx=%p", (void *)rx_queue, (void *)tx_queue);
+        return ESP_ERR_NO_MEM;
+    }
+
+    driver.base.post_attach = driver_post_attach;
+    esp_netif_inherent_config_t base_config = {
+        .flags = ESP_NETIF_FLAG_AUTOUP,
+        .if_key = "AWDL_BRG",
+        .if_desc = "awdl-bridge",
+        .route_prio = 5,
+    };
+    memcpy(base_config.mac, self_mac, sizeof(base_config.mac));
+    const esp_netif_driver_ifconfig_t driver_config = {
+        .handle = &driver,
+        .transmit = driver_transmit,
+        .driver_free_rx_buffer = driver_free_rx,
+    };
+    const esp_netif_config_t config = {
+        .base = &base_config,
+        .driver = &driver_config,
+        .stack = ESP_NETIF_NETSTACK_DEFAULT_ETH,
+    };
+    awdl_netif = esp_netif_new(&config);
+    if (!awdl_netif) {
+        ESP_LOGE(TAG, "esp_netif_new failed");
+        return ESP_FAIL;
+    }
+    esp_err_t result = esp_netif_attach(awdl_netif, &driver);
+    if (result == ESP_OK) {
+        result = esp_netif_set_mac(awdl_netif, own_mac);
+    }
+    if (result != ESP_OK) {
+        ESP_LOGE(TAG, "AWDL netif attach/set_mac failed: %s", esp_err_to_name(result));
+        return result;
+    }
+    lwip_netif = esp_netif_get_netif_impl(awdl_netif);
+    if (!lwip_netif) {
+        ESP_LOGE(TAG, "esp_netif_get_netif_impl returned NULL");
+        return ESP_FAIL;
+    }
+    lwip_netif->mtu = AWDL_NETIF_MTU;
+#if defined(LWIP_ND6_ALLOW_RA_UPDATES) && LWIP_ND6_ALLOW_RA_UPDATES
+    lwip_netif->mtu6 = AWDL_NETIF_MTU;
+#endif
+    result = esp_netif_create_ip6_linklocal(awdl_netif);
+    if (result != ESP_OK) {
+        ESP_LOGE(TAG, "link-local address creation failed: %s", esp_err_to_name(result));
+        return result;
+    }
+    if (xTaskCreate(rx_task, "awdl_netif_rx", NETIF_RX_TASK_STACK, NULL,
+                    NETIF_RX_TASK_PRIORITY, NULL) != pdPASS) {
+        return ESP_ERR_NO_MEM;
+    }
+    initialized = true;
+    ESP_LOGI(TAG, "AWDL esp-netif ready mtu=%u own=%02x:%02x:%02x:%02x:%02x:%02x "
+                  "ipv6=%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x "
+                  "rx_queue=%u tx_queue=%u",
+             (unsigned)AWDL_NETIF_MTU, own_mac[0], own_mac[1], own_mac[2], own_mac[3],
+             own_mac[4], own_mac[5], own_ipv6[0], own_ipv6[1], own_ipv6[2], own_ipv6[3],
+             own_ipv6[4], own_ipv6[5], own_ipv6[6], own_ipv6[7], own_ipv6[8], own_ipv6[9],
+             own_ipv6[10], own_ipv6[11], own_ipv6[12], own_ipv6[13], own_ipv6[14],
+             own_ipv6[15], (unsigned)NETIF_RX_QUEUE_DEPTH, (unsigned)NETIF_TX_QUEUE_DEPTH);
+    return ESP_OK;
+}
+
+bool awdl_netif_is_started(void)
+{
+    return initialized;
+}
+
+void awdl_netif_receive(const awdl_data_t *data)
+{
+    if (!initialized || !data || data->ethertype != 0x86dd || !data->payload ||
+        data->payload_length < 40 || (data->payload[0] >> 4) != 6) {
+        ++stats.rx_filtered;
+        return;
+    }
+    // Only IPv6/TCP addressed to our derived link-local address. This prevents
+    // mDNS/Echo probe traffic from being consumed by lwIP or generating ICMPv6
+    // errors unrelated to the listener experiment.
+    if (data->payload[6] != 6 || memcmp(data->payload + 24, own_ipv6, 16) != 0 ||
+        memcmp(data->destination, own_mac, 6) != 0) {
+        ++stats.rx_filtered;
+        return;
+    }
+    size_t ethernet_length = 0;
+    if (!awdl_data_to_ethernet(data, promiscuous_rx_scratch.bytes,
+                               sizeof(promiscuous_rx_scratch.bytes), &ethernet_length) ||
+        ethernet_length > 0xffffu) {
+        ++stats.rx_queue_dropped;
+        return;
+    }
+    promiscuous_rx_scratch.length = (uint16_t)ethernet_length;
+    if (xQueueSend(rx_queue, &promiscuous_rx_scratch, 0) != pdTRUE) {
+        ++stats.rx_queue_dropped;
+        return;
+    }
+}
+
+awdl_netif_stats_t awdl_netif_stats(void)
+{
+    return stats;
+}

@@ -228,6 +228,19 @@
 - **判定：M4-A/H1 服务发现接受性达成（mDNS/DNS-SD 层面）**：严格证据为 iPhone 将本机 PTR 放入 Known-Answer、主动查询本机实例 TXT 与主机 AAAA/SRV，并向 S3 地址的 8771 发 TCP SYN。此前“尚无 iPhone 发起 TCP 记录”的诊断口径已被本轮取代。M4-B/H2 尚未实现，直接断点是 AWDL 上没有 TCP 监听/SYN-ACK；M4-C/H3 原生 UI 仍未通过。未进入 TLS、Discover、身份验证、Ask 或 Upload；不将后续阶段任何结论前推。
 - 证据保留在工作区：`m4a_run1.log`（未见 AWDL 对端）、`m4a_run2_phone.log`、`m4a_run3_tcp.log` 及构建/烧录日志；未纳入版本库。iPhone 的具体型号与 iOS 构建号仍未采集。
 
+## 2026-12-18 · M4-B 实验接收端打通 TCP/TLS 1.2 并解出 `/Discover` 明文请求（响应闭环待复验）
+
+- 代码与构建：新增 `awdl_netif`（独立 Ethernet 形态 ESP-NETIF、入站 IPv6/TCP 过滤、按源 IP/MAC 写入 lwIP NDP 邻居、出站队列、同步窗口批量发送）与 `awdl_build_data_from_ethernet` 主机回环测试；新增 `airdrop_protocol` 实验组件（mbedTLS 4.1.1 TLS 1.2 服务端、8771 TCP 监听、公开自签 RSA-2048 实验证书 CN=`s3bridge-lab-invalid`、匿名 158 B binary plist `/Discover` 响应、chunked 请求体有界解码）。新增 `awdl_airdrop_tls` 配置：关闭 BLE、`CONFIG_BRIDGE_AIRDROP_NETIF=y`、`CONFIG_BRIDGE_AIRDROP_RANDOM_SERVICE_ID=y`、`CONFIG_BRIDGE_AWDL_ECHO_GROUPS=0`，mbedTLS 输入/输出记录上限 4096 B。全部 6 个 C 主机测试与 1 个 Python HTTP 测试 7/7 通过；最终固件在 ESP-IDF v6.1.1 下编译成功，镜像 0xd7ae0（883,424 B），应用分区余 57%，无本组件编译告警；COM5 烧录哈希校验通过。仅 `/Discover` 返回 200；其他路径（含 `/Ask`、`/Upload`）不实现，不写文件。
+- 初版传输验证 `m4b_run1_tls.log`（固定实例 `f85b1b920e78`，同步窗口发送、未设 `TCP_NODELAY`）：iPhone 发来多轮 SYN，服务器 SYN-ACK 后收到 ClientHello；服务器报告 2 次完整 `AIRDROP-TLS-CONNECTED`（connection 3，源端口 62683，+17.344 s；connection 9，源端口 62697，+89.684 s），均为 `TLSv1.2`、`TLS-ECDHE-RSA-WITH-AES-256-GCM-SHA384`、`peer_cert_bytes=0`、`lab_self_signed=1`。两次均因服务器最后一段 TLS 记录需等待下一窗口/ACK 而延迟，iPhone 在约 1.9 s 后 RST，未发 HTTP。整轮 76 个网络出站帧 76/76 `ESP_OK`；11 次连接尝试多为握手期 RST/超时。该轮证明 TCP/TLS 1.2 传输可达，也暴露固定窗口调度的时延问题。
+- 关键成功轮 `m4b_run4_scheduled.log`（同步窗口批量发送 + 接受套接字 `TCP_NODELAY` + 随机实例 `f04bf69356c7`，110 s 采集）：
+  - 本机启动日志 `service_id=f04bf69356c7`、`AIRDROP-TLS-LISTEN ready port=8771`；iPhone 在 BLE 关闭情况下仍查询 `_airdrop._tcp.local` 并发现随机实例；6/6 匹配 mDNS 查询均 `ESP_OK`、0 丢弃；整轮 71 个匹配 Echo Reply；24/24 `AWDL-NETIF-TX` 帧 `ESP_OK`；无复位、看门狗、panic 或 mDNS malformed；最低可用堆 153,984 B、最大内部连续块 131,072 B。
+  - iPhone `ea:93:60:95:eb:b3` 从源端口 62780 连接 S3 的 8771。TCP SYN/SYN-ACK、ACK、TLS ClientHello 与服务器 TLS flight 均在日志中可关联；服务器时钟 +47.654 s 记录 `AIRDROP-TLS-CONNECTED connection=1 version=TLSv1.2 cipher=TLS-ECDHE-RSA-WITH-AES-256-GCM-SHA384 peer_cert_bytes=0 lab_self_signed=1`。这证明公开自签实验证书可被该 iPhone 用于 TLS 1.2 握手，但**不证明 Apple 身份验证通过**。
+  - +48.624 s 解出明文请求：`POST /Discover HTTP/1.1 | User-Agent: AirDrop/1.0 | Connection: close | Transfer-Encoding: chunked |`（旧日志格式：`received=99 header=99 content_length=0`）。随后入站 TLS 记录级数据为 128、1400、1400、1159 B，包含 chunked 请求体；本轮 `peer_cert_bytes=0`，未见客户端证书请求或 ALPN 信息。
+  - **响应闭环限制**：产生该证据的固件尚未实现 chunked 请求体读取，解出 99 B 头部后即发送 `Content-Length: 158` 的 200 binary plist 并关闭；日志显示 128 B 等入站记录仍在到达，服务器随后发出 flags `0x14` 的 RST。`AIRDROP-TLS-END ... notify=0` 只说明本机 API 返回，不说明 iPhone 接受响应；没有 `/Ask`、`/Upload` 或 UI 出现证据。
+- 最终代码后续验证：已实现有界 chunked 解码（8 KiB 解码缓冲，读至终止零块后应答，日志新增 `chunked=1 body=... body_prefix=...`）并在 `m4b_build5.log`/`m4b_build7.log` 编译成功。`m4b_run5_discover.log` 使用含 chunk 解码的最终逻辑但未再次达到 `AIRDROP-TLS-CONNECTED`：多轮 iPhone SYN-ACK 后因 AWDL 对端可发送窗口与服务器 RSA 运算/多段 TLS flight 就绪时刻错位而重置。尝试过纯即时发送与门控窗口发送的中间固件，前者 SYN-ACK 未被 iPhone ACK，后者仍受窗口时序影响；最终恢复产生 `m4b_run4_scheduled.log` 的同步窗口批量发送路径。`m4b_run8_final.log` 为最终固件的启动检查，无手机活动。因此**最终 chunked 解码与完整 200 响应只有构建/代码审查证据，尚无实机闭环证据**，M4-B 仅阶段进展、未完成。
+- 判定：TCP 三次握手、TLS 1.2 自签实验会话与入站 `/Discover` 明文请求已实测打通；完整 `/Discover` 200 响应是否被 iPhone 接受、Apple 身份验证、`/Ask`、`/Upload`、文件接收、可重复性与原生 UI 均未通过。原生面板未获得列出 S3 的确认；不把自签 TLS 连通或收到请求等同于 AirDrop 身份验证/UI 成功。
+- 证据保留在工作区：`m4b_run1_tls.log`、`m4b_run4_scheduled.log`、`m4b_run5_discover.log`、`m4b_run8_final.log` 及构建/烧录日志；均未纳入版本库。公开自签测试凭据位于 [certs](../firmware/components/airdrop_protocol/certs/README.md)，绝不可用于生产或作为 Apple 身份。
+
 ## 记录模板
 
 | 项目 | 记录 |

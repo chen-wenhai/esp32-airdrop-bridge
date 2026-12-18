@@ -32,9 +32,12 @@ config BRIDGE_AWDL_ECHO_TARGET
 
 config BRIDGE_AWDL_ECHO_GROUPS
     int "AWDL echo probe groups per boot"
-    range 1 500
+    range 0 500
     default 20
     depends on BRIDGE_MODE_AWDL_ECHO
+    help
+        Zero keeps the synchronized AWDL probe and listener running without
+        a group limit; otherwise it stops after this many groups.
 
 config BRIDGE_AIRDROP_ADVERTISE
     bool "Advertise anonymous AirDrop mDNS over AWDL"
@@ -52,6 +55,16 @@ config BRIDGE_AIRDROP_PORT
     default 8771
     depends on BRIDGE_AIRDROP_ADVERTISE
 
+config BRIDGE_AIRDROP_RANDOM_SERVICE_ID
+    bool "Randomize the AirDrop DNS-SD instance ID each boot"
+    default n
+    depends on BRIDGE_AIRDROP_ADVERTISE
+    help
+        Real receivers use an ephemeral 12-hex-digit service instance rather
+        than a fixed MAC-derived label. A fresh instance avoids stale negative
+        caches during repeated lab sessions. The host link-local IPv6 address
+        remains derived from the Wi-Fi station MAC.
+
 config BRIDGE_BLE_AIRDROP
     bool "Advertise Apple Continuity AirDrop over BLE"
     default n
@@ -62,6 +75,16 @@ config BRIDGE_BLE_AIRDROP_DURATION_MS
     range 1000 600000
     default 120000
     depends on BRIDGE_BLE_AIRDROP
+
+config BRIDGE_AIRDROP_NETIF
+    bool "Enable AWDL netif and lab TLS /Discover listener"
+    default n
+    depends on BRIDGE_MODE_AWDL_ECHO && BRIDGE_AIRDROP_ADVERTISE
+    help
+        Attach a dedicated Ethernet-shaped ESP-NETIF to AWDL, feed directed
+        IPv6/TCP frames to lwIP and transmit lwIP responses in synchronized
+        channel windows. A lab-only self-signed TLS /Discover listener runs
+        on BRIDGE_AIRDROP_PORT. /Ask and /Upload remain disabled.
 
 config BRIDGE_AWDL_TX_PERIOD_MS
     int "AWDL probe interval (ms)"

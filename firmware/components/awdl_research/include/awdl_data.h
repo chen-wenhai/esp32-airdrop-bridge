@@ -69,3 +69,12 @@ bool awdl_matches_echo_reply(const awdl_data_t *data, const awdl_ipv6_t *ipv6,
 // Converts a decoded AWDL data frame to an Ethernet frame for netif input.
 bool awdl_data_to_ethernet(const awdl_data_t *data, uint8_t *ethernet,
                            size_t capacity, size_t *length);
+
+// Wraps an Ethernet II IPv6 frame (destination/source MAC + 0x86dd + payload)
+// in an AWDL non-QoS 802.11 data frame. The AWDL destination address is copied
+// from the Ethernet destination and the source from self_mac. Returns the raw
+// frame length, or 0 for invalid arguments/unsupported EtherType or capacity.
+size_t awdl_build_data_from_ethernet(uint8_t *frame, size_t capacity,
+                                     const uint8_t self_mac[6], uint16_t wifi_sequence,
+                                     uint16_t awdl_sequence, const uint8_t *ethernet,
+                                     size_t ethernet_length);

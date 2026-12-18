@@ -263,6 +263,51 @@ static void test_ethernet(void)
     assert(awdl_build_echo_request(NULL, 96, self_mac, peer_mac, 1, 2, 3, 4) == 0);
 }
 
+static void test_ethernet_to_awdl(void)
+{
+    uint8_t ethernet[AWDL_ETHERNET_HEADER_BYTES + 40];
+    memset(ethernet, 0, sizeof(ethernet));
+    memcpy(ethernet, peer_mac, 6);
+    memcpy(ethernet + 6, self_mac, 6);
+    ethernet[12] = 0x86;
+    ethernet[13] = 0xdd;
+    ethernet[14] = 0x60;
+    for (size_t i = 15; i < sizeof(ethernet); ++i) {
+        ethernet[i] = (uint8_t)(i * 3 + 1);
+    }
+    uint8_t raw[AWDL_DATA_FRAME_MAX];
+    const size_t length = awdl_build_data_from_ethernet(
+        raw, sizeof(raw), self_mac, 0x456, 0x789, ethernet, sizeof(ethernet));
+    assert(length == sizeof(ethernet) + 26);
+    awdl_data_t decoded;
+    assert(awdl_parse_data(raw, length, &decoded));
+    assert(memcmp(decoded.destination, peer_mac, 6) == 0);
+    assert(memcmp(decoded.source, self_mac, 6) == 0);
+    assert(decoded.ethertype == 0x86dd && decoded.sequence == 0x789 && !decoded.qos);
+    assert(decoded.payload_length == 40);
+    assert(memcmp(decoded.payload, ethernet + 14, 40) == 0);
+    // The inverse conversion reproduces the Ethernet frame byte for byte.
+    uint8_t roundtrip[128];
+    size_t roundtrip_length = 0;
+    assert(awdl_data_to_ethernet(&decoded, roundtrip, sizeof(roundtrip), &roundtrip_length));
+    assert(roundtrip_length == sizeof(ethernet));
+    assert(memcmp(roundtrip, ethernet, sizeof(ethernet)) == 0);
+
+    // Capacity and EtherType validation.
+    assert(awdl_build_data_from_ethernet(raw, length - 1, self_mac, 1, 2, ethernet,
+                                         sizeof(ethernet)) == 0);
+    ethernet[13] = 0x00;
+    assert(awdl_build_data_from_ethernet(raw, sizeof(raw), self_mac, 1, 2, ethernet,
+                                         sizeof(ethernet)) == 0);
+    ethernet[13] = 0xdd;
+    assert(awdl_build_data_from_ethernet(NULL, sizeof(raw), self_mac, 1, 2, ethernet,
+                                         sizeof(ethernet)) == 0);
+    assert(awdl_build_data_from_ethernet(raw, sizeof(raw), self_mac, 1, 2, ethernet, 13) == 0);
+    // 24-byte 802.11 header + 8-byte LLC + 8-byte AWDL data header.
+    const size_t maximum_payload = AWDL_DATA_FRAME_MAX - 24 - 16;
+    assert(maximum_payload == 1460);
+}
+
 static void test_udp_frame(void)
 {
     uint8_t frame[AWDL_DATA_FRAME_MAX];
@@ -318,6 +363,7 @@ int main(void)
     test_qos_and_amsdu();
     test_rejects();
     test_ethernet();
+    test_ethernet_to_awdl();
     test_udp_frame();
     return 0;
 }

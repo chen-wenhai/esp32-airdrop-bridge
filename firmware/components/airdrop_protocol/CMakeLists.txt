@@ -1,0 +1,7 @@
+idf_component_register(SRCS "airdrop_tls.c"
+                       INCLUDE_DIRS "include"
+                       PRIV_REQUIRES lwip mbedtls esp_timer freertos log)
+
+# Public, deliberately lab-only self-signed credential and private key.
+target_add_binary_data(${COMPONENT_LIB} "certs/s3bridge_lab_cert.pem" TEXT)
+target_add_binary_data(${COMPONENT_LIB} "certs/s3bridge_lab_key.pem" TEXT)
