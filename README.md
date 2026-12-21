@@ -47,5 +47,6 @@ idf.py --version
 - [S3 实机验证矩阵](docs/awdl-validation.md)
 - [硬件与串口确认](docs/hardware.md)
 - [协议研究](docs/protocol-research.md)
+- [开源 AirDrop Receiver 研究](docs/open-source-airdrop-research.md)
 - [实验日志](docs/experiment-log.md)
 - [变更记录](CHANGELOG.md)
