@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-21 · Sender 增加 `/Ask` 200 响应 binary plist 解析（提取 ReceiverPseudonym / ReceiverPushToken，主机测试 13/13）
+
+- **背景**：espDrop 实机 `/Upload` 头需要 Ask 被接受后返回的 `ReceiverPseudonym` 与 `ReceiverPushToken`（以及同一 `TransferID`）；原 Sender 模块只做了关键字子串存在性检查，无法取得实际值。
+- **实现**：在 `airdrop_sender.c` 新增有界 binary plist 解析器 `airdrop_sender_parse_ask_response()`（`bplist00` trailer/offset table/对象偏移校验，支持 ASCII `0x5x` 与 UTF-16BE `0x6x` 字符串、扩展长度），从顶层 dict 提取 `ReceiverComputerName`、`IDSSessionID`、`ReceiverPseudonym`、`ReceiverPushToken`，忽略未知键与非字符串值；结果结构 `airdrop_sender_ask_response_t` 提供 `has_receiver_pseudonym` / `has_receiver_push_token` 标志。新增 `tests/gen_sender_fixtures.py` 生成的真实 binary plist 夹具 `tests/sender_ask_response_fixture.inc`（含未知键与整数干扰项）。
+- **验证**：`tests/test_airdrop_sender.c` 增加响应解析断言（四个字段值、未知键忽略、截断/错误 magic 返回 false）。主机测试 **13/13 通过**；ESP-IDF v6.1.1 默认固件零警告构建（`airdrop_sender.c` 已编译，当前仍未被发送任务引用，镜像 888,560 B）。
+- **边界**：解析器只处理顶层字符串字段（与 espDrop 已实机验证的 Everyone 响应形状一致）；Sender 仍未接入 mDNS 浏览/选择、TLS 客户端、AWDL 发送任务与真实文件流，未实机。
+
 ## 2026-12-21 · Sender 方向纯 C 协议模块：binary plist `/Ask` 构造、请求头、chunked/dvzip 帧与状态机（主机测试 13/13）
 
 - **模块**：新增 `airdrop_sender.c` / `include/airdrop_sender.h`（纯 C、无 I/O），按 espDrop 已实机验证的 Sender wire 形状实现：

@@ -37,6 +37,15 @@ typedef enum {
     AIRDROP_SENDER_EVENT_DECLINED,
 } airdrop_sender_event_t;
 
+typedef struct {
+    char receiver_computer_name[64];
+    char ids_session_id[128];
+    char receiver_pseudonym[128];
+    char receiver_push_token[256];
+    bool has_receiver_pseudonym;
+    bool has_receiver_push_token;
+} airdrop_sender_ask_response_t;
+
 // Formats random_bytes[16] as an upper-case RFC 4122 version-4 UUID in
 // output[37]. Random bytes are not modified.
 void airdrop_sender_format_transfer_id(char output[37], const uint8_t random_bytes[16]);
@@ -84,6 +93,13 @@ size_t airdrop_sender_wrap_dvzip_stored(uint8_t *output, size_t capacity,
 // Parses an HTTP status line ("HTTP/1.1 200 OK...") and returns the status code,
 // or 0 when no valid status line is present.
 unsigned airdrop_sender_parse_http_status(const uint8_t *response, size_t length);
+
+// Parses a binary-plist /Ask 200 response body (bplist00 dict) and extracts
+// the string fields needed by the Sender: ReceiverComputerName, IDSSessionID,
+// ReceiverPseudonym and ReceiverPushToken. Unknown keys and non-string values
+// are ignored. Returns false for malformed/truncated plists.
+bool airdrop_sender_parse_ask_response(const uint8_t *plist, size_t length,
+                                       airdrop_sender_ask_response_t *out);
 
 // Pure state transition. Returns the next state; unknown event/state
 // combinations leave the state unchanged.

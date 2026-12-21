@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "sender_ask_response_fixture.inc"
+
 static int failures;
 
 #define CHECK(condition)                                                                         \
@@ -186,6 +188,26 @@ static void test_state_machine(void)
     CHECK(strcmp(airdrop_sender_state_name(AIRDROP_SENDER_ACCEPTED), "accepted") == 0);
 }
 
+static void test_ask_response_parse(void)
+{
+    airdrop_sender_ask_response_t response;
+    CHECK(airdrop_sender_parse_ask_response(fixture_ask_response,
+                                            sizeof(fixture_ask_response), &response));
+    CHECK(strcmp(response.receiver_computer_name, "iPhone") == 0);
+    CHECK(strcmp(response.ids_session_id, "12345678-1234-1234-1234-123456789ABC") == 0);
+    CHECK(strcmp(response.receiver_pseudonym, "pseudonym-value-123") == 0);
+    CHECK(strcmp(response.receiver_push_token, "push-token-value-456") == 0);
+    CHECK(response.has_receiver_pseudonym);
+    CHECK(response.has_receiver_push_token);
+
+    CHECK(!airdrop_sender_parse_ask_response(fixture_ask_response, 20, &response));
+    uint8_t corrupt[sizeof(fixture_ask_response)];
+    memcpy(corrupt, fixture_ask_response, sizeof(corrupt));
+    corrupt[0] = 'x';
+    CHECK(!airdrop_sender_parse_ask_response(corrupt, sizeof(corrupt), &response));
+    CHECK(!airdrop_sender_parse_ask_response(NULL, 0, &response));
+}
+
 int main(void)
 {
     test_ids();
@@ -194,6 +216,7 @@ int main(void)
     test_heads();
     test_framing_and_status();
     test_state_machine();
+    test_ask_response_parse();
     if (failures != 0) {
         printf("%d check(s) failed\n", failures);
         return 1;

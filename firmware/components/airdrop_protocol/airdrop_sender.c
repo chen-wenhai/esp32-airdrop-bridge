@@ -435,6 +435,195 @@ unsigned airdrop_sender_parse_http_status(const uint8_t *response, size_t length
            (unsigned)(response[position + 2] - '0');
 }
 
+typedef struct {
+    const uint8_t *data;
+    size_t length;
+    size_t offset_table;
+    size_t offset_size;
+    size_t ref_size;
+    size_t object_count;
+    size_t object_data_end;
+} bplist_view_t;
+
+static uint64_t read_be_n(const uint8_t *p, size_t bytes)
+{
+    uint64_t value = 0;
+    for (size_t i = 0; i < bytes; ++i) {
+        value = (value << 8) | p[i];
+    }
+    return value;
+}
+
+static bool bplist_object_offset(const bplist_view_t *view, size_t index, size_t *offset)
+{
+    if (index >= view->object_count || view->offset_size == 0 || view->offset_size > 8) {
+        return false;
+    }
+    const size_t position = view->offset_table + index * view->offset_size;
+    if (position + view->offset_size > view->object_data_end) {
+        return false;
+    }
+    const uint64_t value = read_be_n(view->data + position, view->offset_size);
+    if (value >= view->offset_table) {
+        return false;
+    }
+    *offset = (size_t)value;
+    return true;
+}
+
+static bool bplist_read_length(const bplist_view_t *view, size_t *position, size_t low_nibble,
+                               size_t *length)
+{
+    if (low_nibble < 15) {
+        *length = low_nibble;
+        return true;
+    }
+    if (*position >= view->offset_table) {
+        return false;
+    }
+    const uint8_t marker = view->data[*position];
+    if ((marker & 0xf0U) != 0x10U) {
+        return false;
+    }
+    const size_t bytes = (size_t)1U << (marker & 0x0fU);
+    if (bytes > 8 || *position + 1 + bytes > view->offset_table) {
+        return false;
+    }
+    *length = (size_t)read_be_n(view->data + *position + 1, bytes);
+    *position += 1 + bytes;
+    return true;
+}
+
+// Reads a string object at object_index into out (ASCII conversion, non-ASCII
+// UTF-16 code units become '?'). Returns false if the object is not a string.
+static bool bplist_read_string(const bplist_view_t *view, size_t object_index, char *out,
+                               size_t out_capacity, size_t *out_length)
+{
+    size_t position = 0;
+    if (!bplist_object_offset(view, object_index, &position) || position >= view->offset_table) {
+        return false;
+    }
+    const uint8_t marker = view->data[position++];
+    const uint8_t type = marker & 0xf0U;
+    if (type != 0x50U && type != 0x60U) {
+        return false;
+    }
+    size_t length = 0;
+    if (!bplist_read_length(view, &position, marker & 0x0fU, &length)) {
+        return false;
+    }
+    const size_t unit = type == 0x50U ? 1U : 2U;
+    if (length > (view->offset_table - position) / unit) {
+        return false;
+    }
+    const size_t copied = length < out_capacity - 1 ? length : out_capacity - 1;
+    for (size_t i = 0; i < copied; ++i) {
+        uint32_t code;
+        if (unit == 1) {
+            code = view->data[position + i];
+        } else {
+            code = ((uint32_t)view->data[position + i * 2] << 8) |
+                   view->data[position + i * 2 + 1];
+        }
+        out[i] = code < 0x80U ? (char)code : '?';
+    }
+    out[copied] = '\0';
+    if (out_length != NULL) {
+        *out_length = copied;
+    }
+    return true;
+}
+
+bool airdrop_sender_parse_ask_response(const uint8_t *plist, size_t length,
+                                       airdrop_sender_ask_response_t *out)
+{
+    if (!plist || !out || length < 8 + 32 || memcmp(plist, "bplist00", 8) != 0) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    const uint8_t *trailer = plist + length - 32;
+    bplist_view_t view;
+    memset(&view, 0, sizeof(view));
+    view.data = plist;
+    view.length = length;
+    view.offset_size = trailer[6];
+    view.ref_size = trailer[7];
+    view.object_count = (size_t)read_be_n(trailer + 8, 8);
+    const uint64_t top_object = read_be_n(trailer + 16, 8);
+    const uint64_t offset_table = read_be_n(trailer + 24, 8);
+    if (view.offset_size == 0 || view.offset_size > 8 || view.ref_size == 0 ||
+        view.ref_size > 8 || view.object_count == 0 || view.object_count > 4096 ||
+        top_object >= view.object_count || offset_table < 8 ||
+        offset_table + view.object_count * view.offset_size > length - 32) {
+        return false;
+    }
+    view.offset_table = (size_t)offset_table;
+    // Offset-table entries occupy [offset_table, length - 32) and therefore
+    // must be allowed to read past offset_table; object offsets themselves are
+    // still validated to be below offset_table.
+    view.object_data_end = length - 32;
+
+    size_t root = 0;
+    if (!bplist_object_offset(&view, (size_t)top_object, &root) ||
+        root >= view.offset_table) {
+        return false;
+    }
+    const uint8_t marker = plist[root];
+    if ((marker & 0xf0U) != 0xd0U) {
+        return false;
+    }
+    size_t position = root + 1;
+    size_t count = 0;
+    if (!bplist_read_length(&view, &position, marker & 0x0fU, &count) || count > 64) {
+        return false;
+    }
+    if (count > (view.offset_table - position) / (2 * view.ref_size)) {
+        return false;
+    }
+    const size_t keys_start = position;
+    const size_t values_start = keys_start + count * view.ref_size;
+    for (size_t i = 0; i < count; ++i) {
+        const size_t key_index =
+            (size_t)read_be_n(plist + keys_start + i * view.ref_size, view.ref_size);
+        const size_t value_index =
+            (size_t)read_be_n(plist + values_start + i * view.ref_size, view.ref_size);
+        char key[32];
+        size_t key_length = 0;
+        if (!bplist_read_string(&view, key_index, key, sizeof(key), &key_length)) {
+            continue;
+        }
+        char *target = NULL;
+        size_t target_capacity = 0;
+        if (strcmp(key, "ReceiverComputerName") == 0) {
+            target = out->receiver_computer_name;
+            target_capacity = sizeof(out->receiver_computer_name);
+        } else if (strcmp(key, "IDSSessionID") == 0) {
+            target = out->ids_session_id;
+            target_capacity = sizeof(out->ids_session_id);
+        } else if (strcmp(key, "ReceiverPseudonym") == 0) {
+            target = out->receiver_pseudonym;
+            target_capacity = sizeof(out->receiver_pseudonym);
+        } else if (strcmp(key, "ReceiverPushToken") == 0) {
+            target = out->receiver_push_token;
+            target_capacity = sizeof(out->receiver_push_token);
+        }
+        if (target == NULL) {
+            continue;
+        }
+        if (!bplist_read_string(&view, value_index, target, target_capacity, &key_length)) {
+            target[0] = '\0';
+            continue;
+        }
+        if (target == out->receiver_pseudonym && target[0] != '\0') {
+            out->has_receiver_pseudonym = true;
+        }
+        if (target == out->receiver_push_token && target[0] != '\0') {
+            out->has_receiver_push_token = true;
+        }
+    }
+    return true;
+}
+
 airdrop_sender_state_t airdrop_sender_advance(airdrop_sender_state_t state,
                                               airdrop_sender_event_t event)
 {
