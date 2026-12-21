@@ -8,6 +8,7 @@
 
 #include "sdkconfig.h"
 #include "airdrop_http.h"
+#include "ask_response.inc"
 #include "discover_response.inc"
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
 #include "awdl_tls_trace.h"
@@ -241,27 +242,35 @@ static int serve_http(void)
     log_request_summary(request_buffer, received, header_bytes, body_bytes, chunked);
 
     static const char discover_prefix[] = "POST /Discover HTTP/1.";
+    static const char ask_prefix[] = "POST /Ask HTTP/1.";
     const bool discover = received >= sizeof(discover_prefix) - 1 &&
                           memcmp(request_buffer, discover_prefix, sizeof(discover_prefix) - 1) == 0;
+    const bool ask = received >= sizeof(ask_prefix) - 1 &&
+                     memcmp(request_buffer, ask_prefix, sizeof(ask_prefix) - 1) == 0;
     const int64_t response_deadline = esp_timer_get_time() + (int64_t)TLS_RESPONSE_TIMEOUT_MS * 1000;
-    if (!discover) {
+    if (!discover && !ask) {
         static const uint8_t not_found[] =
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         (void)tls_write_all(not_found, sizeof(not_found) - 1, response_deadline, &status);
         return -2;
     }
+    const char *content_type = ask ? "application/x-apple-plist" : "application/octet-stream";
+    const uint8_t *response_body = ask ? airdrop_ask_response : airdrop_discover_response;
+    const size_t response_body_bytes = ask ? sizeof(airdrop_ask_response)
+                                           : sizeof(airdrop_discover_response);
     char head[192];
     const int head_length = snprintf(head, sizeof(head),
                                      "HTTP/1.1 200 OK\r\nContent-Length: %u\r\n"
-                                     "Content-Type: application/octet-stream\r\n"
+                                     "Content-Type: %s\r\n"
                                      "Connection: close\r\n\r\n",
-                                     (unsigned)sizeof(airdrop_discover_response));
+                                     (unsigned)response_body_bytes, content_type);
     if (head_length <= 0 || (size_t)head_length >= sizeof(head) ||
         !tls_write_all((const uint8_t *)head, (size_t)head_length, response_deadline, &status) ||
-        !tls_write_all(airdrop_discover_response, sizeof(airdrop_discover_response),
-                       response_deadline, &status)) {
+        !tls_write_all(response_body, response_body_bytes, response_deadline, &status)) {
         return status;
     }
+    ESP_LOGI(TAG, "AIRDROP-HTTP-200 route=%s content_type=%s body=%u",
+             ask ? "/Ask" : "/Discover", content_type, (unsigned)response_body_bytes);
     return 0;
 }
 

@@ -118,3 +118,6 @@ set_target_properties(demo_download_host PROPERTIES
 add_test(NAME demo_download_http
          COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_demo_download.py"
                  "$<TARGET_FILE:demo_download_host>")
+
+add_test(NAME ask_response_plist
+         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_ask_response.py")

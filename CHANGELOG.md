@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-21 · 范围更新为双向 AirDrop；Receiver 新增 `/Ask` 200 响应（主机测试 10/10，待实机）
+
+- **范围确认**：项目两个方向都需要：ESP32 作为 **Receiver** 接收 iPhone 发来的文件并经 USB 转发 Windows；ESP32 作为 **Sender** 向 iPhone 原生 AirDrop 发送文件。已把 [open-source-airdrop-research.md](docs/open-source-airdrop-research.md) 的“仅 Receiver 方向”结论改为双方向：Receiver 主参考 `luftlift`/`opendrop-patch`，Sender 主参考 espDrop；并新增 Receiver R1–R6 与 Sender S1–S6 里程碑及共享层规划。旧研究中的方向纠偏保留：espDrop 的实机提示是 iPhone 作为 Receiver 的提示，不能当成本项目 Receiver 方向的验收现象。
+- **Receiver `/Ask`**：`airdrop_tls.c` 在 `serve_http()` 中新增 `POST /Ask HTTP/1.` 路由；沿用已有有界 `Content-Length`/chunked 请求体读取，完整读取后返回 HTTP 200、`Content-Type: application/x-apple-plist` 与新增 `ask_response.inc`（111 B binary plist：`ReceiverComputerName="s3bridge"`、`ReceiverModelName="ESP32-S3"`）。当前为无条件自动接受，只完成协议层响应；`/Upload` 仍返回 404，不写文件。`/Discover` 响应字段与 `application/octet-stream` 保持不变。
+- **验证**：新增 `tests/test_ask_response.py` 用 Python `plistlib` 校验 111 B binary plist 字段；主机测试 **10/10 通过**。ESP-IDF v6.1.1 默认 `awdl_airdrop_tls` 构建成功、零警告，镜像 884,192 B。尚未烧录/实机验证 `/Ask` 响应；当前板卡仍为上一次恢复的默认 BATCH 镜像（实例 `fada89a748f6`）。后续按路线实现 `/Upload` 的 `Expect: 100-continue`、x-dvzip/x-cpio、dvzip/CPIO 解码与有界转发，并开始 Sender 方向报文/状态机。
+
 ## 2026-12-21 · 开源 AirDrop Receiver 对照研究：espDrop 实为 ESP32 Sender，luftlift 才是同方向 Receiver 参考
 
 - **核实方式**：浅克隆并逐文件审计 `Krydix/espDrop`（HEAD `d80c714`，2026-08-25，唯一分支 `main`）、`ayourtch-llm/opendrop-rs`（`dccc798`，2026-06-27）、`seemoo-lab/opendrop`（`11fe7ba`，2026-08-17）、`SEEMOO-Lab/owl`（`0ee3263`，2026-10-12）；GitHub API 确认 OWL `archived: true`。四者均为 GPL 系列；本地克隆缓存于 `research/repos/` 并加入 `.gitignore`，未复制任何 GPL 源码进固件。

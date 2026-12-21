@@ -1,24 +1,27 @@
-# AirDrop 开源 Receiver 实现对照研究
+# 双向 AirDrop 开源实现对照研究
 
 日期：2026-12-21
 
 ## 1. 结论先行
 
-**最重要的纠偏是角色方向，而不是代码语言：**
+**项目范围更新（2026-12-21）：两个方向都需要。** ESP32 既作为 **Receiver** 接收 iPhone 发来的文件（再经 USB 转发 Windows），也作为 **Sender** 向 iPhone 原生 AirDrop 发送文件。下面的事实纠偏仍然成立：不同开源项目证明的是不同方向，不能混用。
 
 1. **espDrop 的实机成果是「ESP32-S3 作为 Sender → iPhone 作为 Receiver」**。iPhone 上出现的原生提示是“接收来自 ESP32 的 `hello.jpg`”；`/Ask` 与 `/Upload` 都是 ESP32 发给 iPhone 的。espDrop 的 `docs/receive-flow.md` 是「iPhone → ESP32」接收方向的目标设计，当前仓库没有完成该方向的实现与硬件验证。
-2. **opendrop-rs 的 `luftlift` 才是与本项目目标同方向的 Receiver 参考**：iPhone 作为 Sender，Linux 上的 `luftlift` 作为 Receiver，iPhone 主动发 `/Discover`、`/Ask`、`/Upload`，`luftlift` 返回 200 并保存文件。其 `filin` 是 Linux monitor-mode 网卡上的 AWDL 链路，不是 ESP32 固件。
+2. **opendrop-rs 的 `luftlift` 是 Receiver 方向参考**：iPhone 作为 Sender，Linux 上的 `luftlift` 作为 Receiver，iPhone 主动发 `/Discover`、`/Ask`、`/Upload`，`luftlift` 返回 200 并保存文件。其 `filin` 是 Linux monitor-mode 网卡上的 AWDL 链路，不是 ESP32 固件。
 3. **OpenDrop 是经典基线，不是现代 iOS 的完整 Receiver 参考**：它支持 send/receive，但原版 Receiver 依赖 `Content-Length`、只接受 `application/x-cpio`，面对 iOS 18 的 chunked `/Discover`/`/Ask` 与 `application/x-dvzip` 会失败；opendrop-rs 的 `opendrop-patch` 正是补上这三点后才完成 iPhone 15 Pro Max（iOS 18.6.2）→ Linux 的实机接收。
 4. **OWL 只解决 AWDL 链路层**，且 GitHub 已归档（API `archived: true`）、README 声明不再维护；它不含 `/Discover`、`/Ask`、`/Upload`，不能回答 Receiver 应用层问题。
 
-因此，本项目（iPhone → ESP32-S3 → Windows）应：
+因此，双向项目应分别取用参考：
 
-- **主参考**：`opendrop-rs` 的 `luftlift` Receiver 状态机与 `opendrop-patch` 的现代 iOS 兼容点；
-- **次参考**：espDrop 的 wire 格式、头部顺序、TransferID/连接拓扑与 ESP32-S3 工程实现；
+- **Receiver 方向（iPhone → ESP32）主参考**：`opendrop-rs` 的 `luftlift` Receiver 状态机与 `opendrop-patch` 的现代 iOS 兼容点；
+- **Sender 方向（ESP32 → iPhone）主参考**：espDrop 的 `/Ask`、`/Upload`、wire 格式、头部顺序、TransferID 连续性、同连接拓扑与 ESP32-S3 工程实现；
 - **交叉验证**：OpenDrop 的经典流程与字段；
 - **底层参考**：OWL 的 AWDL 调度/选举设计。
 
-另一个关键认识：本项目是 **ESP32 做 Receiver**，所以 iPhone 端出现的是**发送端的选择/确认界面**，由 iPhone 选择 ESP32 并发出 `/Ask`；ESP32 返回 `/Ask` 200 表示接受，随后 iPhone 发起 `/Upload`。espDrop 中“iPhone 弹出原生接收提示”是相反方向（ESP32 Sender → iPhone Receiver）的现象，不能直接作为本项目的验收现象。
+两个方向的 UI 现象不同，验收时必须分开记录：
+
+- **Receiver 方向**：iPhone 是 Sender；用户在 iPhone 原生分享面板选择 ESP32 并发送，ESP32 返回 `/Ask` 200 表示接受，随后 iPhone 发起 `/Upload`。iPhone 显示的是发送端选择/确认界面，不应等待“iPhone 接收提示”。
+- **Sender 方向**：ESP32 是 Sender；ESP32 主动发现/唤醒 iPhone Receiver 并发送 `/Ask`，iPhone 弹出**原生接收提示**，用户接受后 ESP32 在同一连接/同一 TransferID 上发送 `/Upload`。
 
 ## 2. 核实版本与许可
 
@@ -207,12 +210,35 @@ body 是 ODC cpio 经 dvzip 分块包装；espDrop 发送端实现同时支持 z
 | R5 Upload | ESP32 收到 `/Upload`（x-dvzip/x-cpio，chunked/100-continue），完整解码出文件 | luftlift `handle_upload` + dvzip/CPIO；`opendrop-patch` 记录真实 iPhone 验证 |
 | R6 保存/转发 | 文件字节完整、可经 USB 浏览器保存 | 本项目 M5–M7；luftlift 只写本地目录 |
 
-对照用户提出的 M1–M8：在本项目方向下，**M4 `/Discover` 正确返回**之后的关键是 **R4 `/Ask` 返回 200**；iPhone 的原生 UI 是 Sender 侧选择 Receiver/确认发送，不应等待 iPhone 出现“接收提示”。如果目标是让 iPhone 出现“接收提示”，那需要把 ESP32 做成 Sender（espDrop 方向），与本项目 iPhone→Windows 的主目标相反。
+### 6.4 双向里程碑
+
+Receiver 方向（iPhone → ESP32）：
+
+| 阶段 | 成功标志 | 参考实现对应 |
+| --- | --- | --- |
+| R1 发现 | iPhone 原生分享面板列出 ESP32 | 已达成（mDNS/TCP 已有证据） |
+| R2 TLS | iPhone 与 ESP32 完成 TLS 1.2 会话（当前间歇） | luftlift `tls.rs` 自签 ServerConfig |
+| R3 Discover | ESP32 返回 200 binary plist，iPhone 接受并继续发 `/Ask` | luftlift `handle_discover`；当前字段已对齐，需时序/闭环 |
+| R4 Ask | ESP32 收到 iPhone `/Ask`，解析并返回 200 binary plist | luftlift `handle_ask` |
+| R5 Upload | ESP32 收到 `/Upload`（x-dvzip/x-cpio，chunked/100-continue），完整解码出文件 | luftlift `handle_upload` + dvzip/CPIO |
+| R6 保存/转发 | 文件字节完整、可经 USB 浏览器保存 | 本项目 M5–M7 |
+
+Sender 方向（ESP32 → iPhone）：
+
+| 阶段 | 成功标志 | 参考实现对应 |
+| --- | --- | --- |
+| S1 发现/选择 | 获取 iPhone Receiver 的 IPv6/端口（mDNS/MIF 或 BLE 唤醒后的 `_airdrop._tcp`）；处理临时 AWDL 地址 | espDrop `docs/send-flow.md`、`airdrop_mdns.c`、`peer_table` |
+| S2 TLS 客户端 | ESP32 作为 TLS 客户端与 iPhone Receiver 完成 TLS 1.2（自签客户端证书/不校验证书） | espDrop `airdrop_tls.c`、`docs/lab/2026-08-24-airdrop-tls-connect.json` |
+| S3 Discover（可选） | 需要时发送空 binary plist `POST /Discover`，解析 Receiver 响应 | espDrop `airdrop_http.c` |
+| S4 Ask | 新 Sender TLS 连接上首个请求为 `POST /Ask`（文件元数据 + TransferID）；iPhone 弹出原生接收提示并由用户接受；收到 200 binary plist | espDrop `airdrop_ask.c`、`2026-08-24-airdrop-ask.json` |
+| S5 Upload | 仅在接受后、在同一 TLS 连接上以同一 TransferID 发送 `POST /Upload`（x-dvzip、chunked、ODC cpio + zlib/stored） | espDrop `airdrop_upload.c`、`2026-08-24-airdrop-upload.json` |
+| S6 验证 | iPhone 收到文件并确认，HTTP 200；流式来源可扩展到真实 JPEG | espDrop `2026-08-25-airdrop-host-relay.json` |
 
 ## 7. 下一步建议
 
 1. **不要继续改 mDNS TXT/flags**：当前 flags/端口/Discover 三字段与参考一致；先把精力放在 TLS/HTTP 闭环。
-2. **以 luftlift 为 Receiver 行为规范，按 `/Ask`→`/Upload` 顺序扩展 `airdrop_protocol`**：先 `/Ask` 200，再 `Expect: 100-continue`、dvzip/CPIO 解码；每步保留主机测试。
-3. **把 espDrop 作为同平台 Sender 的 wire/时序对照**：尤其参考其 `docs/send-flow.md` 的头部顺序、TransferID 连续性、同连接拓扑与 `awdl_tx_lab` 的 PSRAM TX 队列/分窗思路；不要照搬其“iPhone 接收提示”作为本项目的 Receiver 验收。
-4. **补一个最小真实抓包对照**：若条件允许，用 opendrop-rs/opendrop-patch 在 Linux 上接收一次 iPhone 文件，保存 `/Ask` 与 `/Upload` 原始 body，作为 ESP32 实现的字节级 fixture；当前本地已克隆源码但未运行 Rust/Linux 实机验证。
-5. **许可合规**：这些参考均为 GPL；继续采用“阅读行为规范 + 独立 C 实现”，如要复用代码需先确认许可证策略。
+2. **Receiver 方向**：以 luftlift 为行为规范，按 `/Ask`→`/Upload` 顺序扩展 `airdrop_protocol`：先 `/Ask` 200，再 `Expect: 100-continue`、dvzip/CPIO 解码；每步保留主机测试。
+3. **Sender 方向**：以 espDrop 为同平台参考，独立实现 `airdrop_sender` 状态机：先做纯 C 报文构造（`/Discover`、`/Ask`、`/Upload`、TransferID）与主机测试，再接 mDNS 浏览/选择、TLS 客户端与 AWDL 发送。Sender 方向不应复用 Receiver 的 TLS 服务端/端口监听角色。
+4. **共享层**：binary plist 编解码、chunked、dvzip/ODC CPIO、HTTP 头部/响应解析可做成独立模块，供 Receiver 与 Sender 共用；方向特定的 TLS 角色、连接拓扑与 UI 状态分开。
+5. **补一个最小真实抓包对照**：若条件允许，用 opendrop-rs/opendrop-patch 在 Linux 上接收一次 iPhone 文件，保存 `/Ask` 与 `/Upload` 原始 body，作为 Receiver 字节级 fixture；同时可用 espDrop lab JSON 的字段/长度作为 Sender fixture。当前本地已克隆源码但未运行 Rust/Linux 实机验证。
+6. **许可合规**：这些参考均为 GPL；继续采用“阅读行为规范 + 独立 C 实现”，如要复用代码需先确认许可证策略。
