@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-21 · Receiver `/Upload` 现代兼容路径实现（主机测试 11/11，固件构建通过，未实机）
+
+- **纯 C 解码模块**：新增 `airdrop_upload.c` / `include/airdrop_upload.h`。`airdrop_dvzip_decode()` 支持 espDrop/luftlift 记录的 `[u32 BE header][payload]` 序列：高位 `0x80000000` 为 stored 块原样拷贝，否则为 zlib 流；目标端用 ESP32-S3 ROM `tinfl_decompress_mem_to_mem`（`esp_rom/include/miniz.h`，`TINFL_FLAG_PARSE_ZLIB_HEADER`）解压，主机测试注入公有领域 `tests/third_party/puff.c`（来自 zlib contrib）。`airdrop_cpio_extract()` 解析 76 B ODC 头（magic `070707`、mode/namesize/filesize ASCII 八进制），跳过 `.`/`..`/目录项及非普通文件，要求 `TRAILER!!!`，支持最多 4 个文件、名称 63 字符上限。`airdrop_upload_decode()` 按 `Content-Type` 分派 `application/x-dvzip`（忽略大小写与 `;` 参数）或 `application/x-cpio`。
+- **TLS `/Upload` 集成**：`airdrop_tls.c` 在头部解析后识别 `POST /Upload HTTP/1.` 并转入 `serve_upload()`：仅允许 `x-dvzip`/`x-cpio`（否则 406）；检测 `Expect: 100-continue` 时先发送并 flush `HTTP/1.1 100 Continue`；新增流式 HTTP chunked 解码状态机（不把坏 chunk-size 当终止零块，支持 chunk extension 与 trailer），也支持 `Content-Length`；body 与解码后 CPIO 各用 64 KiB 堆缓冲（`TLS_UPLOAD_MAX_BODY_BYTES` / `TLS_UPLOAD_MAX_CPIO_BYTES`）；成功时记录 `AIRDROP-UPLOAD-BODY`、`AIRDROP-UPLOAD-FILE index/name/bytes` 并返回 `200 OK` 空 body，超限 413、坏载荷 400。当前只解码并记录元数据，**尚未写文件系统或转发 USB/浏览器**；无 RST 提前关闭路径，完整读取后才应答。
+- **验证**：新增 `tests/test_airdrop_upload.c`、`tests/gen_upload_fixtures.py`、`tests/upload_fixtures.inc`（Python zlib 生成的真实压缩夹具）与 `tests/third_party/puff.c/.h`；覆盖单块 zlib dvzip、双块 zlib dvzip 拼接、stored 块、截断/损坏/超限、ODC CPIO 提取（含跳过 `.` 目录项）与 `Content-Type` 分派。主机测试 **11/11 通过**（`ctest` 新增 `airdrop_upload`）。ESP-IDF v6.1.1 默认 `awdl_airdrop_tls` 构建成功、零警告，镜像 **888,560 B**。均未烧录/实机验证；当前板卡仍为上次恢复的默认镜像。
+- **边界**：Receiver 的 `/Ask` 与 `/Upload` 协议路径已有主机测试与构建验证，但未实机；`/Upload` 目前 64 KiB 有界缓冲，超过会被 413，后续需改为流式解压与流式转发；Sender 方向尚未实现。既有 TLS/Finished 时序瓶颈仍待解决。
+
 ## 2026-12-21 · 范围更新为双向 AirDrop；Receiver 新增 `/Ask` 200 响应（主机测试 10/10，待实机）
 
 - **范围确认**：项目两个方向都需要：ESP32 作为 **Receiver** 接收 iPhone 发来的文件并经 USB 转发 Windows；ESP32 作为 **Sender** 向 iPhone 原生 AirDrop 发送文件。已把 [open-source-airdrop-research.md](docs/open-source-airdrop-research.md) 的“仅 Receiver 方向”结论改为双方向：Receiver 主参考 `luftlift`/`opendrop-patch`，Sender 主参考 espDrop；并新增 Receiver R1–R6 与 Sender S1–S6 里程碑及共享层规划。旧研究中的方向纠偏保留：espDrop 的实机提示是 iPhone 作为 Receiver 的提示，不能当成本项目 Receiver 方向的验收现象。

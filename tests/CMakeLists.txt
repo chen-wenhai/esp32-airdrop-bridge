@@ -92,6 +92,23 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME airdrop_http COMMAND test_airdrop_http)
 
+add_executable(test_airdrop_upload test_airdrop_upload.c
+               "${airdrop_protocol_dir}/airdrop_upload.c"
+               third_party/puff.c)
+target_include_directories(test_airdrop_upload PRIVATE
+                           "${airdrop_protocol_dir}/include" third_party
+                           "${CMAKE_CURRENT_SOURCE_DIR}")
+set_target_properties(test_airdrop_upload PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_airdrop_upload PRIVATE /W4 /WX)
+    target_compile_definitions(test_airdrop_upload PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_airdrop_upload PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    set_source_files_properties(third_party/puff.c PROPERTIES COMPILE_OPTIONS "-w")
+endif()
+add_test(NAME airdrop_upload COMMAND test_airdrop_upload)
+
 add_executable(test_awdl_tls_trace test_awdl_tls_trace.c
                "${awdl_dir}/awdl_tls_trace.c")
 target_include_directories(test_awdl_tls_trace PRIVATE "${awdl_dir}/include")

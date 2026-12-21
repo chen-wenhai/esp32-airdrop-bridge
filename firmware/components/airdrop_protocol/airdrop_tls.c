@@ -4,10 +4,12 @@
 #include <fcntl.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "sdkconfig.h"
 #include "airdrop_http.h"
+#include "airdrop_upload.h"
 #include "ask_response.inc"
 #include "discover_response.inc"
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
@@ -37,6 +39,9 @@ enum {
     TLS_HANDSHAKE_TIMEOUT_MS = 45000,
     TLS_REQUEST_TIMEOUT_MS = 20000,
     TLS_RESPONSE_TIMEOUT_MS = 20000,
+    TLS_UPLOAD_TIMEOUT_MS = 30000,
+    TLS_UPLOAD_MAX_BODY_BYTES = 65536,
+    TLS_UPLOAD_MAX_CPIO_BYTES = 65536,
     TLS_MAX_CONNECTIONS = 64,
     TLS_DECODED_BODY_BYTES = 8192,
 };
@@ -180,6 +185,342 @@ static void log_request_summary(const uint8_t *request, size_t received, size_t 
              (unsigned)body_bytes, body_prefix, header_line);
 }
 
+static bool header_value(const uint8_t *headers, size_t header_bytes, const char *name,
+                         char *out, size_t out_cap)
+{
+    const size_t name_length = strlen(name);
+    if (!headers || !name || !out || out_cap == 0) {
+        return false;
+    }
+    out[0] = '\0';
+    size_t offset = 0;
+    while (offset < header_bytes) {
+        size_t end = offset;
+        while (end + 1 < header_bytes && !(headers[end] == '\r' && headers[end + 1] == '\n')) {
+            ++end;
+        }
+        if (end > offset + name_length && starts_with_case(headers + offset, end - offset, name) &&
+            headers[offset + name_length] == ':') {
+            size_t value_start = offset + name_length + 1;
+            while (value_start < end && (headers[value_start] == ' ' || headers[value_start] == '\t')) {
+                ++value_start;
+            }
+            size_t value_end = end;
+            while (value_end > value_start &&
+                   (headers[value_end - 1] == ' ' || headers[value_end - 1] == '\t')) {
+                --value_end;
+            }
+            const size_t length = value_end - value_start;
+            const size_t copied = length < out_cap - 1 ? length : out_cap - 1;
+            memcpy(out, headers + value_start, copied);
+            out[copied] = '\0';
+            return true;
+        }
+        if (end + 1 >= header_bytes) {
+            break;
+        }
+        offset = end + 2;
+    }
+    return false;
+}
+
+static bool value_equals_case_insensitive(const char *value, const char *expected)
+{
+    return starts_with_case((const uint8_t *)value, strlen(value), expected) &&
+           strlen(value) == strlen(expected);
+}
+
+static bool content_type_supported(const char *content_type)
+{
+    while (*content_type == ' ' || *content_type == '\t') {
+        ++content_type;
+    }
+    size_t length = 0;
+    while (content_type[length] != '\0' && content_type[length] != ';' &&
+           content_type[length] != ' ' && content_type[length] != '\t') {
+        ++length;
+    }
+    return (length == strlen("application/x-dvzip") &&
+            starts_with_case((const uint8_t *)content_type, length, "application/x-dvzip")) ||
+           (length == strlen("application/x-cpio") &&
+            starts_with_case((const uint8_t *)content_type, length, "application/x-cpio"));
+}
+
+typedef enum {
+    UPLOAD_CHUNK_SIZE = 0,
+    UPLOAD_CHUNK_DATA,
+    UPLOAD_CHUNK_DATA_CRLF,
+    UPLOAD_CHUNK_TRAILER,
+    UPLOAD_CHUNK_DONE,
+    UPLOAD_CHUNK_ERROR,
+} upload_chunk_phase_t;
+
+typedef struct {
+    upload_chunk_phase_t phase;
+    char line[40];
+    size_t line_length;
+    size_t remaining;
+    size_t crlf_position;
+} upload_chunk_state_t;
+
+// Streaming HTTP chunked decoder for /Upload: feeds arbitrary TLS read slices
+// into the bounded decoded-body buffer. Never treats a malformed size line as
+// the terminating zero chunk.
+static bool upload_chunk_feed(upload_chunk_state_t *state, const uint8_t *data, size_t length,
+                              uint8_t *output, size_t output_capacity, size_t *produced)
+{
+    size_t position = 0;
+    while (position < length && state->phase != UPLOAD_CHUNK_DONE) {
+        switch (state->phase) {
+        case UPLOAD_CHUNK_SIZE:
+        case UPLOAD_CHUNK_TRAILER: {
+            const uint8_t c = data[position++];
+            if (state->line_length >= sizeof(state->line) - 1) {
+                state->phase = UPLOAD_CHUNK_ERROR;
+                return false;
+            }
+            state->line[state->line_length++] = (char)c;
+            if (c != '\n') {
+                break;
+            }
+            size_t line_length = state->line_length;
+            if (line_length > 0 && state->line[line_length - 1] == '\n') {
+                --line_length;
+            }
+            if (line_length > 0 && state->line[line_length - 1] == '\r') {
+                --line_length;
+            }
+            if (state->phase == UPLOAD_CHUNK_TRAILER) {
+                state->line_length = 0;
+                if (line_length == 0) {
+                    state->phase = UPLOAD_CHUNK_DONE;
+                }
+                break;
+            }
+            size_t chunk_bytes = 0;
+            bool have_digit = false;
+            for (size_t i = 0; i < line_length; ++i) {
+                const char h = state->line[i];
+                if (h == ';' || h == ' ' || h == '\t') {
+                    break;
+                }
+                unsigned digit;
+                if (h >= '0' && h <= '9') {
+                    digit = (unsigned)(h - '0');
+                } else if (h >= 'a' && h <= 'f') {
+                    digit = (unsigned)(h - 'a' + 10);
+                } else if (h >= 'A' && h <= 'F') {
+                    digit = (unsigned)(h - 'A' + 10);
+                } else {
+                    state->phase = UPLOAD_CHUNK_ERROR;
+                    return false;
+                }
+                if (chunk_bytes > (SIZE_MAX - digit) / 16) {
+                    state->phase = UPLOAD_CHUNK_ERROR;
+                    return false;
+                }
+                chunk_bytes = chunk_bytes * 16 + digit;
+                have_digit = true;
+            }
+            state->line_length = 0;
+            if (!have_digit) {
+                state->phase = UPLOAD_CHUNK_ERROR;
+                return false;
+            }
+            if (chunk_bytes == 0) {
+                state->phase = UPLOAD_CHUNK_TRAILER;
+            } else {
+                state->remaining = chunk_bytes;
+                state->phase = UPLOAD_CHUNK_DATA;
+            }
+            break;
+        }
+        case UPLOAD_CHUNK_DATA: {
+            size_t take = length - position;
+            if (take > state->remaining) {
+                take = state->remaining;
+            }
+            if (take > output_capacity - *produced) {
+                state->phase = UPLOAD_CHUNK_ERROR;
+                return false;
+            }
+            memcpy(output + *produced, data + position, take);
+            *produced += take;
+            position += take;
+            state->remaining -= take;
+            if (state->remaining == 0) {
+                state->phase = UPLOAD_CHUNK_DATA_CRLF;
+                state->crlf_position = 0;
+            }
+            break;
+        }
+        case UPLOAD_CHUNK_DATA_CRLF: {
+            const uint8_t expected = state->crlf_position == 0 ? '\r' : '\n';
+            if (data[position++] != expected) {
+                state->phase = UPLOAD_CHUNK_ERROR;
+                return false;
+            }
+            ++state->crlf_position;
+            if (state->crlf_position == 2) {
+                state->phase = UPLOAD_CHUNK_SIZE;
+                state->line_length = 0;
+            }
+            break;
+        }
+        case UPLOAD_CHUNK_DONE:
+        case UPLOAD_CHUNK_ERROR:
+        default:
+            break;
+        }
+    }
+    return state->phase != UPLOAD_CHUNK_ERROR;
+}
+
+static bool send_upload_status(int code, const char *reason, int *status)
+{
+    char response[128];
+    const int length = snprintf(response, sizeof(response),
+                                "HTTP/1.1 %d %s\r\nContent-Length: 0\r\n"
+                                "Connection: close\r\n\r\n", code, reason);
+    if (length <= 0 || (size_t)length >= sizeof(response)) {
+        return false;
+    }
+    return tls_write_all((const uint8_t *)response, (size_t)length,
+                         esp_timer_get_time() + (int64_t)TLS_RESPONSE_TIMEOUT_MS * 1000, status);
+}
+
+static int serve_upload(size_t header_bytes, size_t received, bool chunked, size_t content_length)
+{
+    int status = 0;
+    char content_type[64] = "";
+    char expect[32] = "";
+    (void)header_value(request_buffer, header_bytes, "Content-Type", content_type,
+                       sizeof(content_type));
+    (void)header_value(request_buffer, header_bytes, "Expect", expect, sizeof(expect));
+    if (!content_type_supported(content_type)) {
+        ESP_LOGW(TAG, "AIRDROP-UPLOAD-UNSUPPORTED content_type=\"%s\"", content_type);
+        (void)send_upload_status(406, "Not Acceptable", &status);
+        return -2;
+    }
+    if (value_equals_case_insensitive(expect, "100-continue")) {
+        static const uint8_t continue_response[] = "HTTP/1.1 100 Continue\r\n\r\n";
+        if (!tls_write_all(continue_response, sizeof(continue_response) - 1,
+                           esp_timer_get_time() + (int64_t)TLS_RESPONSE_TIMEOUT_MS * 1000,
+                           &status)) {
+            return status;
+        }
+        ESP_LOGI(TAG, "AIRDROP-UPLOAD-CONTINUE sent=1");
+    }
+    uint8_t *body = malloc(TLS_UPLOAD_MAX_BODY_BYTES);
+    if (!body) {
+        (void)send_upload_status(500, "Internal Server Error", &status);
+        return -1;
+    }
+    const int64_t deadline_us = esp_timer_get_time() + (int64_t)TLS_UPLOAD_TIMEOUT_MS * 1000;
+    upload_chunk_state_t chunk_state = {0};
+    chunk_state.phase = UPLOAD_CHUNK_SIZE;
+    size_t body_bytes = 0;
+    bool complete = false;
+    size_t wire_bytes = received - header_bytes;
+    const uint8_t *initial = request_buffer + header_bytes;
+    if (chunked) {
+        if (!upload_chunk_feed(&chunk_state, initial, wire_bytes, body,
+                               TLS_UPLOAD_MAX_BODY_BYTES, &body_bytes)) {
+            free(body);
+            (void)send_upload_status(400, "Bad Request", &status);
+            return -2;
+        }
+        complete = chunk_state.phase == UPLOAD_CHUNK_DONE;
+    } else {
+        if (content_length > TLS_UPLOAD_MAX_BODY_BYTES) {
+            free(body);
+            (void)send_upload_status(413, "Payload Too Large", &status);
+            return -2;
+        }
+        size_t take = wire_bytes < content_length ? wire_bytes : content_length;
+        memcpy(body, initial, take);
+        body_bytes = take;
+        complete = body_bytes == content_length;
+    }
+    uint8_t rx[1024];
+    while (!complete && esp_timer_get_time() < deadline_us) {
+        status = mbedtls_ssl_read(&session.ssl, rx, sizeof(rx));
+        if (status > 0) {
+            wire_bytes += (size_t)status;
+            if (chunked) {
+                if (!upload_chunk_feed(&chunk_state, rx, (size_t)status, body,
+                                       TLS_UPLOAD_MAX_BODY_BYTES, &body_bytes)) {
+                    free(body);
+                    (void)send_upload_status(413, "Payload Too Large", &status);
+                    return -2;
+                }
+                complete = chunk_state.phase == UPLOAD_CHUNK_DONE;
+            } else {
+                size_t take = (size_t)status;
+                if (body_bytes + take > content_length) {
+                    take = content_length - body_bytes;
+                }
+                if (body_bytes + take > TLS_UPLOAD_MAX_BODY_BYTES) {
+                    free(body);
+                    (void)send_upload_status(413, "Payload Too Large", &status);
+                    return -2;
+                }
+                memcpy(body + body_bytes, rx, take);
+                body_bytes += take;
+                complete = body_bytes == content_length;
+            }
+        } else if (status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        } else {
+            free(body);
+            return status;
+        }
+    }
+    if (!complete) {
+        free(body);
+        (void)send_upload_status(408, "Request Timeout", &status);
+        return MBEDTLS_ERR_SSL_TIMEOUT;
+    }
+    ESP_LOGI(TAG, "AIRDROP-UPLOAD-BODY content_type=\"%s\" chunked=%u wire=%u body=%u",
+             content_type, chunked ? 1u : 0u, (unsigned)wire_bytes, (unsigned)body_bytes);
+
+    uint8_t *cpio_scratch = malloc(TLS_UPLOAD_MAX_CPIO_BYTES);
+    if (!cpio_scratch) {
+        free(body);
+        (void)send_upload_status(500, "Internal Server Error", &status);
+        return -1;
+    }
+    airdrop_upload_file_t files[AIRDROP_UPLOAD_MAX_FILES];
+    size_t file_count = 0;
+    const airdrop_upload_result_t decoded = airdrop_upload_decode(
+        content_type, body, body_bytes, cpio_scratch, TLS_UPLOAD_MAX_CPIO_BYTES,
+        files, AIRDROP_UPLOAD_MAX_FILES, &file_count, NULL);
+    int result = 0;
+    if (decoded == AIRDROP_UPLOAD_OK && file_count > 0) {
+        for (size_t i = 0; i < file_count; ++i) {
+            ESP_LOGI(TAG, "AIRDROP-UPLOAD-FILE index=%u name=\"%s\" bytes=%u",
+                     (unsigned)i, files[i].name, (unsigned)files[i].size);
+        }
+        if (send_upload_status(200, "OK", &status)) {
+            ESP_LOGI(TAG, "AIRDROP-UPLOAD-OK files=%u bytes=%u", (unsigned)file_count,
+                     (unsigned)body_bytes);
+        } else {
+            result = status;
+        }
+    } else {
+        ESP_LOGW(TAG, "AIRDROP-UPLOAD-REJECT reason=%s result=%d",
+                 airdrop_upload_result_name(decoded), (int)decoded);
+        (void)send_upload_status(decoded == AIRDROP_UPLOAD_ERR_TOO_LARGE ? 413 : 400,
+                                 decoded == AIRDROP_UPLOAD_ERR_TOO_LARGE ? "Payload Too Large"
+                                                                         : "Bad Request",
+                                 &status);
+        result = -2;
+    }
+    free(cpio_scratch);
+    free(body);
+    return result;
+}
+
 static int serve_http(void)
 {
     const int64_t deadline_us = esp_timer_get_time() + (int64_t)TLS_REQUEST_TIMEOUT_MS * 1000;
@@ -204,8 +545,15 @@ static int serve_http(void)
                 }
                 if (header_bytes != 0) {
                     chunked = airdrop_has_chunked_transfer_encoding(request_buffer, header_bytes);
-                    if (!parse_content_length(request_buffer, header_bytes, &body_bytes) ||
-                        (!chunked && body_bytes > sizeof(request_buffer) - header_bytes)) {
+                    if (!parse_content_length(request_buffer, header_bytes, &body_bytes)) {
+                        return -1;
+                    }
+                    static const char upload_prefix[] = "POST /Upload HTTP/1.";
+                    if (received >= sizeof(upload_prefix) - 1 &&
+                        memcmp(request_buffer, upload_prefix, sizeof(upload_prefix) - 1) == 0) {
+                        return serve_upload(header_bytes, received, chunked, body_bytes);
+                    }
+                    if (!chunked && body_bytes > sizeof(request_buffer) - header_bytes) {
                         return -1;
                     }
                     decoded_body[0] = 0;
