@@ -11,6 +11,12 @@
 #if CONFIG_BRIDGE_AIRDROP_NETIF
 #include "awdl_netif.h"
 #endif
+#if CONFIG_BRIDGE_AIRDROP_SENDER
+// Implemented by the airdrop_protocol component's Sender lab task. Declared
+// locally to keep the component dependency one-way (airdrop_protocol already
+// depends on awdl_research for mDNS/message definitions).
+void airdrop_sender_observe_mdns(const airdrop_mdns_message_t *message);
+#endif
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
 #include "awdl_tls_trace.h"
 #endif
@@ -271,6 +277,9 @@ static void observe_mdns_packet(const awdl_data_t *data, const uint8_t ipv6_sour
     }
 
     if (message->is_response) {
+#if CONFIG_BRIDGE_AIRDROP_SENDER
+        airdrop_sender_observe_mdns(message);
+#endif
         bool relevant = false;
         for (unsigned i = 0; i < message->stored_records; ++i) {
             if (record_is_airdrop(&message->records[i])) {
@@ -893,6 +902,27 @@ static void echo_task(void *argument)
                  (unsigned)AIRDROP_ADVERT_FLAGS_ANONYMOUS);
 #endif
         vTaskDelay(pdMS_TO_TICKS(DATA_GAP_MS));
+#if CONFIG_BRIDGE_AIRDROP_ADVERTISE && CONFIG_BRIDGE_AIRDROP_SENDER
+        {
+            static const uint8_t sender_mdns_query[] = {
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x08, '_', 'a', 'i', 'r', 'd', 'r', 'o', 'p',
+                0x04, '_', 't', 'c', 'p',
+                0x05, 'l', 'o', 'c', 'a', 'l', 0x00,
+                0x00, 0x0c, 0x00, 0x01,
+            };
+            size_t query_frame_length = 0;
+            xSemaphoreTake(advert_mutex, portMAX_DELAY);
+            const esp_err_t query_result = transmit_mdns_datagram(
+                self_mac, false, NULL, NULL, 0, sender_mdns_query, sizeof(sender_mdns_query),
+                &wifi_sequence, &awdl_sequence, &query_frame_length);
+            xSemaphoreGive(advert_mutex);
+            if ((groups % 4U) == 0U) {
+                ESP_LOGI(TAG, "SENDER-MDNS-QUERY frame=%u driver=%s",
+                         (unsigned)query_frame_length, esp_err_to_name(query_result));
+            }
+        }
+#endif
         const size_t ns_length = awdl_build_neighbor_solicitation(
             ns_frame, sizeof(ns_frame), self_mac, peer.mac, wifi_sequence++, awdl_sequence++);
         const esp_err_t ns_result = ns_length == 0

@@ -29,6 +29,9 @@
 #include "airdrop_tls.h"
 #include "awdl_netif.h"
 #endif
+#if CONFIG_BRIDGE_AIRDROP_SENDER
+#include "airdrop_sender_task.h"
+#endif
 #if CONFIG_BRIDGE_MODE_AP || CONFIG_BRIDGE_MODE_COEXIST
 #include "http_server.h"
 #endif
@@ -79,6 +82,9 @@ void app_main(void)
     ESP_ERROR_CHECK(awdl_echo_start(&echo_config, echo_mac));
 #if CONFIG_BRIDGE_AIRDROP_NETIF
     ESP_ERROR_CHECK(airdrop_tls_listener_start(CONFIG_BRIDGE_AIRDROP_PORT));
+#endif
+#if CONFIG_BRIDGE_AIRDROP_SENDER
+    airdrop_sender_task_start();
 #endif
 #if CONFIG_BRIDGE_BLE_AIRDROP
     ESP_ERROR_CHECK(ble_airdrop_start(CONFIG_BRIDGE_BLE_AIRDROP_DURATION_MS));

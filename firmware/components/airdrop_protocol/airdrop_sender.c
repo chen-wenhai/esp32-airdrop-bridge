@@ -413,6 +413,64 @@ size_t airdrop_sender_wrap_dvzip_stored(uint8_t *output, size_t capacity,
     return 4 + payload_bytes;
 }
 
+static size_t append_odc_entry(uint8_t *output, size_t capacity, size_t position,
+                               const char *name, unsigned mode, const uint8_t *data,
+                               size_t data_bytes, unsigned inode)
+{
+    const size_t name_length = strlen(name);
+    const size_t namesize = name_length + 1;
+    char header[80];
+    const int header_length = snprintf(header, sizeof(header),
+                                       "070707000000%06o%06o000000000000000001000000"
+                                       "00000000000%06o%011o",
+                                       inode & 0777777U, mode & 0777777U,
+                                       (unsigned)namesize, (unsigned)data_bytes);
+    if (header_length != 76) {
+        return 0;
+    }
+    if (name_length > 0777777U) {
+        return 0;
+    }
+#if SIZE_MAX > 0xffffffffU
+    if (data_bytes > 077777777777U) {
+        return 0;
+    }
+#endif
+    const size_t total = 76U + namesize + data_bytes;
+    if (total > capacity - position) {
+        return 0;
+    }
+    memcpy(output + position, header, 76);
+    position += 76;
+    memcpy(output + position, name, name_length);
+    position += name_length;
+    output[position++] = '\0';
+    if (data_bytes != 0) {
+        memcpy(output + position, data, data_bytes);
+        position += data_bytes;
+    }
+    return position;
+}
+
+size_t airdrop_sender_build_single_file_cpio(uint8_t *output, size_t capacity,
+                                             const char *file_name, const uint8_t *data,
+                                             size_t data_bytes)
+{
+    if (!output || !file_name || file_name[0] == '\0' || (data_bytes != 0 && !data)) {
+        return 0;
+    }
+    size_t position = append_odc_entry(output, capacity, 0, ".", 0040755U, NULL, 0, 1);
+    if (position == 0) {
+        return 0;
+    }
+    position = append_odc_entry(output, capacity, position, file_name, 0100644U, data,
+                                data_bytes, 2);
+    if (position == 0) {
+        return 0;
+    }
+    return append_odc_entry(output, capacity, position, "TRAILER!!!", 0, NULL, 0, 0);
+}
+
 unsigned airdrop_sender_parse_http_status(const uint8_t *response, size_t length)
 {
     if (!response || length < 12 || memcmp(response, "HTTP/", 5) != 0) {

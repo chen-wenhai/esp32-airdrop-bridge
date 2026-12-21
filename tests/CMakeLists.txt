@@ -112,7 +112,8 @@ endif()
 add_test(NAME airdrop_upload COMMAND test_airdrop_upload)
 
 add_executable(test_airdrop_sender test_airdrop_sender.c
-               "${airdrop_protocol_dir}/airdrop_sender.c")
+               "${airdrop_protocol_dir}/airdrop_sender.c"
+               "${airdrop_protocol_dir}/airdrop_upload.c")
 target_include_directories(test_airdrop_sender PRIVATE
                            "${airdrop_protocol_dir}/include")
 set_target_properties(test_airdrop_sender PROPERTIES

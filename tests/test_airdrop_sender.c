@@ -1,4 +1,5 @@
 #include "airdrop_sender.h"
+#include "airdrop_upload.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -208,6 +209,27 @@ static void test_ask_response_parse(void)
     CHECK(!airdrop_sender_parse_ask_response(NULL, 0, &response));
 }
 
+static void test_cpio_build(void)
+{
+    static const uint8_t payload[] = {0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a};
+    uint8_t cpio[512];
+    const size_t length = airdrop_sender_build_single_file_cpio(cpio, sizeof(cpio), "hello.png",
+                                                                payload, sizeof(payload));
+    CHECK(length > 150);
+    airdrop_upload_file_t files[AIRDROP_UPLOAD_MAX_FILES];
+    size_t count = 0;
+    CHECK(airdrop_cpio_extract(cpio, length, files, AIRDROP_UPLOAD_MAX_FILES, &count) ==
+          AIRDROP_UPLOAD_OK);
+    CHECK(count == 1);
+    if (count == 1) {
+        CHECK(strcmp(files[0].name, "hello.png") == 0);
+        CHECK(files[0].size == sizeof(payload));
+        CHECK(memcmp(files[0].data, payload, sizeof(payload)) == 0);
+    }
+    CHECK(airdrop_sender_build_single_file_cpio(cpio, 32, "hello.png", payload,
+                                                sizeof(payload)) == 0);
+}
+
 int main(void)
 {
     test_ids();
@@ -217,6 +239,7 @@ int main(void)
     test_framing_and_status();
     test_state_machine();
     test_ask_response_parse();
+    test_cpio_build();
     if (failures != 0) {
         printf("%d check(s) failed\n", failures);
         return 1;

@@ -90,6 +90,13 @@ size_t airdrop_sender_append_final_chunk(uint8_t *output, size_t capacity);
 size_t airdrop_sender_wrap_dvzip_stored(uint8_t *output, size_t capacity,
                                         const uint8_t *payload, size_t payload_bytes);
 
+// Builds a bounded ODC CPIO archive containing one regular file (plus the
+// leading "." directory entry and TRAILER!!! required by Apple receivers).
+// Returns 0 on invalid arguments or insufficient capacity.
+size_t airdrop_sender_build_single_file_cpio(uint8_t *output, size_t capacity,
+                                             const char *file_name, const uint8_t *data,
+                                             size_t data_bytes);
+
 // Parses an HTTP status line ("HTTP/1.1 200 OK...") and returns the status code,
 // or 0 when no valid status line is present.
 unsigned airdrop_sender_parse_http_status(const uint8_t *response, size_t length);

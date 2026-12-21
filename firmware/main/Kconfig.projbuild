@@ -86,6 +86,19 @@ config BRIDGE_AIRDROP_NETIF
         channel windows. A lab-only self-signed TLS /Discover listener runs
         on BRIDGE_AIRDROP_PORT. /Ask and /Upload remain disabled.
 
+config BRIDGE_AIRDROP_SENDER
+    bool "Enable minimal ESP32 AirDrop Sender lab task (ESP32 -> iPhone)"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Experimental sender direction: the echo task periodically sends an
+        mDNS PTR query for _airdrop._tcp.local, collects receiver responses in
+        a bounded peer table, connects TCP over the existing AWDL netif, runs
+        the mbedTLS TLS 1.2 client and performs Ask -> Upload with a tiny
+        embedded PNG payload. Uses the Everyone-mode anonymous lab profile
+        (no Apple identity, no client certificate verification). Receiver
+        listener remains compiled; do not use this lab profile for production.
+
 choice BRIDGE_AIRDROP_NETIF_TX_MODE
     prompt "AWDL netif transmit scheduling"
     default BRIDGE_AIRDROP_NETIF_TX_BATCH

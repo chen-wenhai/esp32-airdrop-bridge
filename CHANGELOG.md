@@ -1,5 +1,14 @@
 # 变更记录
 
+## 2026-12-21 · 接入最小 ESP32 Sender 任务：mDNS 浏览查询、TLS 客户端与 hello.png 单文件发送（上板启动验证，未完成端到端）
+
+- **Sender 运行时**：新增 `airdrop_sender_task.c` / `include/airdrop_sender_task.h`，由 `CONFIG_BRIDGE_AIRDROP_SENDER`（默认 `n`，依赖 `BRIDGE_AIRDROP_NETIF`）启用，`app_main.c` 在 TLS 监听启动后调用 `airdrop_sender_task_start()`。任务启动后轮询等待最多 60 s，从 mDNS 记录重建的 peer 表中选择四类记录齐全的 Receiver；用非阻塞 IPv6 TCP `connect` + `select`（15 s 超时）连接其 SRV 端口，经 `airdrop_sender_tls_open()` 完成 TLS 1.2 握手（12 s 超时），再用 `airdrop_sender_tls_run_session()` 在同一连接上执行 `POST /Ask` → `POST /Upload`，最后输出 `SENDER-RESULT ok=… ask=… upload=… transfer=… sender=…`。仅尝试一次，成功后释放 TLS 与 socket 并删除任务。
+- **单文件载荷**：`airdrop_sender.c` 新增 `airdrop_sender_build_single_file_cpio()`，按 ODC CPIO 构造前导 `.` 目录项、一个普通文件（`0100644`）与 `TRAILER!!!`，经 `airdrop_cpio_extract()` 反向验证。任务内置 `sender_hello_png.inc`（69 B 1×1 红色 PNG，由 `tests/gen_png_fixture.py` 生成），以 `hello.png` / `public.png` 作为唯一文件，载荷为 CPIO 再包 stored dvzip。
+- **mDNS 观察与查询**：`awdl_echo.c` 的 `observe_mdns_packet()` 在收到 mDNS 响应时调用 `airdrop_sender_observe_mdns()`（临界区保护 peer 表）；`echo_task` 在每个已同步 AWDL peer 的窗口内、发送本站 AirDrop 广告之后发出 37 B 的 `_airdrop._tcp.local` PTR 查询（`SENDER-MDNS-QUERY frame=… driver=…`，每 4 组记录一次日志）。注意查询依赖已观察到 AWDL 同步 peer，否则 `groups=0`，不会发出查询。
+- **实验配置**：新增 `experiments/awdl_airdrop_sender/sdkconfig.defaults`（`BRIDGE_MODE_AWDL_ECHO=y`、`BRIDGE_AIRDROP_ADVERTISE=y`、`BRIDGE_AIRDROP_SENDER=y`、hostname `s3bridge`、port 8771、`BRIDGE_AIRDROP_NETIF=y`、`RANDOM_SERVICE_ID=y`、BT/COEX 关闭、MSS 1440、mbedTLS 收发缓冲 4096）。
+- **验证**：主机测试 **15/15 通过**（新增 CPIO 构造与提取往返用例）。Sender 实验固件 ESP-IDF v6.1.1 零警告构建，镜像 **904,848 B**；默认 `awdl_airdrop_tls` 固件仍为零警告构建（888,560 B，Sender 代码未启用）。已把 Sender 实验固件烧录到 COM5 并采集启动日志 `logs/sender_boot_probe.log`：`SENDER started` 正常、堆稳定（约 161 KB，最低 159 KB）、无崩溃；在较早一次 20 s 采集中观察到 AWDL 同步 peer 时，日志出现 6 次 `SENDER-MDNS-QUERY frame=125 driver=ESP_OK`；随后一次 10 s 采集未观察到 AWDL peer（`groups=0`），因此没有查询日志。**未观察到 `SENDER-PEER`、`SENDER-TCP`、`SENDER-TLS` 或 `SENDER-RESULT`，iPhone 原生接收提示与文件送达均未验证。**
+- **边界**：Sender 目前是单次、单文件、小载荷（CPIO 512 B 缓冲）实验路径；未实现 iPhone 响应的多轮 mDNS 重查/单播追问、按实例定向查询、重试与流式大文件，也未处理 `SENDER-PEER` 后 `Ask` 被拒或超时的恢复；TLS 客户端为 Everyone 匿名实验 profile（不校验证书、不发送客户端证书），不是 Apple 身份。板卡当前保留 Sender 实验固件，iPhone 需亮屏并打开 AirDrop 接收面板后才可能回复 mDNS。
+
 ## 2026-12-21 · Sender 增加 mDNS Receiver 选择表与 mbedTLS 客户端传输（主机测试 15/15，固件构建通过）
 
 - **mDNS Receiver 发现**：新增 `airdrop_sender_peer.c` / `include/airdrop_sender_peer.h`，消费 `airdrop_advert_parse_message()` 解析出的 mDNS 响应，把 PTR（`_airdrop._tcp` 实例）、SRV（host+port）、TXT（`flags=`）、AAAA（IPv6）记录跨消息归并到最多 4 个 peer 槽；`airdrop_sender_peer_select()` 仅在四类记录齐全且端口非 0 时返回完整 Receiver 端点；`airdrop_sender_format_ipv6_host()` 生成 HTTP Host 用的 `[xxxx:...:xxxx]` 形式。
