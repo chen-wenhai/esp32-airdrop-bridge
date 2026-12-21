@@ -120,6 +120,21 @@ static void write_record_head(dns_writer_t *w, uint16_t type, uint16_t dns_class
     write_u16(w, data_length);
 }
 
+size_t airdrop_advert_build_query(uint8_t *packet, size_t capacity, const char *name,
+                                  uint16_t type, bool unicast_response)
+{
+    if (!packet || !name || capacity < DNS_HEADER_BYTES + DNS_MIN_QUESTION_BYTES + 1U) {
+        return 0;
+    }
+    memset(packet, 0, DNS_HEADER_BYTES);
+    packet[5] = 1U;
+    dns_writer_t w = {.bytes = packet, .capacity = capacity, .position = DNS_HEADER_BYTES};
+    write_dotted_name(&w, name);
+    write_u16(&w, type);
+    write_u16(&w, (uint16_t)(DNS_CLASS_IN | (unicast_response ? 0x8000U : 0U)));
+    return w.failed ? 0 : w.position;
+}
+
 static bool valid_label(const char *label, size_t maximum)
 {
     if (!label) {

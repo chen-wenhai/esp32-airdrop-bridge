@@ -82,6 +82,22 @@ size_t airdrop_advert_build_announcement(uint8_t *packet, size_t capacity,
                                          uint16_t port, uint32_t flags,
                                          const uint8_t ipv6[16]);
 
+// A single DNS question requested by the Sender discovery logic. name is a
+// dotted DNS name without a trailing dot (e.g. "_airdrop._tcp.local" or
+// "<instance>._airdrop._tcp.local"). unicast_response sets the QU bit
+// (QCLASS 0x8001) so the peer replies directly to the querier.
+typedef struct {
+    char name[AIRDROP_MDNS_NAME_MAX];
+    uint16_t type;
+    bool unicast_response;
+} airdrop_mdns_query_request_t;
+
+// Builds a single-question mDNS query (ID 0, flags 0, QDCOUNT 1). Returns the
+// DNS message length, or 0 when the name is empty/invalid or the output is too
+// small.
+size_t airdrop_advert_build_query(uint8_t *packet, size_t capacity, const char *name,
+                                  uint16_t type, bool unicast_response);
+
 // Builds a response whose answer section contains the records selected by
 // answer_mask (AIRDROP_MDNS_RECORD_*); the remaining advertised records are
 // placed in the additional section. For a standard mDNS response the packet

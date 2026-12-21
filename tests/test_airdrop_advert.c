@@ -231,6 +231,64 @@ static void test_queries(void)
     assert(result.record_mask == AIRDROP_MDNS_RECORD_PTR);
 }
 
+static void test_build_query(void)
+{
+    uint8_t packet[160];
+    airdrop_mdns_message_t message;
+    airdrop_mdns_query_t parsed;
+
+    // Standard multicast PTR browse query for the Sender.
+    size_t len = airdrop_advert_build_query(packet, sizeof(packet), "_airdrop._tcp.local", 12, false);
+    assert(len == 37);
+    assert(airdrop_advert_parse_message(packet, len, &message));
+    assert(!message.is_response && message.id == 0 && message.question_count == 1);
+    assert(message.stored_questions == 1 && message.stored_records == 0);
+    assert(strcmp(message.questions[0].name, "_airdrop._tcp.local") == 0);
+    assert(message.questions[0].type == 12);
+    assert(message.questions[0].dns_class == 0x0001);
+    assert(airdrop_advert_parse_query(packet, len, service_id, host_name, &parsed));
+    assert(parsed.wanted && !parsed.unicast && parsed.record_mask == AIRDROP_MDNS_RECORD_PTR);
+
+    // Same PTR query with QU bit set (QCLASS 0x8001) requests a unicast reply.
+    len = airdrop_advert_build_query(packet, sizeof(packet), "_airdrop._tcp.local", 12, true);
+    assert(len == 37);
+    assert(airdrop_advert_parse_message(packet, len, &message));
+    assert(message.questions[0].dns_class == 0x8001);
+    assert(message.questions[0].unicast);
+    assert(airdrop_advert_parse_query(packet, len, service_id, host_name, &parsed));
+    assert(parsed.wanted && parsed.unicast && parsed.record_mask == AIRDROP_MDNS_RECORD_PTR);
+
+    // Resolution questions for an iPhone receiver instance and host.
+    len = airdrop_advert_build_query(packet, sizeof(packet),
+                                     "0123456789ab._airdrop._tcp.local", 33, true);
+    assert(len > 37);
+    assert(airdrop_advert_parse_message(packet, len, &message));
+    assert(strcmp(message.questions[0].name, "0123456789ab._airdrop._tcp.local") == 0);
+    assert(message.questions[0].type == 33 && message.questions[0].dns_class == 0x8001);
+
+    len = airdrop_advert_build_query(packet, sizeof(packet),
+                                     "0123456789ab._airdrop._tcp.local", 16, false);
+    assert(len > 37);
+    assert(airdrop_advert_parse_message(packet, len, &message));
+    assert(message.questions[0].type == 16 && message.questions[0].dns_class == 0x0001);
+
+    len = airdrop_advert_build_query(packet, sizeof(packet), "iPhone.local", 28, true);
+    assert(len == 30);
+    assert(airdrop_advert_parse_message(packet, len, &message));
+    assert(strcmp(message.questions[0].name, "iPhone.local") == 0);
+    assert(message.questions[0].type == 28 && message.questions[0].dns_class == 0x8001);
+
+    // Invalid names and undersized output are rejected.
+    assert(airdrop_advert_build_query(packet, sizeof(packet), "", 12, false) == 0);
+    assert(airdrop_advert_build_query(packet, sizeof(packet), NULL, 12, false) == 0);
+    assert(airdrop_advert_build_query(packet, sizeof(packet), "a..b", 12, false) == 0);
+    assert(airdrop_advert_build_query(packet, sizeof(packet), ".local", 12, false) == 0);
+    assert(airdrop_advert_build_query(packet, 30, "_airdrop._tcp.local", 12, false) == 0);
+    assert(airdrop_advert_build_query(packet, 36, "_airdrop._tcp.local", 12, false) == 0);
+    assert(airdrop_advert_build_query(packet, 37, "_airdrop._tcp.local", 12, false) == 37);
+    assert(airdrop_advert_build_query(NULL, 37, "_airdrop._tcp.local", 12, false) == 0);
+}
+
 static void test_parse_response(void)
 {
     uint8_t packet[512];
@@ -567,6 +625,7 @@ int main(void)
 {
     test_announcement();
     test_queries();
+    test_build_query();
     test_parse_response();
     test_typed_responses();
     test_legacy_unicast_response();

@@ -81,6 +81,41 @@ static void test_split_across_messages(void)
     }
 }
 
+static void test_service_type_ptr_ignored(void)
+{
+    airdrop_sender_peer_table_t table;
+    airdrop_sender_peer_table_reset(&table);
+    airdrop_mdns_message_t message;
+    memset(&message, 0, sizeof(message));
+    message.is_response = true;
+    message.stored_records = 1;
+    message.records[0].type = 12;
+    message.records[0].has_target = true;
+    snprintf(message.records[0].owner, sizeof(message.records[0].owner), "%s",
+             "_services._dns-sd._udp.local");
+    snprintf(message.records[0].target, sizeof(message.records[0].target), "%s",
+             "_airdrop._tcp.local");
+    airdrop_sender_peer_table_add_message(&table, &message);
+    CHECK(table.count == 0);
+    CHECK(airdrop_sender_peer_select(&table) == NULL);
+
+    // The real browse PTR below _airdrop._tcp.local still adds an instance.
+    memset(&message, 0, sizeof(message));
+    message.is_response = true;
+    message.stored_records = 1;
+    message.records[0].type = 12;
+    message.records[0].has_target = true;
+    snprintf(message.records[0].owner, sizeof(message.records[0].owner), "%s",
+             "_airdrop._tcp.local");
+    snprintf(message.records[0].target, sizeof(message.records[0].target), "%s",
+             "aabbccddeeff._airdrop._tcp.local");
+    airdrop_sender_peer_table_add_message(&table, &message);
+    CHECK(table.count == 1);
+    CHECK(table.peers[0].has_ptr);
+    CHECK(strcmp(table.peers[0].instance, "aabbccddeeff._airdrop._tcp.local") == 0);
+    CHECK(airdrop_sender_peer_select(&table) == NULL);
+}
+
 static void test_format_host(void)
 {
     static const uint8_t ipv6[16] = {0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
@@ -96,6 +131,7 @@ int main(void)
 {
     test_complete_endpoint();
     test_split_across_messages();
+    test_service_type_ptr_ignored();
     test_format_host();
     if (failures != 0) {
         printf("%d check(s) failed\n", failures);

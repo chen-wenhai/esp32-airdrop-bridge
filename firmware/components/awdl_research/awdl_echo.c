@@ -16,6 +16,7 @@
 // locally to keep the component dependency one-way (airdrop_protocol already
 // depends on awdl_research for mDNS/message definitions).
 void airdrop_sender_observe_mdns(const airdrop_mdns_message_t *message);
+bool airdrop_sender_next_query(airdrop_mdns_query_request_t *request);
 #endif
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
 #include "awdl_tls_trace.h"
@@ -277,6 +278,12 @@ static void observe_mdns_packet(const awdl_data_t *data, const uint8_t ipv6_sour
     }
 
     if (message->is_response) {
+#if CONFIG_BRIDGE_AIRDROP_NETIF && CONFIG_BRIDGE_AIRDROP_SENDER
+        // Remember the responder as an ND6 neighbor (source IPv6 + AWDL MAC)
+        // so the Sender's outbound TCP connect does not have to wait for
+        // neighbor discovery before the receiver's mDNS answer is processed.
+        awdl_netif_learn_neighbor(ipv6_source, data->source);
+#endif
 #if CONFIG_BRIDGE_AIRDROP_SENDER
         airdrop_sender_observe_mdns(message);
 #endif
@@ -904,21 +911,25 @@ static void echo_task(void *argument)
         vTaskDelay(pdMS_TO_TICKS(DATA_GAP_MS));
 #if CONFIG_BRIDGE_AIRDROP_ADVERTISE && CONFIG_BRIDGE_AIRDROP_SENDER
         {
-            static const uint8_t sender_mdns_query[] = {
-                0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0x08, '_', 'a', 'i', 'r', 'd', 'r', 'o', 'p',
-                0x04, '_', 't', 'c', 'p',
-                0x05, 'l', 'o', 'c', 'a', 'l', 0x00,
-                0x00, 0x0c, 0x00, 0x01,
-            };
-            size_t query_frame_length = 0;
-            xSemaphoreTake(advert_mutex, portMAX_DELAY);
-            const esp_err_t query_result = transmit_mdns_datagram(
-                self_mac, false, NULL, NULL, 0, sender_mdns_query, sizeof(sender_mdns_query),
-                &wifi_sequence, &awdl_sequence, &query_frame_length);
-            xSemaphoreGive(advert_mutex);
-            if ((groups % 4U) == 0U) {
-                ESP_LOGI(TAG, "SENDER-MDNS-QUERY frame=%u driver=%s",
+            airdrop_mdns_query_request_t query_request;
+            memset(&query_request, 0, sizeof(query_request));
+            if (airdrop_sender_next_query(&query_request)) {
+                uint8_t query_packet[192];
+                const size_t query_dns_length = airdrop_advert_build_query(
+                    query_packet, sizeof(query_packet), query_request.name, query_request.type,
+                    query_request.unicast_response);
+                size_t query_frame_length = 0;
+                esp_err_t query_result = ESP_ERR_INVALID_SIZE;
+                if (query_dns_length > 0) {
+                    xSemaphoreTake(advert_mutex, portMAX_DELAY);
+                    query_result = transmit_mdns_datagram(
+                        self_mac, false, NULL, NULL, 0, query_packet, query_dns_length,
+                        &wifi_sequence, &awdl_sequence, &query_frame_length);
+                    xSemaphoreGive(advert_mutex);
+                }
+                ESP_LOGI(TAG, "SENDER-MDNS-QUERY name=%s type=%u qu=%u dns=%u frame=%u driver=%s",
+                         query_request.name, (unsigned)query_request.type,
+                         query_request.unicast_response ? 1u : 0u, (unsigned)query_dns_length,
                          (unsigned)query_frame_length, esp_err_to_name(query_result));
             }
         }

@@ -49,3 +49,21 @@ size_t awdl_netif_flush_tx(const uint8_t self_mac[6], uint16_t *wifi_sequence,
 void awdl_netif_open_window(uint32_t duration_ms);
 
 awdl_netif_stats_t awdl_netif_stats(void);
+
+// Returns the lwIP interface index of the AWDL netif (used as sin6_scope_id
+// for link-local destinations), or -1 when the netif is not ready.
+int awdl_netif_get_index(void);
+
+// Copies the AWDL netif's own link-local IPv6 address (network byte order).
+bool awdl_netif_local_ipv6(uint8_t address[16]);
+
+// Diagnostics for the AWDL lwIP netif: link/up state and the DAD state of the
+// link-local address (0 invalid, 1 tentative, 2 preferred, 3 deprecated).
+bool awdl_netif_link_ready(void);
+int awdl_netif_ip6_state(void);
+
+// Pre-populates the lwIP ND6 neighbor cache for a link-local peer learned from
+// an inbound AWDL frame (for example a receiver's mDNS response). This lets the
+// Sender TCP client connect before any inbound TCP exists. Non-link-local
+// addresses are ignored.
+void awdl_netif_learn_neighbor(const uint8_t ipv6[16], const uint8_t mac[6]);

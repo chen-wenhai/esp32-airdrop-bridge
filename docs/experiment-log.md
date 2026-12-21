@@ -282,6 +282,21 @@
 - **补诊断与复烧**：`airdrop_sender_observe_mdns()` 增加 `SENDER-MDNS-RX peers=… complete=… instance=… records=…`（仅在 peer 数变化或完整 peer 出现/切换时打印），镜像 905,152 B 零警告构建并烧录 COM5；25 s 采集 `logs/sender_boot_probe2.log` 期间未观察到 AWDL peer（`RX since last report` 的 `sync_samples=0`），因此没有查询与响应日志，堆稳定（最低 160,356 B），无错误。
 - **判定**：Sender 上板仅证明任务启动、AWDL 查询驱动接受与无崩溃；iPhone 未在采集期间回复 mDNS（或未打开 AirDrop 接收面板），端到端发送、原生接收提示与文件送达**未验证**。板卡保留 Sender 实验镜像；Receiver `/Ask`、`/Upload` 与既有 TLS Finished 时序问题仍未实机解决。原始日志保留在工作区，不纳入版本库。
 
+## 2026-12-21 · Sender 端到端实机通过（ESP32-S3 → iPhone 原生 AirDrop，hello.png 送达）
+
+- **环境与条件**：ESP-IDF v6.1.1，ESP32-S3-DevKitC-1（v0.2，16 MB Flash），COM5，Sender 实验固件（AWDL 信道 6，`s3bridge.local:8771`，同时保留 Receiver TLS 监听）。目标 iPhone 为 iOS 26.x，解锁亮屏，停留在控制中心“隔空投送”接收面板并明确选择“所有人（10 分钟）”，分享表单/相册关闭，RSSI −39 至 −43 dBm。实验配置启用 `BRIDGE_AIRDROP_SENDER=y`、`BRIDGE_BLE_AIRDROP=y`（20 s）、`BT_ENABLED=y`、`BT_NIMBLE_ENABLED=y`、`ESP_COEX_SW_COEXIST_ENABLE=y`，关闭随机服务实例。
+- **最终镜像与成功证据**：最终 Sender 镜像 1,138,288 B（`0x115e70`）烧录校验通过，`logs/sender_live_8_final.log`（60 s）：BLE 广播启动 → 仅 4 次 mDNS 查询 → 3.71 s `SENDER-MDNS-RX peers=1 complete=1 instance=0023b1678c26._airdrop._tcp.local records=7` → `SENDER-PEER host=adf5a327-06c9-461b-b98e-fa54464366ed.local ipv6=[fe80:0:0:0:e893:60ff:fe95:ebb3] port=8770 flags=111611` → `SENDER-TCP bind result=0 errno=0`、`SENDER-TCP connected` 4.76 s → `SENDER-TLS connected` 6.86 s → 12.10 s `SENDER-RESULT ok=1 ask=200 upload=200 transfer=D93BD7DB-0FB3-492D-B480-CBC5F3411B16 sender=374152775a98`。全程无 panic/abort；启动堆 70,868 B，过程中最低 49,068 B（较早 BLE 阶段最低 46,768 B），BLE 广告结束后约 77,604 B，最大内部连续块 31,744 B。**用户确认**：iPhone 弹出 s3bridge 的原生隔空投送接收提示，点“接受”并在相册/文件中收到 `hello.png`。
+- **前一版复现**：`logs/sender_live_7_bind.log`（100 s，镜像 1,138,224 B）：2.54 s 收到 `1ebc76f86a84._airdrop._tcp.local` 应答（端口 8770、flags=111611、AAAA 为 iPhone 的 AWDL 链路本地地址）；3.66 s TCP 连上，8.50 s TLS 握手完成，14.81 s `SENDER-RESULT ok=1 ask=200 upload=200 transfer=55552496-B7C2-49B4-9E05-72C9950B0B88 sender=b280723c8c70`。用户确认同样看到提示、接受并收到 `hello.png`。
+- **负结果与根因**：
+  - `sender_live_1.log`（60 s，无 BLE、纯组播 PTR）：15 次查询驱动 `ESP_OK`，iPhone 无任何入站 mDNS；入站只有此前缓存的 TCP 连接尝试（3 次连入 Receiver，均 TLS 失败）。
+  - `sender_live_2.log`（62 s，QU=1 与组播交替）：59 次查询，仍 0 个 mDNS 应答/包，60 s `SENDER-RESULT peer_timeout peers=0`。
+  - `sender_live_3.log`（170 s，用户选择“所有人（10 分钟）”并打开分享表单）：iPhone 发出 15 个 mDNS 查询（解析旧实例/当前实例并带有我们的 PTR 已知应答），我们响应 4 次 `AWDL-MDNS-REPLY`；iPhone 同时作为发送方 7 次连入我们的 8771 端口，其中 `connection=1` **首次出现** `AIRDROP-TLS-CONNECTED version=TLSv1.2 cipher=TLS-ECDHE-RSA-WITH-AES-256-GCM-SHA384 peer_cert_bytes=0`，约 8.2 s 后 `AIRDROP-TLS-END http_status=-80 notify=-80`，其余 6 次 TLS 失败；未收到任何 HTTP 请求，Receiver 未闭环。Sender 无应答，因为 iPhone 此时是发送方。
+  - `sender_live_4_ble.log`（130 s，启用 BLE 唤醒 45 s、固定实例）：约 7.9 s iPhone 在 AWDL 上广播接收端并以 mDNS 响应发布 `957afbe2b208`（端口 8770、flags=111611、host 为 UUID `.local`）；Sender 解析成功（`SENDER-MDNS-RX peers=1 complete=1`），但 TCP `connect()` 立即返回 errno=118。配置中 `records=6`/`an=1 ar=5` 证实包含 PTR/TXT/SRV/NSEC/AAAA。
+  - `sender_live_5_scope.log`（130 s，仅加 `sin6_scope_id=3` 和邻居学习）：`SENDER-PEER ipv6=[fe80:…e893:60ff:fe95:ebb3]` 与响应源相同，仍 errno=118；判定 lwIP 的源地址选择/路由需要绑定本机 AWDL 地址。
+  - `sender_live_6_diag.log`（16 s）：iPhone 未处于接收状态，板卡选中其他 AWDL peer（`76:99:65:7b:19:d8`），用于确认诊断固件启动正常。
+- **修复**：启用仓库已有的 BLE Continuity 唤醒广播（`ble_airdrop_start`）；`awdl_netif` 暴露 netif index、本机 IPv6、link/地址状态，并允许把 mDNS 响应源 IPv6+MAC 预写入 lwIP ND6 邻居缓存；Sender `connect()` 前 `bind()` 到自身 AWDL 链路本地地址（scope=3）；mDNS 查询从固定组播升级为通用构造器 + 发现阶梯（首轮 QU=1 PTR，随后按缺失项追问 SRV/TXT/AAAA，选中完整 peer 后停止）；peer 表忽略 `_services._dns-sd._udp.local` 类型 PTR（成功轮见 `peers=2` 即此污染，清理后 `peers=1`）。主机测试 15/15 通过。
+- **判定**：**Sender 方向最小端到端路径通过**（ESP32→iPhone，Everyone 10 分钟匿名实验 profile，单文件 69 B `hello.png`，两次独立复验）。仍属实验：需 iPhone 解锁亮屏并在 Everyone 接收态、BLE 唤醒必需、单次尝试、无 Contacts Only/Apple 身份验证、无大文件流式。Receiver 方向新获得一次 TLS 握手成功证据但未完成 HTTP，`/Ask`、`/Upload`、落盘与 USB 转发仍未实机通过；M4-B 默认 BATCH/IMMEDIATE 的 UI 阴性结论不变。板卡保留最终 Sender 实验镜像。原始日志 `logs/sender_live_*.log` 保留在工作区，不纳入版本库。
+
 ## 记录模板
 
 | 项目 | 记录 |

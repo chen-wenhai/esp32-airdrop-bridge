@@ -686,6 +686,45 @@ bool awdl_netif_is_started(void)
     return initialized;
 }
 
+int awdl_netif_get_index(void)
+{
+    if (!initialized || !awdl_netif) {
+        return -1;
+    }
+    return esp_netif_get_netif_impl_index(awdl_netif);
+}
+
+bool awdl_netif_local_ipv6(uint8_t address[16])
+{
+    if (!initialized || !address) {
+        return false;
+    }
+    memcpy(address, own_ipv6, 16);
+    return true;
+}
+
+bool awdl_netif_link_ready(void)
+{
+    return initialized && lwip_netif != NULL && netif_is_up(lwip_netif) &&
+           netif_is_link_up(lwip_netif);
+}
+
+int awdl_netif_ip6_state(void)
+{
+    if (!initialized || !lwip_netif) {
+        return -1;
+    }
+    return (int)netif_ip6_addr_state(lwip_netif, 0);
+}
+
+void awdl_netif_learn_neighbor(const uint8_t ipv6[16], const uint8_t mac[6])
+{
+    if (!initialized || !ipv6 || !mac || ipv6[0] != 0xfe || ipv6[1] != 0x80) {
+        return;
+    }
+    learn_neighbor(ipv6, mac);
+}
+
 void awdl_netif_receive(const awdl_data_t *data)
 {
     if (!initialized || !data || data->ethertype != 0x86dd || !data->payload ||

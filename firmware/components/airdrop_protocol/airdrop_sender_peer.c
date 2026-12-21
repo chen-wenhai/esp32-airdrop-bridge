@@ -71,10 +71,13 @@ void airdrop_sender_peer_table_add_message(airdrop_sender_peer_table_t *table,
     if (!table || !message) {
         return;
     }
-    // Pass 1: PTR records identify service instances.
+    // Pass 1: PTR records at _airdrop._tcp.local identify service instances.
+    // A PTR from _services._dns-sd._udp.local only lists service types and its
+    // target "_airdrop._tcp.local" is not itself a receiver instance.
     for (size_t i = 0; i < message->stored_records; ++i) {
         const airdrop_mdns_record_t *record = &message->records[i];
-        if (record->type == 12 && record->has_target && contains_airdrop(record->target)) {
+        if (record->type == 12 && record->has_target && contains_airdrop(record->target) &&
+            name_equals_ci(record->owner, "_airdrop._tcp.local")) {
             airdrop_sender_peer_t *peer = find_or_add(table, record->target);
             if (peer) {
                 peer->has_ptr = true;
