@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-21 · 当前默认 BATCH 0xd7c70 与 IMMEDIATE 0xd7c80 有效实机复验均未完成 TLS、未出现 UI
+
+- **默认 BATCH 当前构建 0xd7c70**：烧录 COM5 后启动日志确认 `AWDL-NETIF-TX-MODE mode=batch`（`m4b_run9_batch_boot.log`，随机实例 `3776e3425430`）。首轮 `m4b_run10_batch_live.log` 只出现其他 AWDL 对端、0 个 Echo Reply/0 mDNS 应答/0 SYN，未检测到目标 iPhone，判为**无效轮次**（服务随机实例 `f7677ca877d9`）。
+- **BATCH 有效轮 `m4b_run11_batch_live.log`**（随机实例 `46ca7ec784ba`）：目标 iPhone `ea:93:60:95:eb:b3` 在 +8.944 s 被选为 peer（RSSI −31 dBm）；15 条 `AWDL-MDNS-Q`、5 个 `AWDL-MDNS-REPLY` 均 `ESP_OK`、59 条 `AWDL-TCP-RX`（12 个 SYN 相关记录）、80 条 `AWDL-NETIF-TX` 为 `ESP_OK`；但 **0 次 `AIRDROP-TLS-CONNECTED`、0 次 HTTP**，9 个连接均 `AIRDROP-TLS-RESULT tls=0`（8 个 status `-80`、1 个 `-26624`）。用户确认本轮**没有看到 `s3bridge`**。
+- **IMMEDIATE 对照 `0xd7c80`**：启动日志 `AWDL-NETIF-TX-MODE mode=immediate`（`m4b_run12_immediate_boot.log`，随机实例 `b5b318e8f6b3`）。有效 live 轮 `m4b_run13_immediate_live.log`（随机实例 `87c5221a54f7`）：目标 iPhone 在 +8.944 s 出现（RSSI −34 dBm）、13 条 mDNS-Q、5 个 mDNS 应答 `ESP_OK`、26 条 `AWDL-TCP-RX`（4 个 SYN 相关记录）、31 个可见 TX `ESP_OK`（另 1 条为串口截断/交织的日志行）；仍为 **0 次 `AIRDROP-TLS-CONNECTED`、0 次 HTTP**，2 个连接 `tls=0`（status `-80`、`-26624`），用户确认**没有看到 `s3bridge`**。GATED 暂无本轮匹配重测；历史 run7（`56e86c1a048b`，含 chunked 解码的门控变体）同为 0 TLS/HTTP、未显示。
+- **结论与恢复**：在当前真实目标 iPhone 的有效轮次中，默认 BATCH 与 IMMEDIATE 均未完成 TLS，也没有 UI 展示；此前较早实验变体的两次 UI 观察仍不可重复。不能将早期一次阳性视为当前源码通过；M4-C/H3 与 M4 仍未通过。对照后已重新烧录默认 BATCH `0xd7c70` 到 COM5，启动确认 `mode=batch`（`m4b_run14_restore_batch_boot.log`，随机实例 `ca3a322f32f5`）。下一步优先分析 TLS 握手在 AWDL 窗口/重传/日志下的时序失败并做 GATED 匹配对照，之后才进入 M5 前置研究。
+
 ## 2026-12-18 · 将 M4-B 发送调度保留为三种可切换实验模式（三种构建通过；默认镜像 0xd7c70 尚未烧录）
 
 - **背景**：第二轮→第三轮只增加随机实例，第三轮→最终轮改回同步窗口批量发送；最终轮之后又尝试过门控发送再回退批量发送。为支持后续单变量复验，把这些调度保留为编译期可切换模式，而不是每次重新手改源码。

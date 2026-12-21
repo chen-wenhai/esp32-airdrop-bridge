@@ -50,7 +50,7 @@ Pop-Location
 - 目标 iPhone `ea:93:60:95:eb:b3` 保持 AirDrop 面板亮屏前台并靠近开发板，多轮复位采集；Echo Reply 正常（例如 75、57 个），说明 AWDL 收发仍可用。
 - Wi-Fi-only 带 MIF 内嵌服务与 mDNS：iPhone 发来多次针对 `_airdrop._tcp.local` 的查询；发现并修复 `awdl_echo` 任务栈溢出（5,120 → 10,240 字节）后稳定完成 80 组。加入高频 `mdns_responder` 后又发现并修复 `pdMS_TO_TICKS(1)==0` 导致的忙等/任务看门狗，改为 `vTaskDelay(1)`。
 - 最终 BLE + mDNS + MIF 稳定运行 90 秒：BLE 广播启动成功；80/80 广告帧 `ESP_OK`；目标 iPhone 的 11 次 mDNS 查询被识别，产生 9 次应答（同 tick 到达的查询合并应答），每次应答在 0–20 ms 内、驱动 `ESP_OK`；57 个 Echo Reply；无复位、无栈溢出、无看门狗。可用堆最低 176,688 B、最大内部连续块 139,264 B（BLE 启用后内存明显降低）。
-- **用户确认 iPhone 原生 AirDrop 面板始终未出现 `s3bridge`、AirDrop Code 或其他设备提示。M4 未通过。**（该句为当时首轮诊断记录；后续 M4-B 实验轮次已两次确认 UI 出现 `s3bridge`，见下文与 M4-B 实验说明；当前最终固件仍待复验。）
+- **用户确认 iPhone 原生 AirDrop 面板始终未出现 `s3bridge`、AirDrop Code 或其他设备提示。M4 未通过。**（该句为当时首轮诊断记录；后续较早 M4-B 实验固件第二轮与最终轮采集时用户观察到 `s3bridge`，但第三轮及之后未再出现；当前默认 BATCH `0xd7c70` 有效复验 run11 与 IMMEDIATE `0xd7c80` run13 均未完成 TLS/未显示，见 M4-B 实验说明。）
 
 ### 分层诊断轮（当天稍晚，`m4a_run2_phone.log`、`m4a_run3_tcp.log`）
 
@@ -58,12 +58,12 @@ Pop-Location
 - **M4-A 达成**：iPhone `ea:93:60:95:eb:b3` 在多轮 PTR 查询的 Known-Answer 中回传本机 `f85b1b920e78._airdrop._tcp.local` PTR（自 +40.571 s 起 TTL 120），并直接查询本机实例 TXT 两次（+41.611 s、+42.651 s）；另一轮 +87.521 s 查询本机实例 SRV 与 `s3bridge.local` AAAA。该证据证明 iPhone 收到、解析、缓存并继续解析本机记录，不仅是驱动发送成功。mDNS 解析 malformed=0、队列 dropped=0；6 个匹配查询均 `driver=ESP_OK`。
 - **M4-B 断点**：诊断轮 +39.461 s 至 +110.771 s 收到 iPhone 对 8771 的 **46 个 TCP SYN**（13 个源端口，首包 flags 0xc2、重试 0x02），全部到达本机接收路径。没有 AWDL TCP 监听，因此无 SYN-ACK，也无 TLS ClientHello、`/Discover`、HTTP 或 `/Upload`。采集窗口内 101 个 Echo Reply、无复位/看门狗/解析错误。
 - **真实 iPhone 对照**：同轮 iPhone 自身发出 `957afbe2b208._airdrop._tcp.local`，TXT `flags=111611`、TTL 4500、端口 8770、目标 UUID `.local`、附加 NSEC(type 47)，并通告 `_services._dns-sd._udp.local PTR -> _airdrop._tcp.local`。本机匿名基线 `flags=136/8771/TTL120` 已被当前 iPhone 接受用于后续解析与 TCP 尝试，但 flags/端口/TTL 与 UI 展示的关系未知，不能把本轮视为所有 iOS 版本的兼容性结论。
-- 该诊断轮当时用户仍未在原生 AirDrop 面板看到 S3，M4-C/H3 当时未通过；该句为当时记录，后续 M4-B 实验轮次已两次确认 UI 出现 `s3bridge`（较早实验固件变体，当前最终固件待复验）。BLE 可见性/角色仍未独立验证，但本轮 iOS 的 mDNS 接收、后续解析与 TCP 尝试证据不依赖 BLE 结论。完整时间线见 [实验日志](../../docs/experiment-log.md)。
+- 该诊断轮当时用户仍未在原生 AirDrop 面板看到 S3，M4-C/H3 当时未通过；该句为当时记录，后续较早 M4-B 实验固件第二轮与最终轮采集时观察到 `s3bridge`，但第三轮与之后未再出现；当前默认 BATCH `0xd7c70` run11 与 IMMEDIATE `0xd7c80` run13 有效复验均未完成 TLS/未显示，GATED 待本轮匹配重测。BLE 可见性/角色仍未独立验证，但本轮 iOS 的 mDNS 接收、后续解析与 TCP 尝试证据不依赖 BLE 结论。完整时间线见 [实验日志](../../docs/experiment-log.md)。
 
 ## 待定位方向
 
 - 已由本轮证据解决：iOS 是否收到/解析本机 PTR 及后续记录、本机 mDNS 应答是否进入 iPhone 缓存、是否会出现 SRV/TXT/AAAA 后续请求、iOS 是否尝试连接广告的 8771 端口。答案均为是。
-- **本配置之后的进展**：独立 [awdl_airdrop_tls](../awdl_airdrop_tls/README.md) 实验已加入 `awdl_netif` 与 `airdrop_protocol`，实机打通 8771 TCP 三次握手、自签 TLS 1.2 与入站 `POST /Discover HTTP/1.1`（`User-Agent: AirDrop/1.0`、chunked）明文请求；该配置本身仍仅用于 M4-A 发现诊断，不含 TCP/TLS 服务端。后续 M4-B 实验轮次中，用户此前确认第二轮与最终轮采集时原生 UI 出现过 `s3bridge`：第二轮 `m4b_run2_fast.log` 无新 TLS/HTTP 完成（固定实例、低延迟直发 + `TCP_NODELAY`），最终轮 `m4b_run4_scheduled.log` 使用随机实例、改回同步窗口批量发送并完成 TLS 1.2 + 入站 `/Discover`（旧版提前 200/RST）。但最新补充第三轮（`m4b_run3_fast.log`，只增加随机实例、仍为低延迟直发，未完成 TLS）没有出现，最终轮之后的 run5–run8（加入 chunked 解码、门控发送实验、回退批量发送及启动检查）也没有再出现。**当前 HEAD 最终固件（同步窗口批量发送 + `TCP_NODELAY` + 随机实例 + chunked 解码器）尚无 TLS/Discover/UI 确认**。当前待闭环点首先是用当前最终固件复验 UI 与 TLS/Discover，并用单变量对照区分随机实例、TX 时序、缓存与展示的关系；之后是完整 200 响应是否被 iPhone 采纳、Apple 身份约束与文件接收。
+- **本配置之后的进展**：独立 [awdl_airdrop_tls](../awdl_airdrop_tls/README.md) 实验已加入 `awdl_netif` 与 `airdrop_protocol`，在较早实验固件实机打通 8771 TCP 三次握手、自签 TLS 1.2 与入站 `POST /Discover HTTP/1.1`（`User-Agent: AirDrop/1.0`、chunked）明文请求；该配置本身仍仅用于 M4-A 发现诊断，不含 TCP/TLS 服务端。后续 M4-B 实验轮次中，用户此前确认第二轮与最终轮采集时原生 UI 出现过 `s3bridge`：第二轮 `m4b_run2_fast.log` 无新 TLS/HTTP 完成（固定实例、低延迟直发 + `TCP_NODELAY`），最终轮 `m4b_run4_scheduled.log` 使用随机实例、改回同步窗口批量发送并完成 TLS 1.2 + 入站 `/Discover`（旧版提前 200/RST）。但补充第三轮（`m4b_run3_fast.log`，只增加随机实例、仍为低延迟直发，未完成 TLS）没有出现，最终轮之后的 run5–run8（加入 chunked 解码、门控发送实验、回退批量发送及启动检查）也没有再出现。**当前 HEAD 默认 BATCH `0xd7c70` 与 IMMEDIATE `0xd7c80` 已烧录并有效复验（run11/run13）：目标 iPhone 可达 mDNS/TCP，但均 0 次完成 TLS、0 HTTP，用户未看到 `s3bridge`；GATED 尚无本轮匹配重测；板卡已恢复默认 BATCH**。当前待闭环点首先是排查当前固件 TLS 握手不稳定并补 GATED 匹配对照，用单变量证据区分随机实例、TX 时序、缓存与展示关系；M4 验收外的完整 200 响应、Apple 身份约束与文件接收另作后续。
 - TLS 阶段需使用明确标注为实验用途、非 Apple 身份的自签证书（或每设备独立生成的测试证书），分别报告“TLS 会话建立”“HTTP `/Discover` 请求结构与响应”“Apple 身份验证结果”；自签 TLS 成功或不含 Apple 校验记录只说明传输层连通，不等于 Apple Discover 身份验证通过。
 - 仍需实验区分：UI 展示的触发时点及其与 mDNS 记录、缓存、先前会话、TCP/TLS 或 Discover 交互的关系（第二轮无新 TLS 也显示，最终轮有 TLS + `/Discover`，但两轮均为较早实验变体）；BLE 角色/载荷是否影响展示；匿名 `flags=136` 还是当前真实接收者 `flags=111611`、4500/TTL、NSEC 记录组合才是 UI 必需；当前最终固件是否仍能显示；以及 iPhone 型号/iOS 构建号的记录。
 - 可进一步核对：对 iPhone 查询的 Known-Answer 做抑制判断（当前仅解析和记录、仍会应答）；决定是否补充 IPv4 A 查询策略；评估查询应答与 AWDL Echo 调度共用信道 6 的时延（诊断轮部分 Echo 组出现 2–5 ms 迟到，首轮 SYN 与多行 ESP_LOGI 同时出现，后续需压缩回调日志以降低干扰）。

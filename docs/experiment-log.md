@@ -266,6 +266,13 @@
 - **构建验证**：ESP-IDF v6.1.1 下三种模式均构建成功且本项目源代码无编译警告。默认 BATCH：`0xd7c70`（883,824 B，应用分区余 56%）；IMMEDIATE：`0xd7c80`（883,840 B）；GATED：`0xd7ce0`（883,936 B）。三个独立构建目录的 `sdkconfig` 分别只启用对应模式；构建日志为工作区 `m4b_build9_tx_modes.log`、`m4b_build10_tx_immediate.log`、`m4b_build11_tx_gated.log`。主机测试未改协议模块，仍为 8/8 通过。
 - **边界**：三种新镜像**均未烧录、未做实机验证**；板子上次运行的仍是 `0xd7ae0`。模式切换只让后续 A/B 对照成为可能，本身不证明任何调度能稳定显示 UI 或完成 Discover；M4-C/H3、完整 Discover 200 响应闭环、Apple 身份验证、`/Ask`、`/Upload`、文件接收与 M5 均未完成。
 
+## 2026-12-21 · 当前默认 BATCH 0xd7c70 与 IMMEDIATE 0xd7c80 有效实机复验均未完成 TLS、未显示 UI
+
+- **启动与无效轮**：COM5 烧录默认 BATCH `0xd7c70` 后 `m4b_run9_batch_boot.log` 输出 `AWDL-NETIF-TX-MODE mode=batch`、随机服务实例 `3776e3425430`、`s3bridge.local:8771`、TLS listener ready。`m4b_run10_batch_live.log`（随机实例 `f7677ca877d9`）未检测到目标 iPhone：只有其他 AWDL peer，0 个 Echo Reply、0 条 mDNS 查询/应答、0 个 SYN/TCP，故判为**无效轮次**，不计入当前固件 UI 阴性。
+- **BATCH 有效轮 `m4b_run11_batch_live.log`**：随机实例 `46ca7ec784ba`；目标 iPhone `ea:93:60:95:eb:b3` 在 +8.944 s 被选为 peer（RSSI −31 dBm）。日志有 15 条 `AWDL-MDNS-Q`、5 个 `AWDL-MDNS-REPLY` 全部 `driver=ESP_OK`、59 条 `AWDL-TCP-RX`（12 个 SYN 相关记录）、80 条 `AWDL-NETIF-TX` 为 `ESP_OK`；但 **0 次 `AIRDROP-TLS-CONNECTED`、0 次 HTTP**，9 个连接 `AIRDROP-TLS-RESULT tls=0`（8 个 status `-80`、1 个 `-26624`）。固件未重启/panic；用户确认本轮**未看到 `s3bridge`**。
+- **IMMEDIATE 对照**：烧录 IMMEDIATE `0xd7c80`，`m4b_run12_immediate_boot.log` 输出 `AWDL-NETIF-TX-MODE mode=immediate`、随机实例 `b5b318e8f6b3`。`m4b_run13_immediate_live.log`（随机实例 `87c5221a54f7`）中目标 iPhone 在 +8.944 s 出现（RSSI −34 dBm）；日志有 13 条 `AWDL-MDNS-Q`、5 个 mDNS 应答 `ESP_OK`、26 条 `AWDL-TCP-RX`（4 个 SYN 相关记录）、31 条可见 `AWDL-NETIF-TX` 为 `ESP_OK`（另 1 条为串口截断/交织的日志行，不构成明确驱动失败）；仍为 **0 次 TLS 连接、0 次 HTTP**，2 个 `AIRDROP-TLS-RESULT tls=0`（status `-80`、`-26624`）。用户确认本轮**未看到 `s3bridge`**。GATED 当前构建尚无本轮匹配重测；历史 run7（`56e86c1a048b`，含 chunked 解码的门控变体）为 1 个 mDNS 应答、45 个 SYN、93 TX、18 RST、0 TLS/HTTP，UI 未出现。
+- **恢复与判定**：对照后重新烧录默认 BATCH `0xd7c70`；`m4b_run14_restore_batch_boot.log` 确认 `mode=batch`、随机实例 `ca3a322f32f5`、TLS listener ready。当前证据：目标 iPhone 能到达 mDNS/TCP，但默认 BATCH 与 IMMEDIATE 均未完成 TLS，用户 UI 均未显示；TX 模式单一切换不足以恢复握手，早期两次阳性仍不可重复。M4-C/H3 与主里程碑 M4 未通过；下一步先排查 TLS flight 与 AWDL 窗口/重传/日志的时序并补 GATED 匹配对照，完整响应/身份及 M5 属验收外后续。证据日志均保留在工作区，未纳入版本库。
+
 ## 记录模板
 
 | 项目 | 记录 |
