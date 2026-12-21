@@ -3,6 +3,8 @@ project(bridge_host_tests C)
 
 enable_testing()
 
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
 set(stream_manager_dir "../firmware/components/stream_manager")
 add_executable(test_stream_manager
                test_stream_manager.c
@@ -109,6 +111,25 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME airdrop_upload COMMAND test_airdrop_upload)
 
+add_executable(test_airdrop_sender test_airdrop_sender.c
+               "${airdrop_protocol_dir}/airdrop_sender.c")
+target_include_directories(test_airdrop_sender PRIVATE
+                           "${airdrop_protocol_dir}/include")
+set_target_properties(test_airdrop_sender PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_airdrop_sender PRIVATE /W4 /WX)
+    target_compile_definitions(test_airdrop_sender PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_airdrop_sender PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME airdrop_sender COMMAND test_airdrop_sender
+         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME sender_ask_plist
+         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_sender_plist.py"
+                 "${CMAKE_CURRENT_BINARY_DIR}/sender_ask_body.bin")
+set_tests_properties(sender_ask_plist PROPERTIES DEPENDS airdrop_sender)
+
 add_executable(test_awdl_tls_trace test_awdl_tls_trace.c
                "${awdl_dir}/awdl_tls_trace.c")
 target_include_directories(test_awdl_tls_trace PRIVATE "${awdl_dir}/include")
@@ -122,7 +143,6 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME awdl_tls_trace COMMAND test_awdl_tls_trace)
 
-find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(http_server_dir "../firmware/components/http_server")
 add_library(demo_download_host SHARED
             "${http_server_dir}/demo_download.c"

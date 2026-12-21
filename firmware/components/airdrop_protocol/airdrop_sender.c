@@ -1,0 +1,501 @@
+#include "airdrop_sender.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define PLIST_MAX_OBJECTS 128U
+
+typedef struct {
+    uint8_t *output;
+    size_t capacity;
+    size_t length;
+    size_t offsets[PLIST_MAX_OBJECTS];
+    size_t count;
+    bool failed;
+} plist_writer_t;
+
+static void pw_bytes(plist_writer_t *w, const void *bytes, size_t length)
+{
+    if (w->failed) {
+        return;
+    }
+    if (length > w->capacity - w->length) {
+        w->failed = true;
+        return;
+    }
+    memcpy(w->output + w->length, bytes, length);
+    w->length += length;
+}
+
+static void pw_byte(plist_writer_t *w, uint8_t value)
+{
+    pw_bytes(w, &value, 1);
+}
+
+static size_t pw_mark(plist_writer_t *w)
+{
+    if (w->failed || w->count >= PLIST_MAX_OBJECTS) {
+        w->failed = true;
+        return 0;
+    }
+    const size_t index = w->count++;
+    w->offsets[index] = w->length;
+    return index;
+}
+
+static size_t pw_ascii(plist_writer_t *w, const char *text)
+{
+    const size_t index = pw_mark(w);
+    const size_t length = strlen(text);
+    if (length < 15) {
+        pw_byte(w, (uint8_t)(0x50U | length));
+    } else if (length < 256) {
+        pw_byte(w, 0x5f);
+        pw_byte(w, 0x10);
+        pw_byte(w, (uint8_t)length);
+    } else {
+        w->failed = true;
+        return index;
+    }
+    pw_bytes(w, text, length);
+    return index;
+}
+
+static size_t pw_uint(plist_writer_t *w, uint64_t value)
+{
+    const size_t index = pw_mark(w);
+    if (value <= UINT8_MAX) {
+        pw_byte(w, 0x10);
+        pw_byte(w, (uint8_t)value);
+    } else if (value <= UINT16_MAX) {
+        pw_byte(w, 0x11);
+        pw_byte(w, (uint8_t)(value >> 8));
+        pw_byte(w, (uint8_t)value);
+    } else if (value <= UINT32_MAX) {
+        pw_byte(w, 0x12);
+        pw_byte(w, (uint8_t)(value >> 24));
+        pw_byte(w, (uint8_t)(value >> 16));
+        pw_byte(w, (uint8_t)(value >> 8));
+        pw_byte(w, (uint8_t)value);
+    } else {
+        pw_byte(w, 0x13);
+        for (int shift = 56; shift >= 0; shift -= 8) {
+            pw_byte(w, (uint8_t)(value >> shift));
+        }
+    }
+    return index;
+}
+
+static size_t pw_bool(plist_writer_t *w, bool value)
+{
+    const size_t index = pw_mark(w);
+    pw_byte(w, value ? 0x09 : 0x08);
+    return index;
+}
+
+static size_t pw_array(plist_writer_t *w, const size_t *items, size_t count)
+{
+    const size_t index = pw_mark(w);
+    if (count >= 15) {
+        w->failed = true;
+        return index;
+    }
+    pw_byte(w, (uint8_t)(0xa0U | count));
+    for (size_t i = 0; i < count; ++i) {
+        if (items[i] >= 256) {
+            w->failed = true;
+            return index;
+        }
+        pw_byte(w, (uint8_t)items[i]);
+    }
+    return index;
+}
+
+static size_t pw_dict(plist_writer_t *w, const size_t *keys, const size_t *values, size_t count)
+{
+    const size_t index = pw_mark(w);
+    if (count >= 15) {
+        w->failed = true;
+        return index;
+    }
+    pw_byte(w, (uint8_t)(0xd0U | count));
+    for (size_t i = 0; i < count; ++i) {
+        if (keys[i] >= 256) {
+            w->failed = true;
+            return index;
+        }
+        pw_byte(w, (uint8_t)keys[i]);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (values[i] >= 256) {
+            w->failed = true;
+            return index;
+        }
+        pw_byte(w, (uint8_t)values[i]);
+    }
+    return index;
+}
+
+static size_t pw_empty_dict(plist_writer_t *w)
+{
+    const size_t index = pw_mark(w);
+    pw_byte(w, 0xd0);
+    return index;
+}
+
+static void pw_put_be(plist_writer_t *w, uint64_t value, size_t bytes)
+{
+    for (size_t i = 0; i < bytes; ++i) {
+        pw_byte(w, (uint8_t)(value >> ((bytes - 1 - i) * 8)));
+    }
+}
+
+static size_t pw_finalize(plist_writer_t *w, size_t top_object)
+{
+    if (w->failed || w->count == 0 || w->count > 255) {
+        return 0;
+    }
+    const size_t offset_table = w->length;
+    const size_t offset_size = offset_table <= 0xffU ? 1U : 2U;
+    for (size_t i = 0; i < w->count; ++i) {
+        pw_put_be(w, w->offsets[i], offset_size);
+    }
+    const size_t trailer_start = w->length;
+    static const uint8_t zeros[6] = {0};
+    pw_bytes(w, zeros, sizeof(zeros));
+    pw_byte(w, (uint8_t)offset_size);
+    pw_byte(w, 1);  // object reference size
+    pw_put_be(w, w->count, 8);
+    pw_put_be(w, top_object, 8);
+    pw_put_be(w, offset_table, 8);
+    if (w->failed || w->length - trailer_start != 32) {
+        return 0;
+    }
+    return w->length;
+}
+
+static void pw_init(plist_writer_t *w, uint8_t *output, size_t capacity)
+{
+    memset(w, 0, sizeof(*w));
+    w->output = output;
+    w->capacity = capacity;
+    if (!output || capacity < 8) {
+        w->failed = true;
+        return;
+    }
+    pw_bytes(w, "bplist00", 8);
+}
+
+void airdrop_sender_format_transfer_id(char output[37], const uint8_t random_bytes[16])
+{
+    uint8_t uuid[16];
+    memcpy(uuid, random_bytes, sizeof(uuid));
+    uuid[6] = (uint8_t)((uuid[6] & 0x0fU) | 0x40U);
+    uuid[8] = (uint8_t)((uuid[8] & 0x3fU) | 0x80U);
+    (void)snprintf(output, 37, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-"
+                                "%02X%02X%02X%02X%02X%02X",
+                   uuid[0], uuid[1], uuid[2], uuid[3], uuid[4], uuid[5], uuid[6], uuid[7],
+                   uuid[8], uuid[9], uuid[10], uuid[11], uuid[12], uuid[13], uuid[14],
+                   uuid[15]);
+}
+
+void airdrop_sender_format_sender_id(char output[13], const uint8_t random_bytes[6])
+{
+    (void)snprintf(output, 13, "%02x%02x%02x%02x%02x%02x", random_bytes[0], random_bytes[1],
+                   random_bytes[2], random_bytes[3], random_bytes[4], random_bytes[5]);
+}
+
+size_t airdrop_sender_build_discover_body(uint8_t *output, size_t capacity)
+{
+    static const uint8_t empty_plist[] = {
+        0x62, 0x70, 0x6c, 0x69, 0x73, 0x74, 0x30, 0x30, 0xd0, 0x08, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09,
+    };
+    if (!output || capacity < sizeof(empty_plist)) {
+        return 0;
+    }
+    memcpy(output, empty_plist, sizeof(empty_plist));
+    return sizeof(empty_plist);
+}
+
+size_t airdrop_sender_build_ask_body(uint8_t *output, size_t capacity,
+                                     const char *file_name, const char *file_type,
+                                     uint64_t file_size, const char *sender_computer_name,
+                                     const char *sender_id, const char *transfer_id)
+{
+    if (!output || !file_name || !file_type || !sender_computer_name || !sender_id ||
+        !transfer_id || file_name[0] == '\0' || file_type[0] == '\0' ||
+        sender_computer_name[0] == '\0' || sender_id[0] == '\0' || transfer_id[0] == '\0') {
+        return 0;
+    }
+    char bom_path[128];
+    const int bom_length = snprintf(bom_path, sizeof(bom_path), "./%s", file_name);
+    if (bom_length <= 0 || (size_t)bom_length >= sizeof(bom_path)) {
+        return 0;
+    }
+    plist_writer_t w;
+    pw_init(&w, output, capacity);
+
+    const size_t key_bundle = pw_ascii(&w, "BundleID");
+    const size_t val_bundle = pw_ascii(&w, "com.apple.finder");
+    const size_t key_convert = pw_ascii(&w, "ConvertMediaFormats");
+    const size_t val_false = pw_bool(&w, false);
+    const size_t key_files = pw_ascii(&w, "Files");
+    const size_t key_bom_path = pw_ascii(&w, "FileBomPath");
+    const size_t key_is_dir = pw_ascii(&w, "FileIsDirectory");
+    const size_t key_name = pw_ascii(&w, "FileName");
+    const size_t key_size = pw_ascii(&w, "FileSize");
+    const size_t key_type = pw_ascii(&w, "FileType");
+    const size_t key_sender_name = pw_ascii(&w, "SenderComputerName");
+    const size_t key_sender_id = pw_ascii(&w, "SenderID");
+    const size_t key_sender_model = pw_ascii(&w, "SenderModelName");
+    const size_t key_transfer_id = pw_ascii(&w, "TransferID");
+    const size_t key_transfer_type = pw_ascii(&w, "TransferType");
+    const size_t key_id = pw_ascii(&w, "id");
+    const size_t key_files_inner = pw_ascii(&w, "files");
+
+    const size_t val_bom_path = pw_ascii(&w, bom_path);
+    const size_t val_name = pw_ascii(&w, file_name);
+    const size_t val_size = pw_uint(&w, file_size);
+    const size_t val_type = pw_ascii(&w, file_type);
+    const size_t val_sender_name = pw_ascii(&w, sender_computer_name);
+    const size_t val_sender_id = pw_ascii(&w, sender_id);
+    const size_t val_sender_model = pw_ascii(&w, "ESP32-S3");
+    const size_t val_transfer_uuid = pw_ascii(&w, transfer_id);
+    const size_t val_empty_dict = pw_empty_dict(&w);
+
+    const size_t file_keys[6] = {key_convert, key_bom_path, key_is_dir, key_name, key_size, key_type};
+    const size_t file_vals[6] = {val_false, val_bom_path, val_false, val_name, val_size, val_type};
+    const size_t file_dict = pw_dict(&w, file_keys, file_vals, 6);
+    const size_t files_array = pw_array(&w, &file_dict, 1);
+    const size_t transfer_id_dict = pw_dict(&w, &key_id, &val_transfer_uuid, 1);
+    const size_t transfer_type_dict = pw_dict(&w, &key_files_inner, &val_empty_dict, 1);
+
+    const size_t root_keys[8] = {key_bundle, key_convert, key_files, key_sender_name,
+                                 key_sender_id, key_sender_model, key_transfer_id,
+                                 key_transfer_type};
+    const size_t root_vals[8] = {val_bundle, val_false, files_array, val_sender_name,
+                                 val_sender_id, val_sender_model, transfer_id_dict,
+                                 transfer_type_dict};
+    const size_t root = pw_dict(&w, root_keys, root_vals, 8);
+    return pw_finalize(&w, root);
+}
+
+size_t airdrop_sender_build_discover_head(uint8_t *output, size_t capacity,
+                                          const char *host, uint16_t port, size_t body_bytes)
+{
+    if (!output || !host || host[0] == '\0' || port == 0) {
+        return 0;
+    }
+    const int length = snprintf((char *)output, capacity,
+                                "POST /Discover HTTP/1.1\r\n"
+                                "Host: %s:%u\r\n"
+                                "Content-Type: application/x-apple-plist\r\n"
+                                "Content-Length: %u\r\n"
+                                "Connection: keep-alive\r\n"
+                                "Accept: */*\r\n"
+                                "User-Agent: AirDrop/1.0\r\n"
+                                "Accept-Language: en-us\r\n"
+                                "Accept-Encoding: br, gzip, deflate\r\n\r\n",
+                                host, (unsigned)port, (unsigned)body_bytes);
+    if (length <= 0 || (size_t)length >= capacity) {
+        return 0;
+    }
+    return (size_t)length;
+}
+
+size_t airdrop_sender_build_ask_head(uint8_t *output, size_t capacity,
+                                     const char *host, uint16_t port, size_t body_bytes)
+{
+    if (!output || !host || host[0] == '\0' || port == 0) {
+        return 0;
+    }
+    const int length = snprintf((char *)output, capacity,
+                                "POST /Ask HTTP/1.1\r\n"
+                                "Host: %s:%u\r\n"
+                                "Content-Type: application/octet-stream\r\n"
+                                "Connection: keep-alive\r\n"
+                                "Accept: */*\r\n"
+                                "User-Agent: AirDrop/1.0\r\n"
+                                "Accept-Language: en-us\r\n"
+                                "Accept-Encoding: br, gzip, deflate\r\n"
+                                "Content-Length: %u\r\n\r\n",
+                                host, (unsigned)port, (unsigned)body_bytes);
+    if (length <= 0 || (size_t)length >= capacity) {
+        return 0;
+    }
+    return (size_t)length;
+}
+
+size_t airdrop_sender_build_upload_head(uint8_t *output, size_t capacity,
+                                        size_t total_bytes, const char *sender_pseudonym,
+                                        const char *sender_push_token, const char *transfer_id)
+{
+    if (!output || total_bytes == 0 || !sender_pseudonym || sender_pseudonym[0] == '\0' ||
+        !sender_push_token || sender_push_token[0] == '\0' || !transfer_id ||
+        transfer_id[0] == '\0') {
+        return 0;
+    }
+    const int length = snprintf((char *)output, capacity,
+                                "POST /Upload HTTP/1.1\r\n"
+                                "User-Agent: AirDrop/1.0\r\n"
+                                "TotalBytes: %u\r\n"
+                                "Content-Type: application/x-dvzip\r\n"
+                                "SenderPseudonym: %s\r\n"
+                                "SenderPushToken: %s\r\n"
+                                "TransferID: %s\r\n"
+                                "Connection: keep-alive\r\n"
+                                "Transfer-Encoding: chunked\r\n\r\n",
+                                (unsigned)total_bytes, sender_pseudonym, sender_push_token,
+                                transfer_id);
+    if (length <= 0 || (size_t)length >= capacity) {
+        return 0;
+    }
+    return (size_t)length;
+}
+
+size_t airdrop_sender_frame_chunk(uint8_t *output, size_t capacity,
+                                  const uint8_t *data, size_t data_bytes)
+{
+    if (!output || !data || data_bytes == 0) {
+        return 0;
+    }
+    char prefix[24];
+    static const char hex_digits[] = "0123456789abcdef";
+    size_t prefix_length = 0;
+    size_t remaining = data_bytes;
+    char reversed[16];
+    size_t digit_count = 0;
+    do {
+        reversed[digit_count++] = hex_digits[remaining & 0x0fU];
+        remaining >>= 4;
+    } while (remaining != 0);
+    while (digit_count > 0) {
+        prefix[prefix_length++] = reversed[--digit_count];
+    }
+    prefix[prefix_length++] = '\r';
+    prefix[prefix_length++] = '\n';
+    const size_t total = (size_t)prefix_length + data_bytes + 2;
+    if (total > capacity) {
+        return 0;
+    }
+    memcpy(output, prefix, (size_t)prefix_length);
+    memcpy(output + prefix_length, data, data_bytes);
+    output[prefix_length + data_bytes] = '\r';
+    output[prefix_length + data_bytes + 1] = '\n';
+    return total;
+}
+
+size_t airdrop_sender_append_final_chunk(uint8_t *output, size_t capacity)
+{
+    static const uint8_t final_chunk[] = "0\r\n\r\n";
+    if (!output || capacity < sizeof(final_chunk) - 1) {
+        return 0;
+    }
+    memcpy(output, final_chunk, sizeof(final_chunk) - 1);
+    return sizeof(final_chunk) - 1;
+}
+
+size_t airdrop_sender_wrap_dvzip_stored(uint8_t *output, size_t capacity,
+                                        const uint8_t *payload, size_t payload_bytes)
+{
+    if (!output || !payload || payload_bytes == 0 || payload_bytes > UINT32_C(0x7fffffff) ||
+        capacity < 4 + payload_bytes) {
+        return 0;
+    }
+    const uint32_t header = UINT32_C(0x80000000) | (uint32_t)payload_bytes;
+    output[0] = (uint8_t)(header >> 24);
+    output[1] = (uint8_t)(header >> 16);
+    output[2] = (uint8_t)(header >> 8);
+    output[3] = (uint8_t)header;
+    memcpy(output + 4, payload, payload_bytes);
+    return 4 + payload_bytes;
+}
+
+unsigned airdrop_sender_parse_http_status(const uint8_t *response, size_t length)
+{
+    if (!response || length < 12 || memcmp(response, "HTTP/", 5) != 0) {
+        return 0;
+    }
+    size_t position = 5;
+    while (position < length && response[position] != ' ') {
+        ++position;
+    }
+    while (position < length && response[position] == ' ') {
+        ++position;
+    }
+    if (position + 3 > length || response[position] < '1' || response[position] > '5' ||
+        response[position + 1] < '0' || response[position + 1] > '9' ||
+        response[position + 2] < '0' || response[position + 2] > '9') {
+        return 0;
+    }
+    return (unsigned)(response[position] - '0') * 100U +
+           (unsigned)(response[position + 1] - '0') * 10U +
+           (unsigned)(response[position + 2] - '0');
+}
+
+airdrop_sender_state_t airdrop_sender_advance(airdrop_sender_state_t state,
+                                              airdrop_sender_event_t event)
+{
+    if (event == AIRDROP_SENDER_EVENT_ERROR) {
+        return state == AIRDROP_SENDER_COMPLETE ? state : AIRDROP_SENDER_FAILED;
+    }
+    if (event == AIRDROP_SENDER_EVENT_DECLINED) {
+        return state == AIRDROP_SENDER_COMPLETE ? state : AIRDROP_SENDER_FAILED;
+    }
+    switch (state) {
+    case AIRDROP_SENDER_IDLE:
+        return event == AIRDROP_SENDER_EVENT_PEER_FOUND ? AIRDROP_SENDER_PEER_SELECTED : state;
+    case AIRDROP_SENDER_PEER_SELECTED:
+        return event == AIRDROP_SENDER_EVENT_TLS_READY ? AIRDROP_SENDER_TLS_CONNECTED : state;
+    case AIRDROP_SENDER_TLS_CONNECTED:
+        if (event == AIRDROP_SENDER_EVENT_DISCOVER_200) {
+            return AIRDROP_SENDER_DISCOVER_SENT;
+        }
+        return event == AIRDROP_SENDER_EVENT_ASK_SENT ? AIRDROP_SENDER_ASK_SENT : state;
+    case AIRDROP_SENDER_DISCOVER_SENT:
+        return event == AIRDROP_SENDER_EVENT_ASK_SENT ? AIRDROP_SENDER_ASK_SENT : state;
+    case AIRDROP_SENDER_ASK_SENT:
+        return event == AIRDROP_SENDER_EVENT_ASK_200 ? AIRDROP_SENDER_ACCEPTED : state;
+    case AIRDROP_SENDER_ACCEPTED:
+        if (event == AIRDROP_SENDER_EVENT_ASK_ACCEPTED_BY_USER) {
+            return AIRDROP_SENDER_UPLOADING;
+        }
+        return event == AIRDROP_SENDER_EVENT_UPLOAD_200 ? AIRDROP_SENDER_COMPLETE : state;
+    case AIRDROP_SENDER_UPLOADING:
+        return event == AIRDROP_SENDER_EVENT_UPLOAD_200 ? AIRDROP_SENDER_COMPLETE : state;
+    default:
+        return state;
+    }
+}
+
+const char *airdrop_sender_state_name(airdrop_sender_state_t state)
+{
+    switch (state) {
+    case AIRDROP_SENDER_IDLE:
+        return "idle";
+    case AIRDROP_SENDER_DISCOVERING:
+        return "discovering";
+    case AIRDROP_SENDER_PEER_SELECTED:
+        return "peer_selected";
+    case AIRDROP_SENDER_TLS_CONNECTED:
+        return "tls_connected";
+    case AIRDROP_SENDER_DISCOVER_SENT:
+        return "discover_sent";
+    case AIRDROP_SENDER_ASK_READY:
+        return "ask_ready";
+    case AIRDROP_SENDER_ASK_SENT:
+        return "ask_sent";
+    case AIRDROP_SENDER_ACCEPTED:
+        return "accepted";
+    case AIRDROP_SENDER_UPLOADING:
+        return "uploading";
+    case AIRDROP_SENDER_COMPLETE:
+        return "complete";
+    case AIRDROP_SENDER_FAILED:
+        return "failed";
+    default:
+        return "unknown";
+    }
+}

@@ -1,5 +1,16 @@
 # 变更记录
 
+## 2026-12-21 · Sender 方向纯 C 协议模块：binary plist `/Ask` 构造、请求头、chunked/dvzip 帧与状态机（主机测试 13/13）
+
+- **模块**：新增 `airdrop_sender.c` / `include/airdrop_sender.h`（纯 C、无 I/O），按 espDrop 已实机验证的 Sender wire 形状实现：
+  - `airdrop_sender_format_transfer_id()`：16 随机字节 → 大写 RFC 4122 v4 UUID；`airdrop_sender_format_sender_id()`：6 字节 → 12 位小写十六进制；
+  - `airdrop_sender_build_discover_body()`：42 B 空 binary plist；`airdrop_sender_build_ask_body()`：自写 bounded binary plist 编码器生成 8 根键 `BundleID, ConvertMediaFormats, Files, SenderComputerName, SenderID, SenderModelName, TransferID{id}, TransferType{files:{}}`，`Files` 单项含 `ConvertMediaFormats, FileBomPath, FileIsDirectory, FileName, FileSize, FileType`；
+  - `airdrop_sender_build_discover_head()` / `_ask_head()` / `_upload_head()`：HTTP/1.1 请求头，`/Upload` 使用 Ask 接受的 `SenderPseudonym`、`SenderPushToken` 与同一 `TransferID`，`Content-Type: application/x-dvzip`、`Transfer-Encoding: chunked`；
+  - `airdrop_sender_frame_chunk()` / `_append_final_chunk()` / `_wrap_dvzip_stored()`：HTTP chunk 帧、终止块与 stored dvzip 包装；
+  - `airdrop_sender_parse_http_status()` 与 `airdrop_sender_advance()`：状态 `IDLE→PEER_SELECTED→TLS_CONNECTED→DISCOVER_SENT→ASK_SENT→ACCEPTED→UPLOADING→COMPLETE`，支持错误/拒绝到 `FAILED`。
+- **验证**：新增 `tests/test_airdrop_sender.c` 与 `tests/test_sender_plist.py`（用 Python `plistlib` 解析 C 编码器生成的 Ask plist 并逐字段比对），覆盖 UUID/SenderID 格式、Discover/Ask body、三种请求头、chunk 帧、stored dvzip 头、HTTP 状态解析与状态机转移；主机测试 **13/13 通过**。ESP-IDF v6.1.1 默认固件零警告构建（`airdrop_sender.c` 已编译，当前未被发送任务引用，镜像仍 888,560 B）。
+- **边界**：Sender 目前只有报文构造与纯状态机；尚未实现 mDNS 浏览/选择 iPhone Receiver、TLS 客户端、AWDL 发送任务、Ask 响应 plist 解析（`ReceiverPseudonym`/`ReceiverPushToken` 提取）与真实文件流；未实机验证。Receiver `/Ask`、`/Upload` 也仍待实机。
+
 ## 2026-12-21 · Receiver `/Upload` 现代兼容路径实现（主机测试 11/11，固件构建通过，未实机）
 
 - **纯 C 解码模块**：新增 `airdrop_upload.c` / `include/airdrop_upload.h`。`airdrop_dvzip_decode()` 支持 espDrop/luftlift 记录的 `[u32 BE header][payload]` 序列：高位 `0x80000000` 为 stored 块原样拷贝，否则为 zlib 流；目标端用 ESP32-S3 ROM `tinfl_decompress_mem_to_mem`（`esp_rom/include/miniz.h`，`TINFL_FLAG_PARSE_ZLIB_HEADER`）解压，主机测试注入公有领域 `tests/third_party/puff.c`（来自 zlib contrib）。`airdrop_cpio_extract()` 解析 76 B ODC 头（magic `070707`、mode/namesize/filesize ASCII 八进制），跳过 `.`/`..`/目录项及非普通文件，要求 `TRAILER!!!`，支持最多 4 个文件、名称 63 字符上限。`airdrop_upload_decode()` 按 `Content-Type` 分派 `application/x-dvzip`（忽略大小写与 `;` 参数）或 `application/x-cpio`。

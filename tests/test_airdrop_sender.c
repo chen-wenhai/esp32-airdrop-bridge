@@ -1,0 +1,203 @@
+#include "airdrop_sender.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int failures;
+
+#define CHECK(condition)                                                                         \
+    do {                                                                                         \
+        if (!(condition)) {                                                                      \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition);                          \
+            ++failures;                                                                          \
+        }                                                                                        \
+    } while (0)
+
+static bool contains(const uint8_t *haystack, size_t haystack_len, const char *needle)
+{
+    const size_t needle_len = strlen(needle);
+    if (needle_len == 0 || needle_len > haystack_len) {
+        return false;
+    }
+    for (size_t i = 0; i + needle_len <= haystack_len; ++i) {
+        if (memcmp(haystack + i, needle, needle_len) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void test_ids(void)
+{
+    uint8_t uuid_bytes[16];
+    for (unsigned i = 0; i < 16; ++i) {
+        uuid_bytes[i] = (uint8_t)i;
+    }
+    char uuid[37];
+    airdrop_sender_format_transfer_id(uuid, uuid_bytes);
+    CHECK(strcmp(uuid, "00010203-0405-4607-8809-0A0B0C0D0E0F") == 0);
+
+    const uint8_t id_bytes[6] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xab};
+    char sender_id[13];
+    airdrop_sender_format_sender_id(sender_id, id_bytes);
+    CHECK(strcmp(sender_id, "0123456789ab") == 0);
+}
+
+static void test_discover_body(void)
+{
+    uint8_t body[64];
+    const size_t length = airdrop_sender_build_discover_body(body, sizeof(body));
+    CHECK(length == 42);
+    CHECK(memcmp(body, "bplist00", 8) == 0);
+    CHECK(airdrop_sender_build_discover_body(body, 16) == 0);
+}
+
+static void test_ask_body(void)
+{
+    uint8_t body[2048];
+    const size_t length = airdrop_sender_build_ask_body(
+        body, sizeof(body), "hello.jpg", "public.jpeg", 445, "s3bridge", "0123456789ab",
+        "1BE2D7FB-3F6E-4ED3-AF50-0D778B3A674A");
+    CHECK(length > 200 && length < sizeof(body));
+    CHECK(memcmp(body, "bplist00", 8) == 0);
+    CHECK(contains(body, length, "BundleID"));
+    CHECK(contains(body, length, "com.apple.finder"));
+    CHECK(contains(body, length, "ConvertMediaFormats"));
+    CHECK(contains(body, length, "Files"));
+    CHECK(contains(body, length, "FileBomPath"));
+    CHECK(contains(body, length, "./hello.jpg"));
+    CHECK(contains(body, length, "FileIsDirectory"));
+    CHECK(contains(body, length, "FileName"));
+    CHECK(contains(body, length, "hello.jpg"));
+    CHECK(contains(body, length, "FileSize"));
+    CHECK(contains(body, length, "FileType"));
+    CHECK(contains(body, length, "public.jpeg"));
+    CHECK(contains(body, length, "SenderComputerName"));
+    CHECK(contains(body, length, "s3bridge"));
+    CHECK(contains(body, length, "SenderID"));
+    CHECK(contains(body, length, "0123456789ab"));
+    CHECK(contains(body, length, "SenderModelName"));
+    CHECK(contains(body, length, "ESP32-S3"));
+    CHECK(contains(body, length, "TransferID"));
+    CHECK(contains(body, length, "1BE2D7FB-3F6E-4ED3-AF50-0D778B3A674A"));
+    CHECK(contains(body, length, "TransferType"));
+    CHECK(contains(body, length, "files"));
+    CHECK(contains(body, length, "id"));
+
+    // Trailer: last 32 bytes contain offset_size, ref_size, num_objects, top, offset_table.
+    const uint8_t *trailer = body + length - 32;
+    CHECK(trailer[6] == 1 || trailer[6] == 2);
+    CHECK(trailer[7] == 1);
+    CHECK(trailer[31] == length - 32 - 1 - 1 || trailer[31] > 0);
+    CHECK(airdrop_sender_build_ask_body(body, sizeof(body), "", "public.jpeg", 1, "s3bridge",
+                                        "0123456789ab", "UUID") == 0);
+    CHECK(airdrop_sender_build_ask_body(body, 16, "hello.jpg", "public.jpeg", 1, "s3bridge",
+                                        "0123456789ab", "UUID") == 0);
+
+    FILE *dump = fopen("sender_ask_body.bin", "wb");
+    if (dump != NULL) {
+        (void)fwrite(body, 1, length, dump);
+        fclose(dump);
+    }
+}
+
+static void test_heads(void)
+{
+    uint8_t head[512];
+    size_t length = airdrop_sender_build_discover_head(head, sizeof(head), "[fe80::1]", 8770, 42);
+    CHECK(length > 0);
+    CHECK(contains(head, length, "POST /Discover HTTP/1.1\r\n"));
+    CHECK(contains(head, length, "Host: [fe80::1]:8770\r\n"));
+    CHECK(contains(head, length, "Content-Length: 42\r\n"));
+    CHECK(contains(head, length, "User-Agent: AirDrop/1.0\r\n"));
+
+    length = airdrop_sender_build_ask_head(head, sizeof(head), "192.168.1.5", 8771, 512);
+    CHECK(length > 0);
+    CHECK(contains(head, length, "POST /Ask HTTP/1.1\r\n"));
+    CHECK(contains(head, length, "Host: 192.168.1.5:8771\r\n"));
+    CHECK(contains(head, length, "Content-Type: application/octet-stream\r\n"));
+    CHECK(contains(head, length, "Content-Length: 512\r\n"));
+
+    length = airdrop_sender_build_upload_head(head, sizeof(head), 1234, "psn-token", "push-token",
+                                              "1BE2D7FB-3F6E-4ED3-AF50-0D778B3A674A");
+    CHECK(length > 0);
+    CHECK(contains(head, length, "POST /Upload HTTP/1.1\r\n"));
+    CHECK(contains(head, length, "User-Agent: AirDrop/1.0\r\n"));
+    CHECK(contains(head, length, "TotalBytes: 1234\r\n"));
+    CHECK(contains(head, length, "Content-Type: application/x-dvzip\r\n"));
+    CHECK(contains(head, length, "SenderPseudonym: psn-token\r\n"));
+    CHECK(contains(head, length, "SenderPushToken: push-token\r\n"));
+    CHECK(contains(head, length, "TransferID: 1BE2D7FB-3F6E-4ED3-AF50-0D778B3A674A\r\n"));
+    CHECK(contains(head, length, "Transfer-Encoding: chunked\r\n"));
+    CHECK(airdrop_sender_build_upload_head(head, sizeof(head), 0, "psn", "tok", "UUID") == 0);
+}
+
+static void test_framing_and_status(void)
+{
+    uint8_t output[128];
+    const uint8_t data[] = "hello";
+    size_t length = airdrop_sender_frame_chunk(output, sizeof(output), data, 5);
+    CHECK(length == 10);
+    CHECK(memcmp(output, "5\r\nhello\r\n", 10) == 0);
+    length = airdrop_sender_append_final_chunk(output, sizeof(output));
+    CHECK(length == 5 && memcmp(output, "0\r\n\r\n", 5) == 0);
+
+    const uint8_t payload[] = {1, 2, 3, 4, 5};
+    length = airdrop_sender_wrap_dvzip_stored(output, sizeof(output), payload, 5);
+    CHECK(length == 9);
+    CHECK(output[0] == 0x80 && output[1] == 0 && output[2] == 0 && output[3] == 5);
+    CHECK(memcmp(output + 4, payload, 5) == 0);
+
+    static const char ok[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    CHECK(airdrop_sender_parse_http_status((const uint8_t *)ok, sizeof(ok) - 1) == 200);
+    static const char declined[] = "HTTP/1.1 406 Not Acceptable\r\n\r\n";
+    CHECK(airdrop_sender_parse_http_status((const uint8_t *)declined, sizeof(declined) - 1) == 406);
+    static const char invalid[] = "not http";
+    CHECK(airdrop_sender_parse_http_status((const uint8_t *)invalid, sizeof(invalid) - 1) == 0);
+    CHECK(airdrop_sender_parse_http_status((const uint8_t *)ok, 8) == 0);
+}
+
+static void test_state_machine(void)
+{
+    airdrop_sender_state_t state = AIRDROP_SENDER_IDLE;
+    state = airdrop_sender_advance(state, AIRDROP_SENDER_EVENT_PEER_FOUND);
+    CHECK(state == AIRDROP_SENDER_PEER_SELECTED);
+    state = airdrop_sender_advance(state, AIRDROP_SENDER_EVENT_TLS_READY);
+    CHECK(state == AIRDROP_SENDER_TLS_CONNECTED);
+    state = airdrop_sender_advance(state, AIRDROP_SENDER_EVENT_DISCOVER_200);
+    CHECK(state == AIRDROP_SENDER_DISCOVER_SENT);
+    state = airdrop_sender_advance(state, AIRDROP_SENDER_EVENT_ASK_SENT);
+    CHECK(state == AIRDROP_SENDER_ASK_SENT);
+    state = airdrop_sender_advance(state, AIRDROP_SENDER_EVENT_ASK_200);
+    CHECK(state == AIRDROP_SENDER_ACCEPTED);
+    state = airdrop_sender_advance(state, AIRDROP_SENDER_EVENT_ASK_ACCEPTED_BY_USER);
+    CHECK(state == AIRDROP_SENDER_UPLOADING);
+    state = airdrop_sender_advance(state, AIRDROP_SENDER_EVENT_UPLOAD_200);
+    CHECK(state == AIRDROP_SENDER_COMPLETE);
+    CHECK(airdrop_sender_advance(state, AIRDROP_SENDER_EVENT_ERROR) == AIRDROP_SENDER_COMPLETE);
+
+    // Optional Discover: TLS -> Ask directly.
+    state = AIRDROP_SENDER_TLS_CONNECTED;
+    state = airdrop_sender_advance(state, AIRDROP_SENDER_EVENT_ASK_SENT);
+    CHECK(state == AIRDROP_SENDER_ASK_SENT);
+    CHECK(airdrop_sender_advance(state, AIRDROP_SENDER_EVENT_DECLINED) == AIRDROP_SENDER_FAILED);
+    CHECK(airdrop_sender_advance(AIRDROP_SENDER_IDLE, AIRDROP_SENDER_EVENT_TLS_READY) ==
+          AIRDROP_SENDER_IDLE);
+    CHECK(strcmp(airdrop_sender_state_name(AIRDROP_SENDER_ACCEPTED), "accepted") == 0);
+}
+
+int main(void)
+{
+    test_ids();
+    test_discover_body();
+    test_ask_body();
+    test_heads();
+    test_framing_and_status();
+    test_state_machine();
+    if (failures != 0) {
+        printf("%d check(s) failed\n", failures);
+        return 1;
+    }
+    printf("airdrop_sender: all checks passed\n");
+    return 0;
+}
