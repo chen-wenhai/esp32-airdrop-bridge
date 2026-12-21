@@ -27,9 +27,32 @@ void airdrop_sender_observe_mdns(const airdrop_mdns_message_t *message)
     if (!message || !message->is_response) {
         return;
     }
+    char selected_instance[AIRDROP_SENDER_NAME_BYTES] = {0};
+    size_t previous_count = 0;
     portENTER_CRITICAL(&sender_lock);
+    const airdrop_sender_peer_t *before = airdrop_sender_peer_select(&peer_table);
+    const bool had_complete = before != NULL;
+    if (before != NULL) {
+        memcpy(selected_instance, before->instance, sizeof(selected_instance));
+        selected_instance[sizeof(selected_instance) - 1] = '\0';
+    }
+    previous_count = peer_table.count;
     airdrop_sender_peer_table_add_message(&peer_table, message);
+    const size_t current_count = peer_table.count;
+    const airdrop_sender_peer_t *after = airdrop_sender_peer_select(&peer_table);
+    const bool has_complete = after != NULL;
+    char current_instance[AIRDROP_SENDER_NAME_BYTES] = {0};
+    if (after != NULL) {
+        memcpy(current_instance, after->instance, sizeof(current_instance));
+        current_instance[sizeof(current_instance) - 1] = '\0';
+    }
     portEXIT_CRITICAL(&sender_lock);
+    const bool peer_changed = has_complete && (!had_complete || strcmp(selected_instance, current_instance) != 0);
+    if (current_count != previous_count || peer_changed) {
+        ESP_LOGI(TAG, "SENDER-MDNS-RX peers=%u complete=%d instance=%s records=%u",
+                 (unsigned)current_count, has_complete ? 1 : 0,
+                 has_complete ? current_instance : "-", (unsigned)message->stored_records);
+    }
 }
 
 static bool wait_for_peer(airdrop_sender_peer_t *selected)

@@ -273,6 +273,15 @@
 - **IMMEDIATE 对照**：烧录 IMMEDIATE `0xd7c80`，`m4b_run12_immediate_boot.log` 输出 `AWDL-NETIF-TX-MODE mode=immediate`、随机实例 `b5b318e8f6b3`。`m4b_run13_immediate_live.log`（随机实例 `87c5221a54f7`）中目标 iPhone 在 +8.944 s 出现（RSSI −34 dBm）；日志有 13 条 `AWDL-MDNS-Q`、5 个 mDNS 应答 `ESP_OK`、26 条 `AWDL-TCP-RX`（4 个 SYN 相关记录）、31 条可见 `AWDL-NETIF-TX` 为 `ESP_OK`（另 1 条为串口截断/交织的日志行，不构成明确驱动失败）；仍为 **0 次 TLS 连接、0 次 HTTP**，2 个 `AIRDROP-TLS-RESULT tls=0`（status `-80`、`-26624`）。用户确认本轮**未看到 `s3bridge`**。GATED 当前构建尚无本轮匹配重测；历史 run7（`56e86c1a048b`，含 chunked 解码的门控变体）为 1 个 mDNS 应答、45 个 SYN、93 TX、18 RST、0 TLS/HTTP，UI 未出现。
 - **恢复与判定**：对照后重新烧录默认 BATCH `0xd7c70`；`m4b_run14_restore_batch_boot.log` 确认 `mode=batch`、随机实例 `ca3a322f32f5`、TLS listener ready。当前证据：目标 iPhone 能到达 mDNS/TCP，但默认 BATCH 与 IMMEDIATE 均未完成 TLS，用户 UI 均未显示；TX 模式单一切换不足以恢复握手，早期两次阳性仍不可重复。M4-C/H3 与主里程碑 M4 未通过；下一步先排查 TLS flight 与 AWDL 窗口/重传/日志的时序并补 GATED 匹配对照，完整响应/身份及 M5 属验收外后续。证据日志均保留在工作区，未纳入版本库。
 
+## 2026-12-21 · M4-B 后协议扩展：Receiver /Ask 200 与 /Upload 解码、Sender 最小任务上板启动
+
+- **范围**：双向 AirDrop 均在范围内。此前 Receiver 的 `/Ask` 200（111 B binary plist）与 `/Upload`（`Expect: 100-continue`、`x-dvzip`/`x-cpio`、chunked 状态机、stored/zlib dvzip 与 ODC CPIO 解码，64 KiB 有界缓冲，仅记录元数据）已实现并通过主机测试，未实机。
+- **Sender 协议栈**：提交 `8eb7d6b`、`f5cb9a5`、`aee723b`、`783cd23` 依次加入 binary plist `/Ask` 构造、chunked/stored dvzip 帧、HTTP 状态行与状态机；`/Ask` 响应 binary plist 解析（`ReceiverPseudonym`/`ReceiverPushToken`）；抽象传输上的 Ask→Upload 会话驱动；mDNS PTR/SRV/TXT/AAAA 跨消息合并的 peer 表与 mbedTLS TLS 1.2 客户端 transport（Everyone 实验 profile，不校验证书）。主机测试增至 15/15。
+- **运行时接入（提交 `c340449`）**：新增 `CONFIG_BRIDGE_AIRDROP_SENDER`（默认 `n`，依赖 `BRIDGE_AIRDROP_NETIF`）与 `airdrop_sender_task.c`：启动后最多等待 60 s 选完整 peer，非阻塞 IPv6 TCP `connect` + `select`（15 s），TLS 握手 12 s，随后同一连接 `POST /Ask` → `POST /Upload` 发送内置 69 B `hello.png`（ODC CPIO + stored dvzip），单次尝试后退出。`awdl_echo.c` 在 mDNS 响应回调中把记录送入 peer 表，并在每个已同步 AWDL peer 窗口内广播 37 B `_airdrop._tcp.local` PTR 查询。新增 `experiments/awdl_airdrop_sender/sdkconfig.defaults`。
+- **上板（COM5，ESP-IDF v6.1.1，Sender 实验镜像）**：首次构建 904,848 B，烧录哈希校验通过；`logs/sender_boot_probe.log` 的 20 s 采集中日志出现 `SENDER started`、`AirDrop advertiser active host=s3bridge.local port=8771 flags=136`，并观察到 AWDL 同步 peer，窗口内 6 次 `SENDER-MDNS-QUERY frame=125 driver=ESP_OK`；堆最低 159,568 B，无 panic。但未出现 `SENDER-PEER`/`SENDER-TCP`/`SENDER-TLS`/`SENDER-RESULT`。
+- **补诊断与复烧**：`airdrop_sender_observe_mdns()` 增加 `SENDER-MDNS-RX peers=… complete=… instance=… records=…`（仅在 peer 数变化或完整 peer 出现/切换时打印），镜像 905,152 B 零警告构建并烧录 COM5；25 s 采集 `logs/sender_boot_probe2.log` 期间未观察到 AWDL peer（`RX since last report` 的 `sync_samples=0`），因此没有查询与响应日志，堆稳定（最低 160,356 B），无错误。
+- **判定**：Sender 上板仅证明任务启动、AWDL 查询驱动接受与无崩溃；iPhone 未在采集期间回复 mDNS（或未打开 AirDrop 接收面板），端到端发送、原生接收提示与文件送达**未验证**。板卡保留 Sender 实验镜像；Receiver `/Ask`、`/Upload` 与既有 TLS Finished 时序问题仍未实机解决。原始日志保留在工作区，不纳入版本库。
+
 ## 记录模板
 
 | 项目 | 记录 |

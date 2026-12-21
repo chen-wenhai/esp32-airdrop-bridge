@@ -24,6 +24,7 @@ Pop-Location
 | --- | --- |
 | `SENDER started (ESP32 -> iPhone native AirDrop)` | 任务已创建，peer 表已清空。 |
 | `SENDER-MDNS-QUERY frame=125 driver=ESP_OK` | 在已同步 AWDL peer 窗口内发出了 37 B 的 `_airdrop._tcp.local` PTR 查询（每 4 组记录一次）。没有 AWDL 同步 peer 时 `groups=0`，不会发查询。 |
+| `SENDER-MDNS-RX peers=… complete=… instance=… records=…` | 收到新的 mDNS 响应并使其纳入 peer 表（或首次出现/切换完整 peer）时打印；用于判断 iPhone 是否回复、记录是否齐全。 |
 | `SENDER-PEER instance=… host=… port=… flags=…` | 从 iPhone 的 mDNS 响应中补齐了 PTR/SRV/TXT/AAAA，选中了 Receiver 端点。 |
 | `SENDER-TCP connected peer=… port=…` | 到 Receiver SRV 端口的 IPv6 TCP 连接成功。 |
 | `SENDER-TLS connected` | mbedTLS TLS 1.2 客户端握手成功（Everyone 匿名实验 profile，不校验证书）。 |
@@ -34,8 +35,8 @@ Pop-Location
 
 - 烧录到 COM5 后启动正常，`SENDER started`、堆稳定、无崩溃。
 - 较早一次 20 s 采集（`logs/sender_boot_probe.log` 的上一版本）中观察到 AWDL 同步 peer，日志出现 6 次 `SENDER-MDNS-QUERY frame=125 driver=ESP_OK`。
-- 未观察到 `SENDER-PEER`、`SENDER-TCP`、`SENDER-TLS` 或 `SENDER-RESULT`；端到端发送、iPhone 原生接收提示与文件送达均**未验证**。
-- 一次 10 s 采集未观察到 AWDL peer（`groups=0`），因此没有查询日志：查询发送依赖先与 iPhone 的 AWDL 同步，iPhone 需亮屏并打开 AirDrop 接收面板。
+- 未观察到 `SENDER-MDNS-RX`、`SENDER-PEER`、`SENDER-TCP`、`SENDER-TLS` 或 `SENDER-RESULT`；端到端发送、iPhone 原生接收提示与文件送达均**未验证**。
+- 一次 10 s 采集与带 `SENDER-MDNS-RX` 诊断的 25 s 采集（`logs/sender_boot_probe2.log`，镜像 905,152 B）均未观察到 AWDL peer（`sync_samples=0`、`groups=0`），因此没有查询/响应日志：查询发送依赖先与 iPhone 的 AWDL 同步，iPhone 需亮屏并打开 AirDrop 接收面板。
 
 ## 边界
 
