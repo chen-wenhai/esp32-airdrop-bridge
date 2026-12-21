@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-21 · Sender 增加 mDNS Receiver 选择表与 mbedTLS 客户端传输（主机测试 15/15，固件构建通过）
+
+- **mDNS Receiver 发现**：新增 `airdrop_sender_peer.c` / `include/airdrop_sender_peer.h`，消费 `airdrop_advert_parse_message()` 解析出的 mDNS 响应，把 PTR（`_airdrop._tcp` 实例）、SRV（host+port）、TXT（`flags=`）、AAAA（IPv6）记录跨消息归并到最多 4 个 peer 槽；`airdrop_sender_peer_select()` 仅在四类记录齐全且端口非 0 时返回完整 Receiver 端点；`airdrop_sender_format_ipv6_host()` 生成 HTTP Host 用的 `[xxxx:...:xxxx]` 形式。
+- **mbedTLS 客户端传输**：新增 `airdrop_sender_tls.c` / `include/airdrop_sender_tls.h`，在已连接的 lwIP socket fd 上执行 mbedTLS TLS 1.2 客户端握手（Everyone 实验 profile：不发送客户端证书、`MBEDTLS_SSL_VERIFY_NONE` 不验证对端自签证书，与 espDrop/OpenDrop 匿名实验行为一致，不是 Apple 身份验证）；提供 `airdrop_sender_tls_transport()` 回调与 `airdrop_sender_tls_run_session()` 直接把已打开 TLS 客户端接入 `airdrop_sender_session_ask_upload()`。
+- **验证**：新增 `tests/test_airdrop_sender_peer.c`，用 `airdrop_advert_build_announcement()` 生成真实 mDNS 响应（含 PTR/SRV/TXT/AAAA），验证完整端点重建（实例/host/port/flags/IPv6）、跨消息补齐 AAAA 前后选择行为与 IPv6 Host 格式化；主机测试 **15/15 通过**。ESP-IDF v6.1.1 默认固件零警告构建通过（`airdrop_sender_peer.c`、`airdrop_sender_tls.c` 均已编译；当前仍未被启动任务引用，镜像仍 888,560 B）。
+- **边界**：尚未在 AWDL 上发送 Sender 的 mDNS 查询、建立到 iPhone 的 TCP 连接或启动发送任务；未实机验证。下一步为接入 AWDL 收发与启动配置。
+
 ## 2026-12-21 · 新增 Sender 会话驱动：抽象传输上的 Ask→Upload 闭环（主机 mock 测试 14/14）
 
 - **模块**：新增 `airdrop_sender_session.c` / `include/airdrop_sender_session.h`，在调用方提供的字节流传输回调（`send`/`recv`）上执行 espDrop 实机验证的同连接流程：

@@ -1,0 +1,132 @@
+#include "airdrop_sender_tls.h"
+
+#include <string.h>
+
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+static bool tls_send_all(void *context, const uint8_t *data, size_t length)
+{
+    airdrop_sender_tls_t *client = context;
+    if (!client || !client->initialized) {
+        return false;
+    }
+    const int64_t deadline = esp_timer_get_time() + 20000000LL;
+    size_t written = 0;
+    while (written < length && esp_timer_get_time() < deadline) {
+        const int status = mbedtls_ssl_write(&client->ssl, data + written, length - written);
+        if (status > 0) {
+            written += (size_t)status;
+        } else if (status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        } else {
+            return false;
+        }
+    }
+    return written == length;
+}
+
+static int tls_recv_some(void *context, uint8_t *data, size_t length)
+{
+    airdrop_sender_tls_t *client = context;
+    if (!client || !client->initialized || !data || length == 0) {
+        return -1;
+    }
+    const int64_t deadline = esp_timer_get_time() + 20000000LL;
+    while (esp_timer_get_time() < deadline) {
+        const int status = mbedtls_ssl_read(&client->ssl, data, length);
+        if (status > 0) {
+            return status;
+        }
+        if (status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+        if (status == 0 || status == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
+            return 0;
+        }
+        return -1;
+    }
+    return -1;
+}
+
+bool airdrop_sender_tls_open(airdrop_sender_tls_t *client, int fd, uint32_t timeout_ms)
+{
+    if (!client || fd < 0) {
+        return false;
+    }
+    memset(client, 0, sizeof(*client));
+    mbedtls_net_init(&client->net);
+    mbedtls_ssl_init(&client->ssl);
+    mbedtls_ssl_config_init(&client->config);
+    client->net.fd = fd;
+
+    int status = mbedtls_ssl_config_defaults(&client->config, MBEDTLS_SSL_IS_CLIENT,
+                                             MBEDTLS_SSL_TRANSPORT_STREAM,
+                                             MBEDTLS_SSL_PRESET_DEFAULT);
+    if (status == 0) {
+        mbedtls_ssl_conf_authmode(&client->config, MBEDTLS_SSL_VERIFY_NONE);
+#if defined(MBEDTLS_SSL_PROTO_TLS1_2)
+        mbedtls_ssl_conf_min_tls_version(&client->config, MBEDTLS_SSL_VERSION_TLS1_2);
+        mbedtls_ssl_conf_max_tls_version(&client->config, MBEDTLS_SSL_VERSION_TLS1_2);
+#endif
+        status = mbedtls_ssl_setup(&client->ssl, &client->config);
+    }
+    if (status == 0) {
+        mbedtls_ssl_set_bio(&client->ssl, &client->net, mbedtls_net_send, mbedtls_net_recv, NULL);
+        const int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
+        do {
+            status = mbedtls_ssl_handshake(&client->ssl);
+            if (status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) {
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
+        } while ((status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) &&
+                 esp_timer_get_time() < deadline);
+        if (status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            status = MBEDTLS_ERR_SSL_TIMEOUT;
+        }
+    }
+    if (status != 0) {
+        mbedtls_ssl_free(&client->ssl);
+        mbedtls_ssl_config_free(&client->config);
+        mbedtls_net_free(&client->net);
+        return false;
+    }
+    client->initialized = true;
+    return true;
+}
+
+void airdrop_sender_tls_close(airdrop_sender_tls_t *client)
+{
+    if (!client) {
+        return;
+    }
+    if (client->initialized) {
+        (void)mbedtls_ssl_close_notify(&client->ssl);
+    }
+    mbedtls_ssl_free(&client->ssl);
+    mbedtls_ssl_config_free(&client->config);
+    mbedtls_net_free(&client->net);
+    client->initialized = false;
+}
+
+airdrop_sender_transport_t airdrop_sender_tls_transport(airdrop_sender_tls_t *client)
+{
+    airdrop_sender_transport_t transport = {
+        .context = client,
+        .send = tls_send_all,
+        .recv = tls_recv_some,
+    };
+    return transport;
+}
+
+bool airdrop_sender_tls_run_session(airdrop_sender_tls_t *client, const airdrop_sender_job_t *job,
+                                    airdrop_sender_result_t *result)
+{
+    if (!client || !client->initialized) {
+        return false;
+    }
+    const airdrop_sender_transport_t transport = airdrop_sender_tls_transport(client);
+    return airdrop_sender_session_ask_upload(&transport, job, result);
+}

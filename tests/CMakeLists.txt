@@ -147,6 +147,21 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME airdrop_sender_session COMMAND test_airdrop_sender_session)
 
+add_executable(test_airdrop_sender_peer test_airdrop_sender_peer.c
+               "${airdrop_protocol_dir}/airdrop_sender_peer.c"
+               "${awdl_dir}/airdrop_advert.c")
+target_include_directories(test_airdrop_sender_peer PRIVATE
+                           "${airdrop_protocol_dir}/include" "${awdl_dir}/include")
+set_target_properties(test_airdrop_sender_peer PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_airdrop_sender_peer PRIVATE /W4 /WX)
+    target_compile_definitions(test_airdrop_sender_peer PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_airdrop_sender_peer PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME airdrop_sender_peer COMMAND test_airdrop_sender_peer)
+
 add_executable(test_awdl_tls_trace test_awdl_tls_trace.c
                "${awdl_dir}/awdl_tls_trace.c")
 target_include_directories(test_awdl_tls_trace PRIVATE "${awdl_dir}/include")
