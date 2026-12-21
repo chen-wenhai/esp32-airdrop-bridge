@@ -1,5 +1,15 @@
 # 变更记录
 
+## 2026-12-21 · 新增 Sender 会话驱动：抽象传输上的 Ask→Upload 闭环（主机 mock 测试 14/14）
+
+- **模块**：新增 `airdrop_sender_session.c` / `include/airdrop_sender_session.h`，在调用方提供的字节流传输回调（`send`/`recv`）上执行 espDrop 实机验证的同连接流程：
+  1. 生成 TransferID/SenderID，构造并发送 `POST /Ask`（头部 + binary plist body）；
+  2. 读取 HTTP 响应（支持 `Content-Length` 与 `Transfer-Encoding: chunked` 响应体），要求 200 并用 `airdrop_sender_parse_ask_response()` 提取 `ReceiverPseudonym`/`ReceiverPushToken`；
+  3. 用同一 TransferID 与 Ask 接受的 pseudonym/push-token 构造 `POST /Upload` 头，`TotalBytes = payload_bytes + 4`、`Content-Type: application/x-dvzip`、`Transfer-Encoding: chunked`；发送 chunk 头 + stored dvzip 4 B 头 + ODC CPIO payload + 终止块；
+  4. 读取最终 HTTP 响应并返回是否 200。另提供 `airdrop_sender_session_discover()` 在独立连接上发送 `/Discover` 空 plist 并检查 200。
+- **主机测试**：新增 `tests/test_airdrop_sender_session.c`，用脚本化 mock transport（每次 recv 仅 7 B，验证分片读取与 chunked 响应解码）覆盖：Ask 200 → 解析字段 → 同 TransferID 的 Upload 200；检查 Ask 捕获字节、Upload 头（Pseudonym/PushToken/TransferID/TotalBytes/chunked）与 stored dvzip 帧；以及 403 拒绝时不再发送 Upload。主机测试 **14/14 通过**。ESP-IDF v6.1.1 默认固件零警告编译（`airdrop_sender_session.c` 已编译，当前尚未被网络任务调用，镜像仍 888,560 B）。
+- **边界**：会话驱动不打开 socket、不执行 TLS、不驱动 AWDL；下一步需提供 mbedTLS 客户端 transport、mDNS 浏览/选择与发送任务。未实机。
+
 ## 2026-12-21 · Sender 增加 `/Ask` 200 响应 binary plist 解析（提取 ReceiverPseudonym / ReceiverPushToken，主机测试 13/13）
 
 - **背景**：espDrop 实机 `/Upload` 头需要 Ask 被接受后返回的 `ReceiverPseudonym` 与 `ReceiverPushToken`（以及同一 `TransferID`）；原 Sender 模块只做了关键字子串存在性检查，无法取得实际值。

@@ -130,6 +130,23 @@ add_test(NAME sender_ask_plist
                  "${CMAKE_CURRENT_BINARY_DIR}/sender_ask_body.bin")
 set_tests_properties(sender_ask_plist PROPERTIES DEPENDS airdrop_sender)
 
+add_executable(test_airdrop_sender_session test_airdrop_sender_session.c
+               "${airdrop_protocol_dir}/airdrop_sender_session.c"
+               "${airdrop_protocol_dir}/airdrop_sender.c"
+               "${airdrop_protocol_dir}/airdrop_http.c")
+target_include_directories(test_airdrop_sender_session PRIVATE
+                           "${airdrop_protocol_dir}/include"
+                           "${CMAKE_CURRENT_SOURCE_DIR}")
+set_target_properties(test_airdrop_sender_session PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_airdrop_sender_session PRIVATE /W4 /WX)
+    target_compile_definitions(test_airdrop_sender_session PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_airdrop_sender_session PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME airdrop_sender_session COMMAND test_airdrop_sender_session)
+
 add_executable(test_awdl_tls_trace test_awdl_tls_trace.c
                "${awdl_dir}/awdl_tls_trace.c")
 target_include_directories(test_awdl_tls_trace PRIVATE "${awdl_dir}/include")

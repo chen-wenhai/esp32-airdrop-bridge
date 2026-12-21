@@ -1,0 +1,59 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "airdrop_sender.h"
+
+// Sender session driver over an abstract byte-stream transport (TLS on the
+// target, a scripted mock in host tests). It performs the espDrop-proven
+// ESP-to-iPhone flow on one accepted sender connection:
+//   POST /Ask (first request on a fresh sender TLS connection)
+//   -> wait for HTTP 200 with chunked binary plist (ReceiverPseudonym,
+//      ReceiverPushToken, ...)
+//   -> POST /Upload with the same TransferID, stored dvzip body, chunked.
+// It does not open sockets, run TLS or drive AWDL; the caller provides a
+// connected transport.
+
+typedef struct {
+    void *context;
+    // Returns true when all bytes were written to the transport.
+    bool (*send)(void *context, const uint8_t *data, size_t length);
+    // Returns >0 bytes read, 0 on EOF/error, <0 on transient error.
+    int (*recv)(void *context, uint8_t *data, size_t length);
+} airdrop_sender_transport_t;
+
+typedef struct {
+    const char *host;  // Host header value, e.g. "[fe80::1]" or "uuid.local"
+    uint16_t port;
+    const char *sender_computer_name;
+    const char *file_name;
+    const char *file_type;
+    uint64_t file_size;
+    const uint8_t *payload;  // ODC CPIO archive bytes for the Upload body
+    size_t payload_bytes;
+    uint8_t random_transfer[16];
+    uint8_t random_sender[6];
+} airdrop_sender_job_t;
+
+typedef struct {
+    char transfer_id[37];
+    char sender_id[13];
+    unsigned ask_status;
+    unsigned upload_status;
+    airdrop_sender_ask_response_t ask_response;
+} airdrop_sender_result_t;
+
+// Runs Ask -> Upload on transport. Returns true only when Ask returned 200
+// with usable ReceiverPseudonym/ReceiverPushToken and Upload returned 200.
+// result (optional) is filled with statuses, identifiers and Ask fields.
+bool airdrop_sender_session_ask_upload(const airdrop_sender_transport_t *transport,
+                                       const airdrop_sender_job_t *job,
+                                       airdrop_sender_result_t *result);
+
+// Optional Discover probe on a separate transport/connection. Sends
+// POST /Discover with the 42-byte empty binary plist and checks for HTTP 200.
+bool airdrop_sender_session_discover(const airdrop_sender_transport_t *transport,
+                                     const char *host, uint16_t port,
+                                     unsigned *http_status);
