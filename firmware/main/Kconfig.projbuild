@@ -106,6 +106,29 @@ config BRIDGE_AIRDROP_NETIF_TX_GATED
     bool "Gated immediate TX inside synchronized window (run6/run7)"
 endchoice
 
+config BRIDGE_AIRDROP_TLS_TRACE
+    bool "Record low-overhead TLS handshake timing events in RAM"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Records inbound TCP frames/ACKs, lwIP TX enqueue, radio submit
+        before/after, synchronized AWDL window timing, and TLS handshake
+        completion/failure in a bounded RAM ring buffer. Events are printed
+        only after the connection ends, so UART output does not block the
+        handshake while evidence is being captured. Protocol behavior is
+        unchanged; this is intended for the M4-B timing study.
+
+config BRIDGE_AIRDROP_HANDSHAKE_QUIET_LOGS
+    bool "Suppress INFO logs from the handshake critical path while active"
+    default n
+    depends on BRIDGE_AIRDROP_TLS_TRACE
+    help
+        Single-variable experiment: from the first inbound TCP segment to the
+        advertised port until the TLS handshake completes or fails,
+        temporarily raise the awdl_echo, awdl_netif, wifi_manager and bridge
+        log levels to WARN, then restore INFO. airdrop_tls and awdl_tls_trace
+        logs remain visible.
+
 config BRIDGE_AWDL_TX_PERIOD_MS
     int "AWDL probe interval (ms)"
     range 10 5000

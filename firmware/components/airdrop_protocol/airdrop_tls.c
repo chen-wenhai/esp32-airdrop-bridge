@@ -6,8 +6,12 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "sdkconfig.h"
 #include "airdrop_http.h"
 #include "discover_response.inc"
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+#include "awdl_tls_trace.h"
+#endif
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -323,6 +327,9 @@ static void handle_connection(int client_fd, const struct sockaddr_in6 *source, 
     }
     const bool tls_connected = status == 0;
     if (tls_connected) {
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+        awdl_tls_trace_record_tls_connected((uint64_t)esp_timer_get_time());
+#endif
         const mbedtls_x509_crt *peer_cert = mbedtls_ssl_get_peer_cert(&session.ssl);
         const size_t peer_cert_bytes = peer_cert ? peer_cert->raw.len : 0;
         ESP_LOGI(TAG, "AIRDROP-TLS-CONNECTED connection=%u version=%s cipher=%s "
@@ -336,9 +343,15 @@ static void handle_connection(int client_fd, const struct sockaddr_in6 *source, 
     }
     char address[INET6_ADDRSTRLEN] = "-";
     (void)inet6_ntoa_r(source->sin6_addr, address, sizeof(address));
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+    awdl_tls_trace_record_tls_result((uint64_t)esp_timer_get_time(), status, tls_connected);
+#endif
     ESP_LOGW(TAG, "AIRDROP-TLS-RESULT connection=%u source=%s port=%u tls=%u status=%d",
              number, address, (unsigned)ntohs(source->sin6_port), tls_connected ? 1u : 0u,
              status);
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+    awdl_tls_trace_dump(number, status, tls_connected);
+#endif
     mbedtls_ssl_free(&session.ssl);
     mbedtls_ssl_config_free(&session.config);
     mbedtls_pk_free(&session.private_key);
@@ -400,6 +413,9 @@ esp_err_t airdrop_tls_listener_start(uint16_t port)
         return ESP_ERR_INVALID_STATE;
     }
     listener_port = port;
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+    awdl_tls_trace_reset();
+#endif
     if (xTaskCreate(listener_task, "airdrop_tls", TLS_TASK_STACK_BYTES, NULL, 6, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }

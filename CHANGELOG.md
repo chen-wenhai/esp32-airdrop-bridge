@@ -1,5 +1,13 @@
 # 变更记录
 
+## 2026-12-21 · 新增 M4-B 握手时序取证与握手期静默日志单变量构建（E1 仅无效轮，未实机验证）
+
+- **背景**：当前 BATCH `0xd7c70` 与 IMMEDIATE `0xd7c80` 有效轮均未完成 TLS；审计确认 FreeRTOS 为 100 Hz、控制台 UART 115200、默认 INFO，BATCH 在窗口内逐帧 `esp_wifi_80211_tx()` 后同步打印 `AWDL-NETIF-TX`，Wi-Fi RX 回调同步打印 `AWDL-TCP-RX`，而 `pdMS_TO_TICKS(2)` 在 100 Hz 下为 0。为把“ServerHello 是否在 AWDL 窗口内发出”的猜测变成时序证据，先只做低开销取证与日志静默两个单变量配置，不改 mDNS、MIF、TLS 协议内容或发送调度算法。
+- **时序取证**：新增 [awdl_tls_trace.c](firmware/components/awdl_research/awdl_tls_trace.c) / [awdl_tls_trace.h](firmware/components/awdl_research/include/awdl_tls_trace.h)，以 160 条有界 RAM 环形缓冲记录入站 TCP（含 ClientHello 与 ACK）、lwIP 注入、`driver_transmit()` 入队、`esp_wifi_80211_tx()` 调用前后、AWDL 窗口计划/实际开始/批量结束、TLS 握手完成/结果；连接结束后才在 `AIRDROP-TLS-RESULT` 之后统一输出 `TLS-TRACE-*`，避免取证日志在握手过程中占用 UART。`TX_PRE/POST` 只证明提交给驱动的时刻与返回值，不是空口抓包。
+- **单变量开关**：`Kconfig.projbuild` 新增 `BRIDGE_AIRDROP_TLS_TRACE`（默认 n）与 `BRIDGE_AIRDROP_HANDSHAKE_QUIET_LOGS`（默认 n，依赖前者）。quiet 开启时，从入站 TCP 到广告端口起至 TLS 握手完成/失败止，临时把 `awdl_echo`、`awdl_netif`、`wifi_manager`、`bridge` 日志级别提到 WARN，随后恢复 INFO；`airdrop_tls` 与 `awdl_tls_trace` 保持可见。新增 `experiments/awdl_airdrop_tls/sdkconfig.trace_batch`（E1）与 `sdkconfig.quiet_batch`（E2），E2 相对 E1 只多开 quiet 开关，两者均为 BATCH。
+- **验证**：新增 [test_awdl_tls_trace.c](tests/test_awdl_tls_trace.c)，覆盖 TCP/TLS 解析、异常帧、事件字段、握手活动期、环形缓冲上限与负数状态格式；主机测试 **9/9 通过**。ESP-IDF v6.1.1 下三套固件零警告构建：默认 `awdl_airdrop_tls`（trace 关闭）883,824 B，与 `0xd7c70` 同大小；E1 `awdl_airdrop_tls_trace_batch` 886,928 B；E2 `awdl_airdrop_tls_quiet_batch` 887,024 B。新增 [m4b-tls-timing-experiment.md](docs/m4b-tls-timing-experiment.md) 固化事件定义、四时间点判定标准与单变量矩阵；新增 `tools/capture_m4b.py`、`tools/analyze_m4b_trace.py` 采集/汇总工具。
+- **实机边界**：E1 已烧录 COM5，启动确认 `mode=batch`、随机实例 `754b599255b7`、TLS 监听就绪；`m4b_run15_e1_trace_batch_live.log` 75 秒内只出现非目标 AWDL 对端 `0a:ab:21:39:ee:a3`（RSSI −68 dBm），0 条 mDNS 查询/应答、0 条 `AWDL-TCP-RX`、0 个 `TLS-TRACE` 块、0 次 TLS/HTTP，判为**无效轮**，不计入成功率。E2 尚未烧录；当前板卡运行 E1。M4-C/H3、完整 Discover 200 响应闭环、Apple 身份验证、`/Ask`、`/Upload`、文件接收与 M5–M7 均未通过；需要目标 iPhone `ea:93:60:95:eb:b3` 进入 AWDL/AirDrop 面板后先取得 E1 有效轮，再按单变量顺序测试 E2。
+
 ## 2026-12-21 · 当前默认 BATCH 0xd7c70 与 IMMEDIATE 0xd7c80 有效实机复验均未完成 TLS、未出现 UI
 
 - **默认 BATCH 当前构建 0xd7c70**：烧录 COM5 后启动日志确认 `AWDL-NETIF-TX-MODE mode=batch`（`m4b_run9_batch_boot.log`，随机实例 `3776e3425430`）。首轮 `m4b_run10_batch_live.log` 只出现其他 AWDL 对端、0 个 Echo Reply/0 mDNS 应答/0 SYN，未检测到目标 iPhone，判为**无效轮次**（服务随机实例 `f7677ca877d9`）。

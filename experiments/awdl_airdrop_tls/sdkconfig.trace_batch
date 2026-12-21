@@ -1,0 +1,4 @@
+# M4-B timing evidence build: default BATCH scheduling, original INFO logs,
+# RAM-only trace dumped after the connection ends. The quiet-log experiment
+# changes only CONFIG_BRIDGE_AIRDROP_HANDSHAKE_QUIET_LOGS on top of this file.
+CONFIG_BRIDGE_AIRDROP_TLS_TRACE=y

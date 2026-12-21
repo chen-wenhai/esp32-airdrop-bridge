@@ -1,0 +1,5 @@
+# Single-variable quiet-handshake build: identical to sdkconfig.trace_batch
+# except that INFO logs from the AWDL/TCP critical path are suppressed while
+# an inbound TCP handshake to the advertised port is active.
+CONFIG_BRIDGE_AIRDROP_TLS_TRACE=y
+CONFIG_BRIDGE_AIRDROP_HANDSHAKE_QUIET_LOGS=y

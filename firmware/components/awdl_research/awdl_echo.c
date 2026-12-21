@@ -11,6 +11,9 @@
 #if CONFIG_BRIDGE_AIRDROP_NETIF
 #include "awdl_netif.h"
 #endif
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+#include "awdl_tls_trace.h"
+#endif
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -667,6 +670,10 @@ void awdl_echo_observe_rx(const uint8_t *frame, size_t length, int rssi, uint64_
     const bool has_ipv6 = awdl_parse_ipv6(&data, &ipv6);
 #if CONFIG_BRIDGE_AIRDROP_NETIF
     if (has_ipv6 && memcmp(data.source, local_mac, 6) != 0) {
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+        awdl_tls_trace_observe_rx_frame(data.payload, data.payload_length, observed_us,
+                                        CONFIG_BRIDGE_AIRDROP_PORT);
+#endif
         // Hand TCP segments to lwIP before doing the diagnostic formatting
         // below; socket ACK/SYN-ACK latency matters for the phone's deadlines.
         awdl_netif_receive(&data);
@@ -817,8 +824,17 @@ static void echo_task(void *argument)
             vTaskDelay(pdMS_TO_TICKS(2));
             continue;
         }
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+        const uint32_t trace_window_len_us =
+            (uint32_t)((uint64_t)peer.sync.aw_period_tu * peer.sync.presence_mode *
+                       AWDL_TU_US);
+        awdl_tls_trace_window_scheduled(scheduled, trace_window_len_us);
+#endif
         wait_until_us(scheduled);
         const uint64_t actual = now_us();
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+        awdl_tls_trace_window_ready(scheduled, actual, trace_window_len_us);
+#endif
 
 #if CONFIG_BRIDGE_AIRDROP_NETIF
         // Select the experimental lwIP TX scheduling mode at each synchronized
@@ -826,7 +842,13 @@ static void echo_task(void *argument)
         // bounded immediate window; immediate mode needs no call here.
         if (awdl_netif_is_started()) {
 #if CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+            const size_t flushed = awdl_netif_flush_tx(self_mac, &wifi_sequence,
+                                                       &awdl_sequence, 10);
+            awdl_tls_trace_window_flush_end(now_us(), flushed);
+#else
             (void)awdl_netif_flush_tx(self_mac, &wifi_sequence, &awdl_sequence, 10);
+#endif
 #elif CONFIG_BRIDGE_AIRDROP_NETIF_TX_GATED
             awdl_netif_open_window(250);
 #endif

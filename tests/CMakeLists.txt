@@ -92,6 +92,19 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME airdrop_http COMMAND test_airdrop_http)
 
+add_executable(test_awdl_tls_trace test_awdl_tls_trace.c
+               "${awdl_dir}/awdl_tls_trace.c")
+target_include_directories(test_awdl_tls_trace PRIVATE "${awdl_dir}/include")
+set_target_properties(test_awdl_tls_trace PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_awdl_tls_trace PRIVATE /W4 /WX)
+    target_compile_definitions(test_awdl_tls_trace PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_awdl_tls_trace PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME awdl_tls_trace COMMAND test_awdl_tls_trace)
+
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(http_server_dir "../firmware/components/http_server")
 add_library(demo_download_host SHARED

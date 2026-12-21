@@ -8,8 +8,11 @@
 #include "esp_netif.h"
 #include "esp_netif_net_stack.h"
 #include "esp_wifi.h"
-#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_GATED
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_GATED || CONFIG_BRIDGE_AIRDROP_TLS_TRACE
 #include "esp_timer.h"
+#endif
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+#include "awdl_tls_trace.h"
 #endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -162,11 +165,23 @@ static esp_err_t driver_transmit(void *handle, void *buffer, size_t length)
     }
     driver_tx_scratch.length = (uint16_t)length;
     memcpy(driver_tx_scratch.bytes, buffer, length);
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+    const uint64_t trace_time_us = (uint64_t)esp_timer_get_time();
+#endif
     if (xQueueSend(tx_queue, &driver_tx_scratch, 0) != pdTRUE) {
         ++stats.tx_queue_dropped;
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+        awdl_tls_trace_observe_tx_enqueue((const uint8_t *)buffer, length, trace_time_us,
+                                          CONFIG_BRIDGE_AIRDROP_PORT, -1);
+#endif
         return ESP_ERR_NO_MEM;
     }
     ++stats.tx_enqueued;
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+    awdl_tls_trace_observe_tx_enqueue((const uint8_t *)buffer, length, trace_time_us,
+                                      CONFIG_BRIDGE_AIRDROP_PORT,
+                                      (int)uxQueueMessagesWaiting(tx_queue));
+#endif
     return ESP_OK;
 }
 
@@ -213,6 +228,12 @@ static void rx_task(void *argument)
         }
         memcpy(owned, rx_task_scratch.bytes, rx_task_scratch.length);
         const esp_err_t result = esp_netif_receive(awdl_netif, owned, rx_task_scratch.length, NULL);
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+        awdl_tls_trace_record_injected(rx_task_scratch.bytes + 14,
+                                       (size_t)rx_task_scratch.length - 14,
+                                       (uint64_t)esp_timer_get_time(),
+                                       CONFIG_BRIDGE_AIRDROP_PORT, (int)result);
+#endif
         if (result == ESP_OK) {
             ++stats.rx_injected;
         } else {
@@ -233,8 +254,25 @@ static bool submit_frame(const net_frame_t *frame, const uint8_t self_mac[6],
     }
     ++(*wifi_sequence);
     ++(*awdl_sequence);
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+    awdl_tls_trace_tcp_t trace_tcp;
+    const bool trace_tcp_ok = awdl_tls_trace_parse_ethernet(frame->bytes, frame->length,
+                                                            &trace_tcp);
+    if (trace_tcp_ok) {
+        awdl_tls_trace_record_tx_radio(AWDL_TLS_TRACE_TX_RADIO_PRE, &trace_tcp,
+                                       (uint64_t)esp_timer_get_time(), 0,
+                                       CONFIG_BRIDGE_AIRDROP_PORT);
+    }
+#endif
     const esp_err_t result = esp_wifi_80211_tx(WIFI_IF_STA, radio_raw_scratch,
                                                (int)raw_length, false);
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+    if (trace_tcp_ok) {
+        awdl_tls_trace_record_tx_radio(AWDL_TLS_TRACE_TX_RADIO_POST, &trace_tcp,
+                                       (uint64_t)esp_timer_get_time(), (int)result,
+                                       CONFIG_BRIDGE_AIRDROP_PORT);
+    }
+#endif
     if (result == ESP_OK) {
         ++stats.tx_radio_ok;
     } else {
