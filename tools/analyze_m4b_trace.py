@@ -7,6 +7,9 @@ from pathlib import Path
 
 GUARD_US = 4000
 KEY_VALUE = re.compile(r"(\w+)=([^\s]+)")
+RESULT = re.compile(
+    r"AIRDROP-TLS-RESULT connection=(\d+) .*? port=(\d+) tls=(\d+) status=(-?\d+)"
+)
 
 
 def parse_events(lines):
@@ -58,12 +61,25 @@ def first(events, predicate):
     return next((event for event in events if predicate(event)), None)
 
 
-def summarize(connection, verbose=False):
-    events = connection["events"]
+def summarize(connection, client_port=None, verbose=False):
+    all_events = connection["events"]
+    # The trace ring is shared by the single listener and overlapping TCP
+    # attempts. When several connections are in flight, isolate the events
+    # belonging to this connection's client port (from AIRDROP-TLS-RESULT).
+    if client_port is not None:
+        events = [
+            e
+            for e in all_events
+            if (e["kind"] in ("RX", "INJECT") and e["src"] == client_port)
+            or (e["kind"] in ("ENQ", "TX_PRE", "TX_POST") and e["dst"] == client_port)
+            or e["kind"] not in ("RX", "INJECT", "ENQ", "TX_PRE", "TX_POST")
+        ]
+    else:
+        events = all_events
     print(
         f"connection={connection['connection']} tls={connection['tls']} "
-        f"status={connection['status']} events={len(events)}/{connection['declared_events']} "
-        f"dropped={connection['dropped']}"
+        f"status={connection['status']} port={client_port if client_port is not None else '?'} "
+        f"events={len(events)}/{connection['declared_events']} dropped={connection['dropped']}"
     )
     client_hello = first(
         events, lambda e: e["kind"] == "RX" and e["tls"] == 0x16 and e["hs"] == 0x01
@@ -139,7 +155,9 @@ def summarize(connection, verbose=False):
         window_events = [
             e
             for e in events
-            if e["kind"] in ("TX_PRE", "TX_POST") and e["win"] == server_pre["win"]
+            if e["kind"] in ("TX_PRE", "TX_POST")
+            and e["win"] == server_pre["win"]
+            and (client_port is None or e["dst"] == client_port)
         ]
         print(f"  Frames in ServerHello window ({len(window_events)} TX events):")
         previous_post = None
@@ -156,21 +174,40 @@ def summarize(connection, verbose=False):
                 f"hs=0x{event['hs']:02x} arg={event['arg']}{gap}"
             )
 
-    if server_pre is not None and server_post is not None:
-        target_ack = (server_pre["seq"] + server_pre["len"]) & 0xFFFFFFFF
-        ack = first(
-            events,
-            lambda e: e["kind"] == "RX"
-            and e["flags"] & 0x10
-            and e["t"] >= server_post["t"]
-            and ((e["ack"] - target_ack) & 0xFFFFFFFF) < 0x80000000,
-        )
-        if ack is None:
-            print(f"  Client ACK covering {target_ack}: none")
-        else:
+    handshake_tx = [
+        e
+        for e in events
+        if e["kind"] == "TX_POST"
+        and e["tls"] == 0x16
+        and e["hs"] in (0x02, 0x0B, 0x0C, 0x0E)
+        and e["len"] > 0
+        and (client_port is None or e["dst"] == client_port)
+    ]
+    if handshake_tx:
+        windows = []
+        for event in handshake_tx:
+            if event["win"] not in windows:
+                windows.append(event["win"])
+        print(f"  TLS handshake flight windows={windows} (SH window={server_pre['win'] if server_pre else '?'})")
+        for event in handshake_tx:
+            target_ack = (event["seq"] + event["len"]) & 0xFFFFFFFF
+            ack = first(
+                events,
+                lambda e: e["kind"] == "RX"
+                and e["flags"] & 0x10
+                and e["t"] >= event["t"]
+                and ((e["ack"] - target_ack) & 0xFFFFFFFF) < 0x80000000,
+            )
+            hs_name = {0x02: "ServerHello", 0x0B: "Certificate", 0x0C: "ServerKeyExchange",
+                       0x0E: "ServerHelloDone"}.get(event["hs"], f"hs=0x{event['hs']:02x}")
+            ack_text = (
+                "none"
+                if ack is None
+                else f"latency={ack['t'] - event['t']}us flags=0x{ack['flags']:02x} ack={ack['ack']}"
+            )
             print(
-                f"  Client ACK covering {target_ack}: t={ack['t']} ack={ack['ack']} "
-                f"flags=0x{ack['flags']:02x} latency={ack['t'] - server_post['t']}us"
+                f"    ACK for {hs_name} seq={event['seq']} len={event['len']} "
+                f"target={target_ack}: {ack_text}"
             )
 
     tls_up = first(events, lambda e: e["kind"] == "TLS_UP")
@@ -197,6 +234,11 @@ def main():
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
     text = Path(args.log).read_text(encoding="utf-8", errors="replace").splitlines()
+    result_ports = {}
+    for line in text:
+        match = RESULT.search(line)
+        if match:
+            result_ports[int(match.group(1))] = int(match.group(2))
     connections = parse_events(text)
     if not connections:
         print("no complete TLS-TRACE blocks found")
@@ -204,7 +246,11 @@ def main():
     for index, connection in enumerate(connections):
         if index:
             print()
-        summarize(connection, args.verbose)
+        try:
+            connection_number = int(connection["connection"])
+        except ValueError:
+            connection_number = None
+        summarize(connection, result_ports.get(connection_number), args.verbose)
     return 0
 
 

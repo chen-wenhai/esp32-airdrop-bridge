@@ -1,0 +1,7 @@
+# Single-variable P0 experiment E5, relative to E2 quiet_batch: keep BATCH,
+# RAM trace and quiet handshake logs identical; only split the unencrypted
+# server handshake flight across consecutive AWDL windows (max two frames
+# per window).
+CONFIG_BRIDGE_AIRDROP_TLS_TRACE=y
+CONFIG_BRIDGE_AIRDROP_HANDSHAKE_QUIET_LOGS=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT=y

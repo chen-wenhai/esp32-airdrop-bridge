@@ -106,6 +106,19 @@ config BRIDGE_AIRDROP_NETIF_TX_GATED
     bool "Gated immediate TX inside synchronized window (run6/run7)"
 endchoice
 
+config BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT
+    bool "BATCH: send at most two server handshake frames per AWDL window"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF_TX_BATCH
+    help
+        Single-variable P0 experiment for the M4-B timing study. Normal BATCH
+        flushes up to ten queued frames per synchronized window, which can put
+        ServerHello, Certificate, ServerKeyExchange and ServerHelloDone in one
+        window. With this option each flush sends at most two unencrypted
+        server handshake frames (types ServerHello/Certificate/
+        ServerKeyExchange/ServerHelloDone); later frames remain queued for the
+        next window. mDNS/MIF/TLS content and the window schedule are unchanged.
+
 config BRIDGE_AIRDROP_TLS_TRACE
     bool "Record low-overhead TLS handshake timing events in RAM"
     default n

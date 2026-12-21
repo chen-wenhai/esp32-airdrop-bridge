@@ -6,3 +6,4 @@
 /firmware/dependencies.lock.tmp
 __pycache__/
 *.log
+/logs/

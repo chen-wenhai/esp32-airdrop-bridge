@@ -8,7 +8,8 @@
 #include "esp_netif.h"
 #include "esp_netif_net_stack.h"
 #include "esp_wifi.h"
-#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_GATED || CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_GATED || CONFIG_BRIDGE_AIRDROP_TLS_TRACE || \
+    CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT
 #include "esp_timer.h"
 #endif
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
@@ -297,6 +298,90 @@ static bool submit_frame(const net_frame_t *frame, const uint8_t self_mac[6],
 }
 
 #if CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT
+enum {
+    FLIGHT_SEEN_SLOTS = 32,
+};
+
+typedef struct {
+    uint8_t handshake_type;
+    uint16_t dst_port;
+    uint32_t seq;
+} tls_frame_info_t;
+
+typedef struct {
+    uint16_t dst_port;
+    uint32_t seq;
+    uint8_t handshake_type;
+    bool valid;
+} flight_seen_t;
+
+static flight_seen_t flight_seen[FLIGHT_SEEN_SLOTS];
+static unsigned flight_seen_next;
+static uint64_t flight_hold_until_us;
+
+static bool parse_tls_frame_info(const net_frame_t *frame, tls_frame_info_t *out)
+{
+    if (frame->length < 14 + 40 + 20 + 6) {
+        return false;
+    }
+    const uint8_t *ethernet = frame->bytes;
+    if (ethernet[12] != 0x86 || ethernet[13] != 0xdd) {
+        return false;
+    }
+    const uint8_t *ipv6 = ethernet + 14;
+    if ((ipv6[0] >> 4) != 6 || ipv6[6] != 6) {
+        return false;
+    }
+    const size_t ip_payload_len = ((size_t)ipv6[4] << 8) | ipv6[5];
+    if (ip_payload_len < 20 || 40 + ip_payload_len > (size_t)frame->length - 14) {
+        return false;
+    }
+    const uint8_t *tcp = ipv6 + 40;
+    const size_t tcp_header_len = (size_t)(tcp[12] >> 4) * 4;
+    if (tcp_header_len < 20 || tcp_header_len > ip_payload_len) {
+        return false;
+    }
+    const size_t payload_len = ip_payload_len - tcp_header_len;
+    const uint8_t *payload = tcp + tcp_header_len;
+    out->handshake_type = 0;
+    out->dst_port = (uint16_t)(((uint16_t)tcp[2] << 8) | tcp[3]);
+    out->seq = ((uint32_t)tcp[4] << 24) | ((uint32_t)tcp[5] << 16) |
+               ((uint32_t)tcp[6] << 8) | tcp[7];
+    if (payload_len < 6 || payload[0] != 0x16 || payload[1] != 0x03) {
+        return true;
+    }
+    out->handshake_type = payload[5];
+    return true;
+}
+
+static bool is_server_flight_handshake(uint8_t handshake_type)
+{
+    return handshake_type == 0x02 || handshake_type == 0x0b ||
+           handshake_type == 0x0c || handshake_type == 0x0e;
+}
+
+static bool flight_seen_before(uint16_t dst_port, uint32_t seq, uint8_t handshake_type)
+{
+    for (size_t i = 0; i < FLIGHT_SEEN_SLOTS; ++i) {
+        if (flight_seen[i].valid && flight_seen[i].dst_port == dst_port &&
+            flight_seen[i].seq == seq && flight_seen[i].handshake_type == handshake_type) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void flight_mark_seen(uint16_t dst_port, uint32_t seq, uint8_t handshake_type)
+{
+    flight_seen[flight_seen_next].dst_port = dst_port;
+    flight_seen[flight_seen_next].seq = seq;
+    flight_seen[flight_seen_next].handshake_type = handshake_type;
+    flight_seen[flight_seen_next].valid = true;
+    flight_seen_next = (flight_seen_next + 1) % FLIGHT_SEEN_SLOTS;
+}
+#endif
+
 size_t awdl_netif_flush_tx(const uint8_t self_mac[6], uint16_t *wifi_sequence,
                            uint16_t *awdl_sequence, size_t maximum_frames)
 {
@@ -307,6 +392,46 @@ size_t awdl_netif_flush_tx(const uint8_t self_mac[6], uint16_t *wifi_sequence,
         maximum_frames = NETIF_TX_QUEUE_DEPTH;
     }
     size_t flushed = 0;
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT
+    // P0 single-variable experiment: keep the unencrypted server handshake
+    // flight to at most two frames per synchronized window. ServerHello and
+    // Certificate go first; ServerKeyExchange/ServerHelloDone stay queued for
+    // the next window instead of being bundled with the first flight.
+    unsigned handshake_frames = 0;
+    while (flushed < maximum_frames &&
+           xQueuePeek(tx_queue, &radio_tx_scratch, 0) == pdTRUE) {
+        const uint64_t now_us = (uint64_t)esp_timer_get_time();
+        tls_frame_info_t info = {0};
+        const bool parsed = parse_tls_frame_info(&radio_tx_scratch, &info);
+        const bool server_flight = parsed && is_server_flight_handshake(info.handshake_type);
+        const bool retransmission =
+            server_flight &&
+            flight_seen_before(info.dst_port, info.seq, info.handshake_type);
+        // A second "window" can be computed a few milliseconds later when a
+        // fresh peer MIF shifts the local clock reference inside the same
+        // physical channel slot. Hold the remainder of the flight for at
+        // least half an AWDL cycle so it really goes out in a later window.
+        if (server_flight && now_us < flight_hold_until_us) {
+            break;
+        }
+        if (server_flight && !retransmission && handshake_frames >= 2) {
+            flight_hold_until_us = now_us + 500000;
+            break;
+        }
+        if (xQueueReceive(tx_queue, &radio_tx_scratch, 0) != pdTRUE) {
+            break;
+        }
+        if (server_flight && !retransmission) {
+            flight_mark_seen(info.dst_port, info.seq, info.handshake_type);
+            ++handshake_frames;
+        }
+        if (!submit_frame(&radio_tx_scratch, self_mac, wifi_sequence, awdl_sequence)) {
+            ++flushed;
+            continue;
+        }
+        ++flushed;
+    }
+#else
     while (flushed < maximum_frames &&
            xQueueReceive(tx_queue, &radio_tx_scratch, 0) == pdTRUE) {
         if (!submit_frame(&radio_tx_scratch, self_mac, wifi_sequence, awdl_sequence)) {
@@ -315,6 +440,7 @@ size_t awdl_netif_flush_tx(const uint8_t self_mac[6], uint16_t *wifi_sequence,
         }
         ++flushed;
     }
+#endif
     return flushed;
 }
 #else
@@ -378,6 +504,11 @@ esp_err_t awdl_netif_start(const uint8_t self_mac[6])
     if (!self_mac) {
         return ESP_ERR_INVALID_ARG;
     }
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH && CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT
+    memset(flight_seen, 0, sizeof(flight_seen));
+    flight_seen_next = 0;
+    flight_hold_until_us = 0;
+#endif
     memcpy(own_mac, self_mac, sizeof(own_mac));
     awdl_link_local_from_mac(self_mac, own_ipv6);
     rx_queue = xQueueCreate(NETIF_RX_QUEUE_DEPTH, sizeof(net_frame_t));
