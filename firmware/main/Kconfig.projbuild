@@ -119,6 +119,21 @@ config BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT
         ServerKeyExchange/ServerHelloDone); later frames remain queued for the
         next window. mDNS/MIF/TLS content and the window schedule are unchanged.
 
+config BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT
+    bool "After the split initial flight, transmit remaining TLS frames immediately"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT
+    help
+        Single-variable E6 experiment: keep the E5 split initial flight
+        (ServerHello/Certificate in one window, ServerKeyExchange/
+        ServerHelloDone in the next) unchanged. Once the initial SKE/SHD has
+        been sent, later frames for the TLS connection (TCP ACK, CCS,
+        Finished, application data) are submitted directly from the lwIP
+        transmit path instead of waiting for the next synchronized BATCH
+        window. SYN and unencrypted server flight frames still use the BATCH
+        queue. This tests whether the iPhone accepts post-flight frames
+        outside the channel-6 window; no TLS/mDNS/MIF content changes.
+
 config BRIDGE_AIRDROP_TLS_TRACE
     bool "Record low-overhead TLS handshake timing events in RAM"
     default n

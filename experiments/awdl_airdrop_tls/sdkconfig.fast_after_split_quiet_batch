@@ -1,0 +1,8 @@
+# Single-variable E6, relative to E5 final split_quiet_batch: keep BATCH,
+# RAM trace, quiet handshake logs and the cross-cycle split flight identical;
+# only enable immediate submission of post-flight TLS frames (ACK, CCS,
+# Finished, application data) once the initial SKE/SHD has been sent.
+CONFIG_BRIDGE_AIRDROP_TLS_TRACE=y
+CONFIG_BRIDGE_AIRDROP_HANDSHAKE_QUIET_LOGS=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT=y

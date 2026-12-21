@@ -62,6 +62,7 @@ ServerHello 的定位：出站 `TX_PRE`/`TX_POST` 事件中 `tls=0x16 hs=0x02`�
 | E3 | 待定：E2 + 修复 `echo_task` 的 2 ms 零 tick 延迟 | 相对 E2 仅改延迟实现 | 验证 `DATA_GAP_MS` 实际为 0 的影响 | 未实现，待 P0 结果 |
 | E4 | 待定：GATED 忙等对照（同一 GATED 基线 vs 仅改 `tx_task` 优先级/轮询等待） | 在 GATED 内仅改忙等变量 | 验证高优先级 `tx_task` 是否抢占 TLS | 未实现，待 P0 结果 |
 | E5 | `awdl_airdrop_tls_split_quiet_batch`：E2 + `NETIF_TX_SPLIT_FLIGHT=y` | 相对 E2 仅限制每个 BATCH 窗口最多首次发送两个未加密服务端握手帧（SH/Cert/SKE/SHD 类型），重传不占额度，并用 500ms 保持确保余下帧进入下一 AWDL 周期 | 验证同窗打包 SH+Cert+SKE+SHD 是否导致失败 | 已构建并烧录；最终版 run22：14 次连接，4 次 TLS 握手完成，2 次解出 `/Discover` 请求，1 次 `status=0` 完整结束 |
+| E6 | `awdl_airdrop_tls_fast_after_split`：E5 最终版 + `NETIF_TX_IMMEDIATE_AFTER_FLIGHT=y` | 相对 E5 仅让初始 SKE/SHD 发出后的 ACK/CCS/Finished/应用数据绕过 BATCH 队列立即提交 | 验证握手后帧在窗口外立即发送能否被 iPhone 接收并降低 Finished 等待 | run23 负结果：8 次连接，1 次 `TLS_UP`、0 次 HTTP；窗口外快速帧未被确认 |
 
 E5 是在 E1/E2 时序证据指向“同窗打包整段 flight”后新增的单变量对照；E3/E4 仍未实现、未烧录。
 
@@ -104,7 +105,8 @@ quiet 对照只需把构建目录与最后一个 defaults 文件分别替换为 
 | 默认 `awdl_airdrop_tls` | 883,824 B | `TLS_TRACE=n`，与历史 `0xd7c70` 同大小 |
 | E1 `awdl_airdrop_tls_trace_batch` | 886,928 B | `TLS_TRACE=y`，`QUIET_LOGS=n`，BATCH |
 | E2 `awdl_airdrop_tls_quiet_batch` | 887,024 B | `TLS_TRACE=y`，`QUIET_LOGS=y`，BATCH |
-| E5 `awdl_airdrop_tls_split_quiet_batch` | 888,032 B | 在 E2 基础上增加 `NETIF_TX_SPLIT_FLIGHT=y`，BATCH（含重传识别与 500ms 跨周期保持） |
+| E5 `awdl_airdrop_tls_split_quiet_batch` | 888,064 B（run22 镜像为 888,032 B） | 在 E2 基础上增加 `NETIF_TX_SPLIT_FLIGHT=y`，BATCH（含重传识别与 500ms 跨周期保持） |
+| E6 `awdl_airdrop_tls_fast_after_split` | 888,672 B | 在 E5 最终版基础上增加 `NETIF_TX_IMMEDIATE_AFTER_FLIGHT=y` |
 
 采集注意：
 
@@ -174,11 +176,19 @@ run22 失败连接 2 的对照：
 
 **新增定位（第二瓶颈）**：把初始 flight 分窗后，TLS 握手完成率提高（E1 0/18、E2 1/11、E5 最终版 4/14）；但服务端在收到 ClientKeyExchange 后需约 140–146 ms 才生成 CCS/Finished，再等到下一个 channel-6 周期（约 0.86–1.04 s 后）才能发出。iPhone 对 ClientKeyExchange 的等待/重传窗口约 1 s，Finished 的到达处于临界甚至超时，导致多数 `TLS_UP` 之后仍被 RST、`/Discover` 不能稳定完成。这是当前“TLS 不稳定”的第二条已定位时序链路，尚待单独实验解决。
 
+### E6 run23（`m4b_run23_e6_fast_after_split_live.log`，负结果）
+
+- 配置：E5 最终版 + `CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT=y`，镜像 888,672 B；启动确认 `mode=batch`、实例 `4c69893a7416`、目标 iPhone +1.292 s 出现（RSSI −34 dBm）。
+- 结果：240 s 内 8 次连接，**1 次 `TLS_UP`（conn6）、0 次 HTTP、0 次 `AWDL-NETIF-TX-FAST` 可见日志（握手期 quiet 抑制）**；其余 7 次失败（含 3 次 `-26624`）。
+- conn6 trace：ClientKeyExchange RX 89.508904 s；服务端 89.660797/89.665711 s 分别入队 CCS（len 6）与 Finished（len 45），`ENQ arg=0` 后同一微秒级 `TX_PRE` 立即提交（89.660938/89.665855），确实绕过了下一同步窗口（`win` 仍显示上一窗口 90.540386 s 尚未到）。`TLS_UP t=89.666997 s` 后客户端没有对 CCS/Finished 的有效 ACK；91.580750 s 发来 RST+ACK（flags 0x14，ack=4171499184，仅到 SKE/SHD 末尾，不含 CCS/Finished），`TLS_END t=91.589242 s arg=-80`。
+- conn2/conn7：SKE/SHD 分窗后客户端 ACK 到 SHD（conn2 14.721446/14.736661 s；conn7 95.824181/95.833196 s），但未发 ClientKeyExchange，约 1.03–1.04 s 后 RST/超时；这两例没有触发 fast-path TX（客户端未给服务端 post-flight 数据）。
+- 判定：**在下一个同步 channel-6 窗口之外立即提交的 post-flight 帧未被 iPhone 接收/确认**；E6 方案不能降低 Finished 等待，反而增加无效发送。后续方向必须保持在同步窗口内，或缩短 ClientKeyExchange 后到下一窗口的等待（例如让 CKE 更晚落入窗口/提前发送有效 ACK，但需评估丢帧风险），不再采用窗口外立即发送。
+
 ### 当前状态
 
-- E5 最终版 888,032 B，默认/E1/E2/E5 全部零警告构建；主机测试仍 9/9 通过。
-- 本轮实机结束后已恢复默认 `awdl_airdrop_tls` 镜像到 COM5，启动确认 `mode=batch`、随机实例 `5062afa140fb`、TLS 监听就绪；未把实验 E5 留在板卡。
-- 尚未执行 E3（2 ms 零 tick 延迟修复）与 E4（GATED 忙等/抢占）；后续优先级由新的第二瓶颈决定：先验证/降低 ClientKeyExchange 后 CCS/Finished 的等待，再评估 tick/GATED。
+- 默认/E1/E2/E5 最终版/E6 全部零警告构建；主机测试仍 9/9 通过。
+- 本轮实机结束后已恢复默认 `awdl_airdrop_tls` 镜像到 COM5，启动确认 `mode=batch`、TLS 监听就绪；未把实验 E5/E6 留在板卡。
+- 尚未执行 E3（2 ms 零 tick 延迟修复）与 E4（GATED 忙等/抢占）。当前证据表明：稳定 `/Discover` 的剩余关键是**在同步窗口约束内降低 ClientKeyExchange 后服务端 CCS/Finished 的等待**；窗口外立即发送已被 E6 否定。
 
 ### 采集/分析限制
 

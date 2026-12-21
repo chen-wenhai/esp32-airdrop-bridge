@@ -1,5 +1,14 @@
 # 变更记录
 
+## 2026-12-21 · E6 窗口外立即发送 post-flight 帧的负结果：未被 iPhone 确认，Finished 必须留在同步窗口内
+
+- **单变量 E6**：在 E5 最终版（`TLS_TRACE=y`、`QUIET_LOGS=y`、`NETIF_TX_SPLIT_FLIGHT=y`）基础上仅增加 `CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT=y`，新增配置片段 `experiments/awdl_airdrop_tls/sdkconfig.fast_after_split_quiet_batch`，镜像 `awdl_airdrop_tls_fast_after_split` 888,672 B，零警告构建。初始 ServerHello/Certificate 与 SKE/ServerHelloDone 仍按 E5 分窗；初始 SKE/SHD 发出后，后续 TCP ACK、CCS、Finished、应用数据由 `awdl_netif.c` 的 `fast_post_flight_transmit()` 在 lwIP 发送路径直接提交，不再等待下一同步窗口。SYN/SYN-ACK 与未加密 server flight 仍走 BATCH 队列；`flight_seen` 重传识别、500ms 跨周期保持、mDNS/MIF/TLS 内容均不变。
+- **run23（`m4b_run23_e6_fast_after_split_live.log`）**：启动确认 `mode=batch`、随机实例 `4c69893a7416`、目标 iPhone 在 +1.292 s 出现（RSSI −34 dBm）。240 s 内 8 次连接：**1 次 `TLS_UP`（connection 6）、0 次 HTTP 请求、0 次完整 `status=0`**；其余 7 次失败（含 3 次 `-26624`）。握手期 `awdl_netif` 处于 WARN，故 0 条可见 `AWDL-NETIF-TX-FAST` INFO 日志，但 trace 记录了快速提交。
+- **connection 6 关键时序**：ClientKeyExchange RX 89.508904 s；服务端 89.660797 s 入队 CCS（TLS 0x14 len 6）、89.665711 s 入队 Finished（TLS 0x16 len 45），`ENQ arg=0` 后分别于 89.660938 s / 89.665855 s 立即 `TX_PRE` 提交，确实绕过了下一同步窗口（`win` 仍为上一窗口 90.540386 s）；`TLS_UP t=89.666997 s`。但客户端随后没有对 CCS/Finished 的 ACK，91.580750 s 发来 RST+ACK（flags 0x14，ack=4171499184，仅覆盖到 SKE/SHD 末尾，不含 seq 4171499184 起的 CCS/Finished），`TLS_END t=91.589242 s arg=-80`。
+- **connection 2/7**：SKE/SHD 分窗发送后客户端 ACK 到 SHD（conn2 14.721446/14.736661 s；conn7 95.824181/95.833196 s），但未发送 ClientKeyExchange，约 1.03–1.04 s 后 RST/超时；两例没有触发 fast-path TX。说明即使初始 flight 分窗被确认，客户端仍可能不发 CKE 或丢失 CKE，握手稳定性还有客户端/上行丢包因素。
+- **判定**：**在下一个同步 channel-6 窗口之外立即提交的 post-flight 帧未被 iPhone 接收/确认**；E6 不能降低 Finished 等待，反而可能造成无效发送。后续方案必须保持在同步窗口内，或设法缩短 ClientKeyExchange 后到下一窗口的等待（例如调整 CKE 落入窗口的时点/提前有效 ACK，但需评估窗口尾丢帧风险）；不再采用窗口外立即发送。
+- **验证与恢复**：主机测试仍 9/9 通过；默认/E1/E2/E5/E6 全部零警告构建（默认 883,824 B、E1 886,928 B、E2 887,024 B、E5 当前源码 888,064 B；run22 使用的 E5 镜像为 888,032 B；E6 888,672 B）。实验结束后已恢复默认 `awdl_airdrop_tls` 到 COM5，启动确认 `mode=batch`、随机实例 `fada89a748f6`、TLS 监听就绪（`logs/default_restore_probe_e6.log`）。详细时序与限制更新于 [m4b-tls-timing-experiment.md](docs/m4b-tls-timing-experiment.md)。E3（2 ms 零 tick 延迟）与 E4（GATED 忙等）仍未实现/未测试；M4-C/H3、完整 `/Discover` 200 响应接受、Apple 身份验证、`/Ask`、`/Upload`、文件接收与 M5–M7 仍未通过。
+
 ## 2026-12-21 · 单变量时序实验取得有效轮：ServerHello 未丢窗，日志阻塞与同窗打包两因素，分窗后暴露握手后 Finished 第二瓶颈
 
 - **E1 基线 `awdl_airdrop_tls_trace_batch`（run17，`m4b_run17_e1_trace_batch_live.log`）**：启动 `mode=batch`、随机实例 `2a74811c0d9a`；目标 iPhone `ea:93:60:95:eb:b3` 在 +1.406 s 被选中（RSSI −15 dBm）。180 s 内 20 条 `AWDL-MDNS-Q`、5 个 mDNS 应答、171 条 `AWDL-TCP-RX`、18 个 `AIRDROP-TLS-RESULT`（16 个 `-80`、2 个 `-26624`）、**0 次 TLS 完成、0 次 HTTP**。共享 trace 环在并发连接下于 connection 7/16 溢出（dropped=132/118）；按结果端口过滤后，connection 4/5/6 具备完整 ClientHello→INJECT→ServerHello ENQ→WIN_READY→四帧 TX→ACK 证据。

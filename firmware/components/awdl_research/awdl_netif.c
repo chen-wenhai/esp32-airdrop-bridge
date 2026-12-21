@@ -9,7 +9,8 @@
 #include "esp_netif_net_stack.h"
 #include "esp_wifi.h"
 #if CONFIG_BRIDGE_AIRDROP_NETIF_TX_GATED || CONFIG_BRIDGE_AIRDROP_TLS_TRACE || \
-    CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT
+    CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT || \
+    CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT
 #include "esp_timer.h"
 #endif
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
@@ -91,6 +92,14 @@ static net_frame_t promiscuous_rx_scratch;
 static net_frame_t radio_tx_scratch;
 static uint8_t radio_raw_scratch[AWDL_DATA_FRAME_MAX];
 
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT
+static volatile bool fast_post_flight_active;
+static uint16_t fast_wifi_sequence = 0x6000;
+static uint16_t fast_awdl_sequence = 0x7000;
+static uint8_t fast_radio_raw_scratch[AWDL_DATA_FRAME_MAX];
+static bool fast_post_flight_transmit(const net_frame_t *frame, uint64_t trace_time_us);
+#endif
+
 static void add_neighbor_on_tcpip(void *argument)
 {
     neighbor_mapping_t *mapping = argument;
@@ -166,8 +175,15 @@ static esp_err_t driver_transmit(void *handle, void *buffer, size_t length)
     }
     driver_tx_scratch.length = (uint16_t)length;
     memcpy(driver_tx_scratch.bytes, buffer, length);
-#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE || CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT
     const uint64_t trace_time_us = (uint64_t)esp_timer_get_time();
+#endif
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT
+    if (fast_post_flight_active &&
+        fast_post_flight_transmit(&driver_tx_scratch, trace_time_us)) {
+        ++stats.tx_enqueued;
+        return ESP_OK;
+    }
 #endif
     if (xQueueSend(tx_queue, &driver_tx_scratch, 0) != pdTRUE) {
         ++stats.tx_queue_dropped;
@@ -305,6 +321,8 @@ enum {
 
 typedef struct {
     uint8_t handshake_type;
+    uint8_t flags;
+    uint16_t src_port;
     uint16_t dst_port;
     uint32_t seq;
 } tls_frame_info_t;
@@ -345,6 +363,8 @@ static bool parse_tls_frame_info(const net_frame_t *frame, tls_frame_info_t *out
     const size_t payload_len = ip_payload_len - tcp_header_len;
     const uint8_t *payload = tcp + tcp_header_len;
     out->handshake_type = 0;
+    out->flags = tcp[13];
+    out->src_port = (uint16_t)(((uint16_t)tcp[0] << 8) | tcp[1]);
     out->dst_port = (uint16_t)(((uint16_t)tcp[2] << 8) | tcp[3]);
     out->seq = ((uint32_t)tcp[4] << 24) | ((uint32_t)tcp[5] << 16) |
                ((uint32_t)tcp[6] << 8) | tcp[7];
@@ -380,6 +400,67 @@ static void flight_mark_seen(uint16_t dst_port, uint32_t seq, uint8_t handshake_
     flight_seen[flight_seen_next].valid = true;
     flight_seen_next = (flight_seen_next + 1) % FLIGHT_SEEN_SLOTS;
 }
+
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT
+static bool fast_post_flight_transmit(const net_frame_t *frame, uint64_t trace_time_us)
+{
+    tls_frame_info_t info = {0};
+    if (!parse_tls_frame_info(frame, &info) ||
+        info.src_port != CONFIG_BRIDGE_AIRDROP_PORT) {
+        return false;
+    }
+    // SYN/SYN-ACK and the unencrypted server flight stay on the synchronized
+    // BATCH path. Everything after the initial SKE/SHD is eligible.
+    if ((info.flags & 0x02) != 0 || is_server_flight_handshake(info.handshake_type)) {
+        return false;
+    }
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+    awdl_tls_trace_observe_tx_enqueue(frame->bytes, frame->length, trace_time_us,
+                                      CONFIG_BRIDGE_AIRDROP_PORT, 0);
+#else
+    (void)trace_time_us;
+#endif
+    const size_t raw_length = awdl_build_data_from_ethernet(
+        fast_radio_raw_scratch, sizeof(fast_radio_raw_scratch), own_mac, fast_wifi_sequence,
+        fast_awdl_sequence, frame->bytes, frame->length);
+    if (raw_length == 0) {
+        ++stats.tx_build_failed;
+        return true;
+    }
+    ++fast_wifi_sequence;
+    ++fast_awdl_sequence;
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+    awdl_tls_trace_tcp_t trace_tcp;
+    const bool trace_tcp_ok = awdl_tls_trace_parse_ethernet(frame->bytes, frame->length,
+                                                            &trace_tcp);
+    if (trace_tcp_ok) {
+        awdl_tls_trace_record_tx_radio(AWDL_TLS_TRACE_TX_RADIO_PRE, &trace_tcp,
+                                       (uint64_t)esp_timer_get_time(), 0,
+                                       CONFIG_BRIDGE_AIRDROP_PORT);
+    }
+#endif
+    const esp_err_t result = esp_wifi_80211_tx(WIFI_IF_STA, fast_radio_raw_scratch,
+                                               (int)raw_length, false);
+#if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
+    if (trace_tcp_ok) {
+        awdl_tls_trace_record_tx_radio(AWDL_TLS_TRACE_TX_RADIO_POST, &trace_tcp,
+                                       (uint64_t)esp_timer_get_time(), (int)result,
+                                       CONFIG_BRIDGE_AIRDROP_PORT);
+    }
+#endif
+    if (result == ESP_OK) {
+        ++stats.tx_radio_ok;
+    } else {
+        ++stats.tx_radio_failed;
+    }
+    ESP_LOGI(TAG, "AWDL-NETIF-TX-FAST eth=%u raw=%u tcp_src=%u tcp_dst=%u flags=0x%02x "
+                  "driver=%s ok=%lu failed=%lu",
+             (unsigned)frame->length, (unsigned)raw_length, (unsigned)info.src_port,
+             (unsigned)info.dst_port, (unsigned)info.flags, esp_err_to_name(result),
+             (unsigned long)stats.tx_radio_ok, (unsigned long)stats.tx_radio_failed);
+    return true;
+}
+#endif
 #endif
 
 size_t awdl_netif_flush_tx(const uint8_t self_mac[6], uint16_t *wifi_sequence,
@@ -429,6 +510,15 @@ size_t awdl_netif_flush_tx(const uint8_t self_mac[6], uint16_t *wifi_sequence,
             ++flushed;
             continue;
         }
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT
+        if (server_flight && !retransmission) {
+            if (info.handshake_type == 0x02) {
+                fast_post_flight_active = false;
+            } else if (info.handshake_type == 0x0c || info.handshake_type == 0x0e) {
+                fast_post_flight_active = true;
+            }
+        }
+#endif
         ++flushed;
     }
 #else
@@ -508,6 +598,11 @@ esp_err_t awdl_netif_start(const uint8_t self_mac[6])
     memset(flight_seen, 0, sizeof(flight_seen));
     flight_seen_next = 0;
     flight_hold_until_us = 0;
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT
+    fast_post_flight_active = false;
+    fast_wifi_sequence = 0x6000;
+    fast_awdl_sequence = 0x7000;
+#endif
 #endif
     memcpy(own_mac, self_mac, sizeof(own_mac));
     awdl_link_local_from_mac(self_mac, own_ipv6);
