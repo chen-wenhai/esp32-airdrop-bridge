@@ -1,6 +1,7 @@
 #include "http_server.h"
 
 #include <stdio.h>
+#include <string.h>
 #include "demo_download.h"
 #include "esp_http_server.h"
 #include "esp_system.h"
@@ -60,15 +61,144 @@ static esp_err_t serve_demo_download(httpd_req_t *request)
     return httpd_resp_send_chunk(request, NULL, 0);
 }
 
-esp_err_t bridge_http_server_start(bridge_http_ap_clients_fn ap_clients)
+static const bridge_http_airdrop_provider_t *airdrop_provider(httpd_req_t *request)
+{
+    const bridge_http_airdrop_provider_t *provider = request->user_ctx;
+    if (provider == NULL || provider->get_info == NULL || provider->send == NULL) {
+        return NULL;
+    }
+    return provider;
+}
+
+static void digest_hex(const uint8_t digest[BRIDGE_HTTP_SHA256_BYTES],
+                       char hex[BRIDGE_HTTP_SHA256_BYTES * 2 + 1])
+{
+    static const char digits[] = "0123456789abcdef";
+    for (size_t index = 0; index < BRIDGE_HTTP_SHA256_BYTES; ++index) {
+        hex[index * 2] = digits[digest[index] >> 4];
+        hex[index * 2 + 1] = digits[digest[index] & 0x0f];
+    }
+    hex[BRIDGE_HTTP_SHA256_BYTES * 2] = '\0';
+}
+
+// Sanitize the uploaded name for an HTTP quoted-string and the status page.
+// Keep printable ASCII filename characters; replace everything else with '_'.
+static void header_filename(const char *name, char *out, size_t out_size)
+{
+    if (out == NULL || out_size == 0) {
+        return;
+    }
+    size_t length = 0;
+    if (name != NULL) {
+        for (size_t index = 0; name[index] != '\0' && length + 1 < out_size; ++index) {
+            const unsigned char value = (unsigned char)name[index];
+            const bool safe = (value >= 'a' && value <= 'z') ||
+                              (value >= 'A' && value <= 'Z') ||
+                              (value >= '0' && value <= '9') ||
+                              value == '.' || value == '-' || value == '_' || value == ' ';
+            out[length++] = safe ? (char)value : '_';
+        }
+    }
+    if (length == 0) {
+        const char *fallback = "airdrop-file.bin";
+        while (*fallback != '\0' && length + 1 < out_size) {
+            out[length++] = *fallback++;
+        }
+    }
+    out[length] = '\0';
+}
+
+static esp_err_t serve_airdrop_status(httpd_req_t *request)
+{
+    const bridge_http_airdrop_provider_t *provider = airdrop_provider(request);
+    bridge_http_airdrop_info_t info;
+    memset(&info, 0, sizeof(info));
+    const bool available = provider != NULL && info.size == 0 &&
+                           provider->get_info(provider->context, &info) &&
+                           info.size != 0;
+    char json[320];
+    int length;
+    if (available) {
+        char hex[BRIDGE_HTTP_SHA256_BYTES * 2 + 1];
+        digest_hex(info.sha256, hex);
+        char display_name[96];
+        header_filename(info.name, display_name, sizeof(display_name));
+        length = snprintf(json, sizeof(json),
+                          "{\"available\":true,\"name\":\"%s\",\"size\":%u,\"sha256\":\"%s\"}\n",
+                          display_name, (unsigned)info.size, hex);
+    } else {
+        length = snprintf(json, sizeof(json), "{\"available\":false}\n");
+    }
+    if (length < 0 || length >= (int)sizeof(json)) {
+        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                   "Airdrop status serialization failed");
+    }
+    httpd_resp_set_type(request, "application/json");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    return httpd_resp_send(request, json, length);
+}
+
+static bool send_airdrop_chunk(void *context, const uint8_t *data, size_t length)
+{
+    httpd_req_t *request = context;
+    return httpd_resp_send_chunk(request, (const char *)data, length) == ESP_OK;
+}
+
+static esp_err_t serve_airdrop_download(httpd_req_t *request)
+{
+    const bridge_http_airdrop_provider_t *provider = airdrop_provider(request);
+    bridge_http_airdrop_info_t info;
+    memset(&info, 0, sizeof(info));
+    if (provider == NULL || !provider->get_info(provider->context, &info) ||
+        info.size == 0) {
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND,
+                                   "No verified AirDrop file available");
+    }
+    char safe_name[96];
+    header_filename(info.name, safe_name, sizeof(safe_name));
+    char disposition[192];
+    const int disposition_length =
+        snprintf(disposition, sizeof(disposition), "attachment; filename=\"%s\"", safe_name);
+    if (disposition_length < 0 || disposition_length >= (int)sizeof(disposition)) {
+        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                   "Airdrop header serialization failed");
+    }
+    char hex[BRIDGE_HTTP_SHA256_BYTES * 2 + 1];
+    digest_hex(info.sha256, hex);
+    if (httpd_resp_set_type(request, "application/octet-stream") != ESP_OK ||
+        httpd_resp_set_hdr(request, "Content-Disposition", disposition) != ESP_OK ||
+        httpd_resp_set_hdr(request, "X-Airdrop-SHA256", hex) != ESP_OK ||
+        httpd_resp_set_hdr(request, "Cache-Control", "no-store") != ESP_OK) {
+        return ESP_FAIL;
+    }
+    if (!provider->send(provider->context, send_airdrop_chunk, request)) {
+        // Deliberately omit the terminating zero chunk: the browser must see an
+        // incomplete transfer if reading or the trailing SHA-256 check failed.
+        return ESP_FAIL;
+    }
+    return httpd_resp_send_chunk(request, NULL, 0);
+}
+
+esp_err_t bridge_http_server_start_with_airdrop(
+    bridge_http_ap_clients_fn ap_clients,
+    const bridge_http_airdrop_provider_t *airdrop)
 {
     static bridge_http_ap_clients_fn read_clients;
+    static bridge_http_airdrop_provider_t active_airdrop;
     read_clients = ap_clients;
+    memset(&active_airdrop, 0, sizeof(active_airdrop));
+    if (airdrop != NULL) {
+        active_airdrop = *airdrop;
+    }
     const httpd_uri_t routes[] = {
         {.uri = "/", .method = HTTP_GET, .handler = serve_page},
         {.uri = "/api/status", .method = HTTP_GET, .handler = serve_status,
          .user_ctx = &read_clients},
         {.uri = DEMO_DOWNLOAD_URI, .method = HTTP_GET, .handler = serve_demo_download},
+        {.uri = BRIDGE_HTTP_AIRDROP_STATUS_PATH, .method = HTTP_GET,
+         .handler = serve_airdrop_status, .user_ctx = &active_airdrop},
+        {.uri = BRIDGE_HTTP_AIRDROP_PATH, .method = HTTP_GET,
+         .handler = serve_airdrop_download, .user_ctx = &active_airdrop},
     };
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     httpd_handle_t server;
@@ -84,4 +214,9 @@ esp_err_t bridge_http_server_start(bridge_http_ap_clients_fn ap_clients)
         }
     }
     return ESP_OK;
+}
+
+esp_err_t bridge_http_server_start(bridge_http_ap_clients_fn ap_clients)
+{
+    return bridge_http_server_start_with_airdrop(ap_clients, NULL);
 }

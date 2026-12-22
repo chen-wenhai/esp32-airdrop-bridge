@@ -13,7 +13,7 @@
 | AirDrop Sender（ESP32→iPhone） | 独立实现 Sender 构造/会话/peer/TLS 客户端与最小任务；参考 espDrop 的 Everyone wire 行为 | 两次实机向 iPhone 送达 69 B `hello.png`，`/Ask`、`/Upload` 均 HTTP 200 |
 | AirDrop Receiver（iPhone→ESP32） | 以 luftlift/opendrop-patch 为 Receiver 行为规范；已实现 `/Discover`、`/Ask` 与 `/Upload` 兼容/流式路径 | E8–E13 实机多次完成自签 TLS 1.2、chunked `/Discover` 200 与完整 `/Ask` 200；E14–E15 收到独立新连接真实 `/Upload` 并完成增量 tinfl→ODC CPIO→raw `storage` 单文件持久化（65,536 B 回读 SHA-256 一致）；仅匿名自签实验 profile，无文件系统/USB 浏览器转发，Apple 身份验证未实现 |
 
-> **2026-12-22 Receiver 最新证据（E15）**：E8–E11 已实机多次完成自签 TLS 1.2、chunked `/Discover` 与 158 B binary plist 200；E12 解出 99 B `POST /Ask` 头并定位后续读取 `-135`；E13 将 `MBEDTLS_SSL_IN_CONTENT_LEN` 从 4096 提至 8192 B 后，E13 观测与 E14–E15 在有效实机样本上完整达到 `/Ask` 请求头、chunked 体（wire4419→decoded4406）、binary plist `valid=1`、200 提交，iPhone 随后在独立新 TCP/TLS 连接发起真实 `/Upload`（`application/x-dvzip`、chunked）。E14e 捕获完整 5894 B 真实 DVZIP 样本并证明旧 64 KiB 固定缓冲容量不足；E15 以低层增量 tinfl（32 KiB 字典环）→增量 ODC CPIO parser→sink 流式处理，storage 路径忽略 AppleDouble sidecar，只落盘一个主文件到 raw `storage` 分区起始槽位，写时与回读 SHA-256 一致才回 Upload 200。run49 串口保留 Ask 四级、用户确认 iPhone“发送成功”，但串口窗口未捕到 Upload 成功行；随后 esptool 独立读回 Flash `0x200000` 起 65,536 B，SHA-256 与源主文件一致。当前仍无文件系统/多文件/列表/读取下载接口与 USB CDC-NCM 浏览器转发，Apple 身份验证未实现，E15 全文暂存与原定“不保存完整文件/仅 RAM”约束的取舍待定。最新基线与证据见 [实验日志](experiment-log.md) 与 [时序实验](m4b-tls-timing-experiment.md)；下文按日期记录较早证据，不代表当前状态。
+> **2026-12-22 Receiver 最新证据（E15）**：E8–E11 已实机多次完成自签 TLS 1.2、chunked `/Discover` 与 158 B binary plist 200；E12 解出 99 B `POST /Ask` 头并定位后续读取 `-135`；E13 将 `MBEDTLS_SSL_IN_CONTENT_LEN` 从 4096 提至 8192 B 后，E13 观测与 E14–E15 在有效实机样本上完整达到 `/Ask` 请求头、chunked 体（wire4419→decoded4406）、binary plist `valid=1`、200 提交，iPhone 随后在独立新 TCP/TLS 连接发起真实 `/Upload`（`application/x-dvzip`、chunked）。E14e 捕获完整 5894 B 真实 DVZIP 样本并证明旧 64 KiB 固定缓冲容量不足；E15 以低层增量 tinfl（32 KiB 字典环）→增量 ODC CPIO parser→sink 流式处理，storage 路径忽略 AppleDouble sidecar，只落盘一个主文件到 raw `storage` 分区起始槽位，写时与回读 SHA-256 一致才回 Upload 200。run49 串口保留 Ask 四级、用户确认 iPhone“发送成功”，但串口窗口未捕到 Upload 成功行；随后 esptool 独立读回 Flash `0x200000` 起 65,536 B，SHA-256 与源主文件一致。已烧录的 E15 镜像仍无文件系统/多文件/列表/读取下载接口；**2026-12-22 R6 未烧录原型**另新增 raw storage 尾部 4 KiB 目录记录、1024 B 分块 SHA-256 复核回读、HTTP `/api/airdrop`/`/airdrop-download` 与 USB NCM+Receiver 组合配置，主机测试与交叉编译通过，实机未验证。Apple 身份验证未实现，E15 全文暂存与原定“不保存完整文件/仅 RAM”约束的取舍待定。最新基线与证据见 [实验日志](experiment-log.md) 与 [时序实验](m4b-tls-timing-experiment.md)；下文按日期记录较早证据，不代表当前状态。
 
 ## 2026-12-18 原生发现观察
 
@@ -62,7 +62,7 @@
 | --- | --- |
 | Receiver 发现与握手稳定性 | E8–E15 已多次实机完成自签 TLS 1.2、chunked `/Discover` 200、`/Ask` 200 与 `/Upload`；部分轮次仍无发现或握手失败。后续记录多轮成功率与失败阶段，不把单轮成功视为稳定可复现 |
 | Receiver `/Ask` 与 `/Upload` | E13–E15 已实机：真实 iPhone 在独立新连接发送 `/Upload`（`application/x-dvzip`、chunked），完整 Ask 四级通过，E15 以增量 tinfl→ODC CPIO→raw storage 落盘单主文件并经独立回读校验。后续记录多文件、超限/大文件与错误恢复行为 |
-| Receiver 流式转发（R6/M5–M7） | **未实现**：raw storage 尚无可供浏览器读取的下载接口，`airdrop_protocol` 未接 `stream_manager`/USB HTTP。需把存储数据（或经确认改回直通流）以有界 RAM 流式发给 USB CDC-NCM 上的 Edge/Chrome，保存长度与 SHA-256 一致，断线/取消可清理，并完成三次复验；同时明确整文件暂存的最终取舍 |
+| Receiver 流式转发（R6/M5–M7） | **实机未实现**：R6 未烧录原型已增加 raw storage 目录记录、有界回读+末尾 SHA-256 复核、`/airdrop-download` 及 USB NCM+Receiver 组合构建（主机/编译通过），但尚未烧录验证。仍需把存储数据（或经确认改回直通流）经 USB CDC-NCM 上的 Edge/Chrome 保存并校验长度/SHA-256，覆盖断线/取消/重试、完成三次复验；同时明确整文件暂存的最终取舍 |
 | Apple 身份边界 | 不伪造 Apple 身份、证书或验证记录；Everyone 实验与 Contacts Only/Apple 签名身份分别报告；以合法取得的测试身份为限 |
 | Sender 扩展 | 拒绝/取消/超时重试、多接收端选择、BLE 广播提前停止、大文件流式与真实格式输入；同样区分 Everyone 与 Apple 身份能力 |
 

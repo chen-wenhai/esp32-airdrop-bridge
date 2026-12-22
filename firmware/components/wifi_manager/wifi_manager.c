@@ -3,7 +3,7 @@
 #include <string.h>
 #include "sdkconfig.h"
 #include "awdl_action.h"
-#if CONFIG_BRIDGE_MODE_AWDL_ECHO || CONFIG_USB_NCM_AWDL_ECHO
+#if CONFIG_BRIDGE_MODE_AWDL_ECHO || CONFIG_USB_NCM_AWDL_ECHO || CONFIG_USB_NCM_AIRDROP_RECEIVER
 #include "awdl_echo.h"
 #include "esp_timer.h"
 #endif
@@ -114,7 +114,7 @@ static void count_frame(void *buffer, wifi_promiscuous_pkt_type_t type)
     const wifi_promiscuous_pkt_t *packet = buffer;
     awdl_action_t action;
     awdl_action_result_t result = AWDL_ACTION_UNRELATED;
-#if CONFIG_BRIDGE_MODE_AWDL_ECHO || CONFIG_USB_NCM_AWDL_ECHO
+#if CONFIG_BRIDGE_MODE_AWDL_ECHO || CONFIG_USB_NCM_AWDL_ECHO || CONFIG_USB_NCM_AIRDROP_RECEIVER
     if (packet && packet->rx_ctrl.rx_state == 0 && packet->rx_ctrl.sig_len >= 4 &&
         (type == WIFI_PKT_MGMT || type == WIFI_PKT_DATA)) {
         awdl_echo_observe_rx(packet->payload, packet->rx_ctrl.sig_len - 4,

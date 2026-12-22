@@ -1,6 +1,8 @@
 CONFIG_TINYUSB_NET_MODE_NCM=y
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
-CONFIG_ESPTOOLPY_FLASHSIZE_2MB=y
+# The shared partition table now includes the 2 MiB raw storage slot through
+# 0x400000, so even the standalone USB NCM experiment needs at least 4 MiB.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../firmware/partitions.csv"

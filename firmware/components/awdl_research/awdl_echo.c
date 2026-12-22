@@ -56,6 +56,33 @@ typedef struct {
 static portMUX_TYPE echo_lock = portMUX_INITIALIZER_UNLOCKED;
 static echo_context_t echo;
 
+// With unified TX sequencing enabled every sender reserves numbers from the
+// same allocator. The legacy counters are then left untouched so they cannot
+// diverge from the numbers actually placed on air. These helpers are needed
+// by echo_task regardless of whether anonymous mDNS advertising is enabled.
+static uint16_t take_wifi_sequence(uint16_t *legacy_counter)
+{
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    (void)legacy_counter;
+    return awdl_txseq_next_wifi();
+#else
+    return (*legacy_counter)++;
+#endif
+}
+
+static void take_sequence_pair(uint16_t *legacy_wifi, uint16_t *legacy_awdl,
+                               uint16_t *wifi, uint16_t *awdl)
+{
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    (void)legacy_wifi;
+    (void)legacy_awdl;
+    awdl_txseq_next_pair(wifi, awdl);
+#else
+    *wifi = (*legacy_wifi)++;
+    *awdl = (*legacy_awdl)++;
+#endif
+}
+
 #if CONFIG_BRIDGE_AIRDROP_ADVERTISE
 enum {
     ADVERT_QUERY_QUEUE_DEPTH = 4,
@@ -112,32 +139,6 @@ static SemaphoreHandle_t advert_mutex;
 // bursts while the Wi-Fi task has a small stack.
 static airdrop_mdns_message_t mdns_rx_message;
 static advert_request_t mdns_rx_request;
-
-// With unified TX sequencing enabled every sender reserves numbers from the
-// same allocator. The legacy counters are then left untouched so they cannot
-// diverge from the numbers actually placed on air.
-static uint16_t take_wifi_sequence(uint16_t *legacy_counter)
-{
-#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
-    (void)legacy_counter;
-    return awdl_txseq_next_wifi();
-#else
-    return (*legacy_counter)++;
-#endif
-}
-
-static void take_sequence_pair(uint16_t *legacy_wifi, uint16_t *legacy_awdl,
-                               uint16_t *wifi, uint16_t *awdl)
-{
-#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
-    (void)legacy_wifi;
-    (void)legacy_awdl;
-    awdl_txseq_next_pair(wifi, awdl);
-#else
-    *wifi = (*legacy_wifi)++;
-    *awdl = (*legacy_awdl)++;
-#endif
-}
 
 static esp_err_t transmit_mdns_datagram(const uint8_t self_mac[6], bool unicast,
                                         const uint8_t target_mac[6], const uint8_t target_ip[16],

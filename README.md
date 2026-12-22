@@ -10,6 +10,8 @@
 
 **E15 最终实机更新**：E14e完整样本+低层逐块诊断证明旧64 KiB CPIO上限不足（真实解压66,560 B、运行时退到8 KiB；ROM tinfl前两块DONE、block2仅HAS_MORE_OUTPUT）。E15改为低层增量tinfl（32 KiB字典环）直接喂增量ODC CPIO解析器；run47设备流式哈希主文件`./s3-bridge-demo.bin` 65,536 B=`f0a3a429…d7033`、AppleDouble sidecar229 B=`d3629345…3ccc`，与离线Python完全一致。E15 storage镜像（902,480 B、sha256 `653A04C36E5B03EE58E2A8001D2538ADFE02D2C6FF8B96F90F52203E1A480A1E`）把物理16 MB Flash镜像头改正确并新增独立2 MB `storage`分区(0x200000–0x400000)，未重写factory/NVS区域。存储sink忽略sidecar，只将主文件分块直接写raw分区，写时SHA-256、回读Flash再校验，全部通过才发送Upload 200。run49串口窗口捕到Ask四级，但用户看到发送成功发生在采集窗口后，未捕获到设备成功日志；随后esptool独立读回Flash `0x200000`起65536 B，SHA-256 `f0a3a4299328c597af0b56eaec469cd984b24aea6b5af3cfaa321e63e76d7033` 与主文件完全一致。**单文件raw Flash持久化、iPhone成功界面及独立读回hash已验证；文件系统/枚举/下载到Windows浏览器仍未实现。**
 
+**R6 下载原型（2026-12-22，代码/交叉编译与主机测试，未烧录）**：`storage` 分区最后 4 KiB 新增 CRC 保护的持久目录记录（名称/长度/SHA-256），新上传先使旧目录失效，仅在长度和回读 SHA-256 全部通过后发布；纯 C `airdrop_download.c/.h` 提供固定 128 B 记录编解码与任意分块流式回读。共享 HTTP 服务新增 `/api/airdrop` 与 `/airdrop-download`，从 raw storage 以 1024 B 块回读、边读边重算 SHA-256，状态页在文件可用时显示下载入口。`experiments/usb_ncm` 新增 `CONFIG_USB_NCM_AIRDROP_RECEIVER` 组合实验，把 USB CDC-NCM/HTTP 与 AWDL AirDrop Receiver 放在同一固件中；组合映像 995,792 B（sha256 `9eece70b…a98a9874`），独立 USB NCM 与 E15 主配置也重新编译通过，主机 ctest 17/17。**尚未烧录 COM5，未做 USB/iPhone/浏览器实机下载、掉线/取消/重试或内存余量验证；当前板卡仍是原 E15 storage 镜像，旧的 65,536 B 数据没有新目录记录，只有用新固件重新完成一次接收后才能通过该原型下载。** 实现只暴露最近一次完整校验的单个主文件，无文件系统/多文件/列表/范围续传，上传/下载并发未加锁；此阶段不改变 M5–M7 未通过的判定。详见 [变更记录](CHANGELOG.md)、[USB NCM 实验说明](experiments/usb_ncm/README.md) 与 [组件说明](firmware/components/airdrop_protocol/README.md)。
+
 ## 运行现有 SoftAP 共存实验
 
 当前构建环境为 ESP-IDF **v6.1.1**，全部实验配置已在该版本下交叉编译通过；早期实验记录基于 v5.5.6。打开已激活工具链的 ESP-IDF PowerShell，在项目根目录运行以下命令。串口请替换为实际的 COM 号。板型和串口识别见 [硬件说明](docs/hardware.md)。[ESP-IDF Windows 工程指南](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/get-started/windows-start-project.html)
@@ -41,7 +43,7 @@ idf.py --version
 | [awdl_airdrop](experiments/awdl_airdrop/README.md) | M4-A 发现诊断实验：AirDrop mDNS、MIF 内嵌服务记录与 BLE 广播；已实测 iPhone 缓存并后续查询本机记录、向 8771 发起 SYN（本配置不含 TCP/TLS；较早 M4-B 轮次 UI 间歇出现 `s3bridge`，E8–E15 已多次出现并走通至单文件 raw 落盘，详见 Receiver 实验说明） |
 | [awdl_airdrop_tls](experiments/awdl_airdrop_tls/README.md) | Receiver 实验：E8–E13 完成 Discover/Ask 200；E14 收到独立新连接真实 `/Upload` 并定位容量问题；E15 增量 tinfl→ODC CPIO→raw `storage` 单文件持久化，回读 SHA-256 一致（用户确认 iPhone 发送成功，未保留 Upload 成功串口行）。仍无文件系统/多文件/下载接口/USB 转发，Apple 身份未实现，M5–M7 未通过；当前板卡为 E15 storage 镜像 |
 | [awdl_airdrop_sender](experiments/awdl_airdrop_sender/README.md) | Sender 方向实验：BLE 唤醒 → mDNS 发现阶梯 → AWDL IPv6 TCP/TLS 客户端 → `/Ask` 200 → 同连接 `/Upload` 200；两次实机向 iPhone 送达 69 B `hello.png`（Everyone 10 分钟、解锁亮屏接收态）；仅单文件/单次实验边界；成功日志保留，当前 COM5 为 E15 storage Receiver 镜像，Sender 镜像不在板卡 |
-| [usb_ncm](experiments/usb_ncm/README.md) | 验证 Windows 经原生 USB 网卡访问状态页和下载附件 |
+| [usb_ncm](experiments/usb_ncm/README.md) | 验证 Windows 经原生 USB 网卡访问状态页和下载附件；2026-12-22 新增未烧录的 USB NCM + AirDrop Receiver 组合下载原型（raw storage 持久目录、`/airdrop-download`） |
 
 上述配置共用 `firmware/` 下的 ESP-IDF 工程。构建产物和本地配置各自保存在 `firmware/build/esp32s3/<实验名>/`。
 

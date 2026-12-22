@@ -674,6 +674,8 @@ https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/coexist
 | 当前板卡镜像 | COM5 保留 **E15 storage Receiver 实验镜像** `awdl_airdrop_tls_e15_storage`（902,480 B，sha256 `653A04C36E5B03EE58E2A8001D2538ADFE02D2C6FF8B96F90F52203E1A480A1E`），经用户同意烧录并校验；Sender 成功镜像 1,138,288 B 与日志保留但不在板卡，恢复需另行确认烧录 |
 | 最重要的技术难点（Receiver） | 先把 E15 raw storage 中已校验的单文件接入有界读取/HTTP 下载并经 USB CDC-NCM 保存到 Windows 浏览器（含取消/重试/三次完整性复验），同时确认是否保留完整文件暂存或改回纯流式直通；之后再补文件系统/多文件/目录管理、超过 64 KiB 的流式上传与发现/握手稳定性。Apple 身份/Contacts Only 仍属未实现边界 |
 
+> **2026-12-22 R6 代码准备（未烧录、未实机验证）**：已在工作区实现 raw `storage` 尾部 4 KiB 的 CRC 保护目录记录、开始新上传即失效旧目录、finish 写入并回读元数据、1024 B 有界回读且重算 SHA-256 的下载流；共享 HTTP 服务增加 `/api/airdrop` 与 `/airdrop-download`、状态页显示可用文件；`experiments/usb_ncm` 增加 `CONFIG_USB_NCM_AIRDROP_RECEIVER` 组合配置与 `sdkconfig.usb_airdrop_storage.defaults`。ESP-IDF v6.1.1 下组合映像 995,792 B、主 E15 配置新映像 903,824 B、独立 USB NCM 403,888 B 均编译通过；主机 ctest 17/17。**未烧录 COM5，当前板卡仍为 E15 storage 实机镜像；旧 E15 数据无目录记录，需用新固件重新接收后才可由原型下载。** 组合固件内部 DRAM 静态占用较 E15 新映像增加约 20 KiB，启动堆/最大连续块、USB+Wi-Fi 并发、浏览器保存/中断/重试/掉线均待实机验证；仍只支持单文件，上传/下载并发未加锁，M5–M7 未通过。
+
 ## 项目定位
 
 这不是一个普通的 Wi-Fi 文件传输工具，也不是一个 BLE 文件传输工具。

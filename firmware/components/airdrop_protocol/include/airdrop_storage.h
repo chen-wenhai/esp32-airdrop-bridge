@@ -6,6 +6,7 @@
 
 #include "esp_err.h"
 #include "psa/crypto.h"
+#include "airdrop_download.h"
 
 typedef struct {
     const void *partition;
@@ -31,3 +32,16 @@ bool airdrop_storage_sink_write(void *context, const char *name,
 // Verifies received length and SHA-256 against a fresh readback from flash.
 // Logs STORAGE-FILE result=ok/readback=ok and sha256 on success.
 esp_err_t airdrop_storage_sink_finish(airdrop_storage_sink_t *sink);
+
+// Returns the metadata committed by the last fully verified upload. A new
+// upload invalidates the record before touching file data; a fresh record is
+// written only after length and readback SHA-256 checks pass.
+esp_err_t airdrop_storage_get_file(airdrop_file_meta_t *out);
+
+// Streams meta->size bytes from the raw storage data slot in bounded chunks
+// through emit, recomputes SHA-256 while reading and verifies it against the
+// committed metadata at the end. Returns an error if emit stops early or the
+// contents no longer match. Caller should discard a partially delivered file.
+esp_err_t airdrop_storage_stream_file(const airdrop_file_meta_t *meta,
+                                      airdrop_file_chunk_fn emit,
+                                      void *emit_context);

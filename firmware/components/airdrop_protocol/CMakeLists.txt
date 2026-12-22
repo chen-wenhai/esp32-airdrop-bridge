@@ -1,5 +1,5 @@
 idf_component_register(SRCS "airdrop_tls.c" "airdrop_http.c" "airdrop_upload.c"
-                        "airdrop_storage.c"
+                        "airdrop_storage.c" "airdrop_download.c"
                         "airdrop_sender.c" "airdrop_sender_session.c"
                        "airdrop_sender_peer.c" "airdrop_sender_tls.c"
                        "airdrop_sender_task.c"

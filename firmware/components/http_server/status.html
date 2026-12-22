@@ -12,6 +12,11 @@
     dl div { display: flex; justify-content: space-between; gap: 1rem; padding: .75rem 0; }
     dl div + div { border-top: 1px solid #c9d8d5; }
     dd { margin: 0; font-variant-numeric: tabular-nums; }
+    #airdrop-panel { margin: 1.5rem 0; padding: .75rem 1rem; background: white;
+                     border: 1px solid #c9d8d5; overflow-wrap: anywhere; }
+    #airdrop-panel h2 { margin: .25rem 0 .5rem; font-size: 1.15rem; }
+    #airdrop-panel p { margin: .4rem 0; }
+    #airdrop-panel small { color: #486069; }
   </style>
 </head>
 <body>
@@ -25,6 +30,12 @@
     <button type="button" id="refresh">刷新状态</button>
     <p id="message" role="status"></p>
     <p><a href="/demo-download">下载测试文件（64 KiB）</a></p>
+    <div id="airdrop-panel" hidden>
+      <h2>最近接收的文件</h2>
+      <p id="airdrop-name"></p>
+      <p><a href="/airdrop-download" id="airdrop-download">保存到 Windows</a></p>
+      <small id="airdrop-meta"></small>
+    </div>
     <noscript>启用 JavaScript 后可查看设备状态。</noscript>
   </main>
   <script>
@@ -35,6 +46,7 @@
     };
     const button = document.getElementById('refresh');
     const message = document.getElementById('message');
+    const airdropPanel = document.getElementById('airdrop-panel');
 
     async function refresh() {
       button.disabled = true;
@@ -60,8 +72,30 @@
       }
     }
 
-    button.addEventListener('click', refresh);
+    async function refreshAirdrop() {
+      try {
+        const response = await fetch('/api/airdrop', {
+          cache: 'no-store',
+          signal: AbortSignal.timeout(5000)
+        });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const info = await response.json();
+        if (!info.available) {
+          airdropPanel.hidden = true;
+          return;
+        }
+        document.getElementById('airdrop-name').textContent = info.name ?? 'airdrop-file.bin';
+        document.getElementById('airdrop-meta').textContent =
+          `${info.size} B · SHA-256 ${info.sha256}`;
+        airdropPanel.hidden = false;
+      } catch {
+        airdropPanel.hidden = true;
+      }
+    }
+
+    button.addEventListener('click', () => { refresh(); refreshAirdrop(); });
     refresh();
+    refreshAirdrop();
   </script>
 </body>
 </html>

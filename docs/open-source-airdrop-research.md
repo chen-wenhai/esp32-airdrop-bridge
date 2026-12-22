@@ -202,7 +202,7 @@ body 是 ODC cpio 经 dvzip 分块包装；espDrop 发送端实现同时支持 z
 | R3 Discover | ESP32 返回 200 binary plist，iPhone 接受并继续发 `/Ask` | luftlift `handle_discover` | **已达成（匿名实验）**：E8–E13 多次完整 chunked Discover→158 B binary plist 200，iPhone 后续发 `/Ask`；发现/TLS 偶发失败，单轮通过不等于稳定 |
 | R4 Ask | ESP32 收到 iPhone `/Ask`，返回 200 binary plist，iPhone 继续 `/Upload` | luftlift `handle_ask` | **已达成（匿名实验）**：E13 obs/E14/E15 完整读取真实 `/Ask`，plist `valid=1`，回 111 B 200，iPhone 继续在独立新连接发 `/Upload` |
 | R5 Upload | ESP32 收到 `/Upload`（x-dvzip/x-cpio，100-continue/chunked），有界解码出文件名/字节 | luftlift `handle_upload` + dvzip/CPIO；`opendrop-patch` | **已达成（匿名单文件实验）**：E14–E15 收到新连接真实 `/Upload`（x-dvzip、chunked）；E15 增量 tinfl→ODC CPIO→raw storage 落盘单个 64 KiB 主文件并回读校验（串口未留 Upload 成功行，由用户界面+独立 Flash 读回证明） |
-| R6 保存/转发 | 文件字节完整、有界转发并经 USB 浏览器保存校验 | 本项目 M5–M7；luftlift 只写本地目录 | **部分未实现**：E15 已将单文件保存到 raw `storage`（偏离原定无完整文件约束，取舍待定）；尚未接入有界读取/HTTP 下载、`stream_manager`、USB 与浏览器保存校验 |
+| R6 保存/转发 | 文件字节完整、有界转发并经 USB 浏览器保存校验 | 本项目 M5–M7；luftlift 只写本地目录 | **部分未实现**：E15 已将单文件保存到 raw `storage`（偏离原定无完整文件约束，取舍待定）；**R6 未烧录原型**已增加尾部目录记录、有界回读+SHA-256 复核、HTTP `/airdrop-download` 和 USB NCM+Receiver 组合配置（主机/交叉编译通过），但未烧录、未经 USB/浏览器保存、取消或重试实机验证 |
 
 ### 6.4 双向里程碑
 

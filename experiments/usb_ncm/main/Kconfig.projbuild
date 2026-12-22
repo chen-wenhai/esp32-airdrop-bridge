@@ -7,6 +7,16 @@ config USB_NCM_AWDL_ECHO
         Keeps the USB CDC-NCM network and HTTP server running while
         following a peer AWDL MIF schedule and sending IPv6 echo probes.
 
+config USB_NCM_AIRDROP_RECEIVER
+    bool "Enable AirDrop Receiver (anonymous lab TLS/Upload to raw storage) alongside USB NCM"
+    default n
+    help
+        Keeps TinyUSB CDC-NCM and the USB HTTP server running while also
+        starting the AWDL Internet-sharing interface, the anonymous lab
+        AirDrop Receiver TLS listener and raw storage sink. Received files
+        are persisted to the dedicated storage partition and exposed via
+        GET /airdrop-download after readback SHA-256 verification.
+
 if USB_NCM_AWDL_ECHO
 
 config USB_NCM_WIFI_CHANNEL
@@ -24,5 +34,131 @@ config USB_NCM_ECHO_GROUPS
     default 20
 
 endif
+
+endmenu
+
+# Receiver timing/transport options for the combined USB NCM experiment.
+# Names match firmware/main/Kconfig.projbuild so airdrop_protocol and
+# awdl_research compile unchanged in this standalone project.
+menu "USB NCM AirDrop receiver options"
+
+config BRIDGE_WIFI_CHANNEL
+    int "AWDL Wi-Fi channel"
+    range 1 14
+    default 6
+
+config BRIDGE_AWDL_ECHO_TARGET
+    string "AWDL receiver peer selector (auto or xx:xx:xx:xx:xx:xx)"
+    default "auto"
+
+config BRIDGE_AWDL_ECHO_GROUPS
+    int "AWDL echo probe groups per boot (0 keeps waiting for peers)"
+    range 0 500
+    default 0
+
+config BRIDGE_AIRDROP_ADVERTISE
+    bool "Advertise anonymous AirDrop mDNS/MIF service records"
+    default n
+
+config BRIDGE_AIRDROP_HOSTNAME
+    string "Advertised hostname"
+    default "s3bridge"
+
+config BRIDGE_AIRDROP_PORT
+    int "TCP/TLS listener port"
+    range 1 65535
+    default 8771
+
+config BRIDGE_AIRDROP_RANDOM_SERVICE_ID
+    bool "Use a random 12-hex mDNS service instance each boot"
+    default n
+
+config BRIDGE_AIRDROP_NETIF
+    bool "Enable AWDL TCP/IP netif and Receiver TLS listener"
+    default n
+
+config BRIDGE_AIRDROP_SENDER
+    bool "Enable experimental Sender task (off for Receiver builds)"
+    default n
+
+config BRIDGE_AIRDROP_NETIF_TX_BATCH
+    bool "Transmit queued TCP frames at the start of each AWDL window"
+    default y
+
+config BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE
+    bool "Transmit queued TCP frames from an immediate TX task"
+    default n
+
+config BRIDGE_AIRDROP_NETIF_TX_GATED
+    bool "Transmit queued TCP frames inside a gated AWDL window"
+    default n
+
+config BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT
+    bool "Split initial BATCH TLS flights across sync windows"
+    default n
+
+config BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT
+    bool "Experimental post-flight immediate submission"
+    default n
+
+config BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    bool "Serialize Wi-Fi/AWDL sequence allocation and submission"
+    default n
+
+config BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT
+    bool "Submit post-flight TLS frames only inside current window"
+    default n
+
+config BRIDGE_AIRDROP_TLS_FORCE_P256
+    bool "Force P-256 for the experimental TLS server"
+    default n
+
+config BRIDGE_AIRDROP_TLS_TRACE
+    bool "Record bounded TLS handshake timing trace in RAM"
+    default n
+
+config BRIDGE_AIRDROP_HANDSHAKE_QUIET_LOGS
+    bool "Quiet handshake INFO logs in experimental TLS server"
+    default n
+
+config BRIDGE_AIRDROP_QUIET_HTTP_RESPONSE
+    bool "Delay HTTP response summaries until after response submission"
+    default n
+
+config BRIDGE_AIRDROP_TLS_SHORT_REQUEST_POLL
+    bool "Poll TLS request reads with a one-tick delay"
+    default n
+
+config BRIDGE_AIRDROP_HTTP_SINGLE_RECORD_WRITE
+    bool "Write small HTTP response headers and body together"
+    default n
+
+config BRIDGE_AIRDROP_TLS_READ_DIAGNOSTICS
+    bool "Log bounded TLS read diagnostics on error"
+    default n
+
+config BRIDGE_AIRDROP_ASK_STAGE_LOGS
+    bool "Log staged /Ask receive and response milestones"
+    default n
+
+config BRIDGE_AIRDROP_UPLOAD_BODY_DIAGNOSTICS
+    bool "E14b: log bounded Upload body prefix and decode stages"
+    default n
+
+config BRIDGE_AIRDROP_UPLOAD_CAPTURE
+    bool "E14d: emit tagged Upload body hex for PC capture"
+    default n
+
+config BRIDGE_AIRDROP_UPLOAD_TINFL_LOWLEVEL
+    bool "E14d: per-block low-level tinfl diagnostics"
+    default n
+
+config BRIDGE_AIRDROP_UPLOAD_STREAM_VERIFY
+    bool "E15: stream dvzip/CPIO to a hash-only verification sink"
+    default n
+
+config BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE
+    bool "E15: stream dvzip/CPIO into the raw storage partition"
+    default n
 
 endmenu

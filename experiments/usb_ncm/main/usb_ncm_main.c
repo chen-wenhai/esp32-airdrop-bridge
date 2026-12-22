@@ -2,12 +2,19 @@
 #include <string.h>
 
 #include "sdkconfig.h"
-#if CONFIG_USB_NCM_AWDL_ECHO
+#if CONFIG_USB_NCM_AIRDROP_RECEIVER
+#include "airdrop_tls.h"
+#endif
+#if CONFIG_USB_NCM_AWDL_ECHO || CONFIG_USB_NCM_AIRDROP_RECEIVER
 #include "awdl_echo.h"
 #include "esp_heap_caps.h"
 #include "nvs_flash.h"
 #include "wifi_manager.h"
 #endif
+#if CONFIG_USB_NCM_AIRDROP_RECEIVER
+#include "awdl_netif.h"
+#endif
+#include "airdrop_storage.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -23,6 +30,47 @@ static const char *TAG = "usb_ncm";
 static const esp_netif_ip_info_t usb_ip = {
     .ip.addr = ESP_IP4TOADDR(192, 168, 73, 1),
     .netmask.addr = ESP_IP4TOADDR(255, 255, 255, 0),
+};
+
+static bool airdrop_download_info(void *context, bridge_http_airdrop_info_t *info)
+{
+    (void)context;
+    if (info == NULL) {
+        return false;
+    }
+    airdrop_file_meta_t meta;
+    if (airdrop_storage_get_file(&meta) != ESP_OK) {
+        return false;
+    }
+    memset(info, 0, sizeof(*info));
+    const size_t name_length = strlen(meta.name);
+    if (name_length >= sizeof(info->name)) {
+        return false;
+    }
+    memcpy(info->name, meta.name, name_length + 1);
+    info->size = meta.size;
+    memcpy(info->sha256, meta.sha256, sizeof(info->sha256));
+    return true;
+}
+
+static bool airdrop_download_send(void *context, bridge_http_send_chunk_fn send,
+                                  void *send_context)
+{
+    (void)context;
+    if (send == NULL) {
+        return false;
+    }
+    airdrop_file_meta_t meta;
+    if (airdrop_storage_get_file(&meta) != ESP_OK) {
+        return false;
+    }
+    return airdrop_storage_stream_file(&meta, send, send_context) == ESP_OK;
+}
+
+static const bridge_http_airdrop_provider_t airdrop_downloads = {
+    .context = NULL,
+    .get_info = airdrop_download_info,
+    .send = airdrop_download_send,
 };
 
 static esp_err_t usb_transmit(void *handle, void *buffer, size_t length)
@@ -93,11 +141,11 @@ void app_main(void)
     /* CDC-NCM exposes a host-side MAC. The device uses its own address. */
     ESP_ERROR_CHECK(esp_derive_local_mac(ncm_config.mac_addr, base.mac));
     ESP_ERROR_CHECK(tinyusb_net_init(&ncm_config));
-    ESP_ERROR_CHECK(bridge_http_server_start(NULL));
+    ESP_ERROR_CHECK(bridge_http_server_start_with_airdrop(NULL, &airdrop_downloads));
 
     ESP_LOGI(TAG, "USB CDC-NCM ready at http://" IPSTR "/", IP2STR(&usb_ip.ip));
 
-#if CONFIG_USB_NCM_AWDL_ECHO
+#if CONFIG_USB_NCM_AWDL_ECHO || CONFIG_USB_NCM_AIRDROP_RECEIVER
     esp_err_t nvs_result = nvs_flash_init();
     if (nvs_result == ESP_ERR_NVS_NO_FREE_PAGES || nvs_result == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -105,15 +153,34 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(nvs_result);
 
-    ESP_ERROR_CHECK(wifi_manager_start_tx_probe(CONFIG_USB_NCM_WIFI_CHANNEL));
+#if CONFIG_USB_NCM_AIRDROP_RECEIVER
+    const uint8_t wifi_channel = CONFIG_BRIDGE_WIFI_CHANNEL;
+#else
+    const uint8_t wifi_channel = CONFIG_USB_NCM_WIFI_CHANNEL;
+#endif
+    ESP_ERROR_CHECK(wifi_manager_start_tx_probe(wifi_channel));
     uint8_t echo_mac[6];
     ESP_ERROR_CHECK(wifi_manager_local_mac(echo_mac));
+#if CONFIG_USB_NCM_AIRDROP_RECEIVER
+    ESP_ERROR_CHECK(awdl_netif_start(echo_mac));
+#endif
     const awdl_echo_config_t echo_config = {
-        .channel = CONFIG_USB_NCM_WIFI_CHANNEL,
+        .channel = wifi_channel,
+#if CONFIG_USB_NCM_AIRDROP_RECEIVER
+        .target_mac = CONFIG_BRIDGE_AWDL_ECHO_TARGET,
+        .max_groups = CONFIG_BRIDGE_AWDL_ECHO_GROUPS,
+#else
         .target_mac = CONFIG_USB_NCM_ECHO_TARGET,
         .max_groups = CONFIG_USB_NCM_ECHO_GROUPS,
+#endif
     };
     ESP_ERROR_CHECK(awdl_echo_start(&echo_config, echo_mac));
+#if CONFIG_USB_NCM_AIRDROP_RECEIVER
+    ESP_ERROR_CHECK(airdrop_tls_listener_start(CONFIG_BRIDGE_AIRDROP_PORT));
+    ESP_LOGI(TAG, "AirDrop Receiver active: AWDL channel=%u port=%u, USB download path="
+                  BRIDGE_HTTP_AIRDROP_PATH,
+             (unsigned)wifi_channel, (unsigned)CONFIG_BRIDGE_AIRDROP_PORT);
+#endif
 
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(5000));

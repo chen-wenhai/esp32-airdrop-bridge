@@ -8,6 +8,21 @@
 
 static const char *TAG = "airdrop_storage";
 
+enum {
+    STORAGE_DOWNLOAD_CHUNK_BYTES = 1024,
+};
+
+static const esp_partition_t *find_storage_partition(void)
+{
+    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+                                    ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "storage");
+}
+
+static size_t metadata_offset(const esp_partition_t *partition)
+{
+    return (size_t)partition->size - (size_t)partition->erase_size;
+}
+
 static const char *safe_basename(const char *name)
 {
     if (name == NULL) {
@@ -39,14 +54,16 @@ esp_err_t airdrop_storage_sink_init(airdrop_storage_sink_t *sink)
         return ESP_ERR_INVALID_ARG;
     }
     memset(sink, 0, sizeof(*sink));
-    const esp_partition_t *partition = esp_partition_find_first(
-        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "storage");
+    const esp_partition_t *partition = find_storage_partition();
     if (partition == NULL) {
         ESP_LOGE(TAG, "STORAGE-INIT result=partition_missing label=storage");
         return ESP_ERR_NOT_FOUND;
     }
-    if (partition->size < 65536U) {
-        ESP_LOGE(TAG, "STORAGE-INIT result=too_small size=%u", (unsigned)partition->size);
+    if (partition->size < 65536U || partition->erase_size == 0 ||
+        partition->size <= partition->erase_size ||
+        (partition->size % partition->erase_size) != 0) {
+        ESP_LOGE(TAG, "STORAGE-INIT result=invalid_geometry size=%u erase=%u",
+                 (unsigned)partition->size, (unsigned)partition->erase_size);
         return ESP_ERR_INVALID_SIZE;
     }
     sink->partition = partition;
@@ -77,7 +94,8 @@ bool airdrop_storage_sink_write(void *context, const char *name,
     }
     const esp_partition_t *partition = (const esp_partition_t *)sink->partition;
     if (!sink->started) {
-        if (declared_size == 0 || declared_size > partition->size ||
+        const size_t data_capacity = metadata_offset(partition);
+        if (declared_size == 0 || declared_size > data_capacity ||
             strlen(base) >= sizeof(sink->name)) {
             sink->failed = true;
             return false;
@@ -85,8 +103,23 @@ bool airdrop_storage_sink_write(void *context, const char *name,
         const size_t erase_bytes =
             (declared_size + partition->erase_size - 1U) &
             ~(partition->erase_size - 1U);
-        if (erase_bytes == 0 || erase_bytes > partition->size ||
-            esp_partition_erase_range(partition, 0, erase_bytes) != ESP_OK) {
+        if (erase_bytes == 0 || erase_bytes > data_capacity) {
+            ESP_LOGE(TAG, "STORAGE-FILE result=reject reason=overlaps_metadata declared=%u",
+                     (unsigned)declared_size);
+            sink->failed = true;
+            return false;
+        }
+        // Invalidate any prior catalog before touching the data slot so a
+        // failed or in-progress upload can never be advertised as downloadable.
+        if (esp_partition_erase_range(partition, data_capacity,
+                                      partition->erase_size) != ESP_OK) {
+            ESP_LOGE(TAG, "STORAGE-META result=erase_failed stage=invalidate");
+            sink->failed = true;
+            return false;
+        }
+        ESP_LOGI(TAG, "STORAGE-META result=invalidated offset=0x%x size=%u",
+                 (unsigned)data_capacity, (unsigned)partition->erase_size);
+        if (esp_partition_erase_range(partition, 0, erase_bytes) != ESP_OK) {
             ESP_LOGE(TAG, "STORAGE-FILE result=erase_failed bytes=%u", (unsigned)erase_bytes);
             sink->failed = true;
             return false;
@@ -175,5 +208,142 @@ esp_err_t airdrop_storage_sink_finish(airdrop_storage_sink_t *sink)
     digest_hex(read_digest, hex);
     ESP_LOGI(TAG, "STORAGE-FILE result=ok name=\"%s\" bytes=%u sha256=%s readback=ok",
              sink->name, (unsigned)sink->received, hex);
+    if (sink->received > UINT32_MAX) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    // Publish the small catalog record only after data length/hash checks.
+    airdrop_file_meta_t meta;
+    memset(&meta, 0, sizeof(meta));
+    const size_t name_length = strlen(sink->name);
+    if (name_length >= sizeof(meta.name)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    memcpy(meta.name, sink->name, name_length + 1);
+    meta.size = (uint32_t)sink->received;
+    memcpy(meta.sha256, read_digest, sizeof(meta.sha256));
+    uint8_t record[AIRDROP_FILE_META_RECORD_BYTES];
+    if (airdrop_file_meta_encode(&meta, record) != AIRDROP_FILE_OK) {
+        ESP_LOGE(TAG, "STORAGE-META result=encode_failed name=\"%s\"", sink->name);
+        return ESP_FAIL;
+    }
+    const size_t meta_offset = metadata_offset(partition);
+    if (esp_partition_write(partition, meta_offset, record, sizeof(record)) != ESP_OK) {
+        (void)esp_partition_erase_range(partition, meta_offset, partition->erase_size);
+        ESP_LOGE(TAG, "STORAGE-META result=write_failed offset=0x%x",
+                 (unsigned)meta_offset);
+        return ESP_FAIL;
+    }
+    uint8_t record_readback[AIRDROP_FILE_META_RECORD_BYTES];
+    if (esp_partition_read(partition, meta_offset, record_readback,
+                           sizeof(record_readback)) != ESP_OK ||
+        memcmp(record, record_readback, sizeof(record)) != 0) {
+        (void)esp_partition_erase_range(partition, meta_offset, partition->erase_size);
+        ESP_LOGE(TAG, "STORAGE-META result=readback_failed offset=0x%x",
+                 (unsigned)meta_offset);
+        return ESP_FAIL;
+    }
+    ESP_LOGI(TAG, "STORAGE-META result=ok name=\"%s\" bytes=%u sha256=%s offset=0x%x",
+             meta.name, (unsigned)meta.size, hex, (unsigned)meta_offset);
+    return ESP_OK;
+}
+
+esp_err_t airdrop_storage_get_file(airdrop_file_meta_t *out)
+{
+    if (out == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const esp_partition_t *partition = find_storage_partition();
+    if (partition == NULL || partition->erase_size == 0 ||
+        partition->size <= partition->erase_size) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    const size_t meta_offset = metadata_offset(partition);
+    uint8_t record[AIRDROP_FILE_META_RECORD_BYTES];
+    if (esp_partition_read(partition, meta_offset, record, sizeof(record)) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    airdrop_file_meta_t meta;
+    if (airdrop_file_meta_decode(record, sizeof(record), &meta) != AIRDROP_FILE_OK) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (meta.size > meta_offset) {
+        ESP_LOGW(TAG, "STORAGE-CATALOG result=reject reason=size_exceeds_data_slot size=%u",
+                 (unsigned)meta.size);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    *out = meta;
+    return ESP_OK;
+}
+
+typedef struct {
+    const esp_partition_t *partition;
+    psa_hash_operation_t *hash;
+    size_t data_limit;
+} storage_read_context_t;
+
+static bool storage_read_block(void *context, uint32_t offset,
+                               uint8_t *out, size_t length)
+{
+    storage_read_context_t *read = context;
+    if (offset > read->data_limit || length > read->data_limit - offset) {
+        return false;
+    }
+    return esp_partition_read(read->partition, offset, out, length) == ESP_OK &&
+           psa_hash_update(read->hash, out, length) == PSA_SUCCESS;
+}
+
+esp_err_t airdrop_storage_stream_file(const airdrop_file_meta_t *meta,
+                                      airdrop_file_chunk_fn emit,
+                                      void *emit_context)
+{
+    if (meta == NULL || emit == NULL || meta->size == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const esp_partition_t *partition = find_storage_partition();
+    if (partition == NULL || partition->erase_size == 0 ||
+        partition->size <= partition->erase_size) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    const size_t data_limit = metadata_offset(partition);
+    if (meta->size > data_limit) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    psa_hash_operation_t hash;
+    memset(&hash, 0, sizeof(hash));
+    if (psa_crypto_init() != PSA_SUCCESS ||
+        psa_hash_setup(&hash, PSA_ALG_SHA_256) != PSA_SUCCESS) {
+        ESP_LOGE(TAG, "STORAGE-DOWNLOAD result=hash_init_failed name=\"%s\"", meta->name);
+        return ESP_FAIL;
+    }
+    storage_read_context_t context = {
+        .partition = partition,
+        .hash = &hash,
+        .data_limit = data_limit,
+    };
+    uint8_t scratch[STORAGE_DOWNLOAD_CHUNK_BYTES];
+    const airdrop_file_result_t streamed =
+        airdrop_file_stream(meta, scratch, sizeof(scratch),
+                            storage_read_block, &context, emit, emit_context);
+    if (streamed != AIRDROP_FILE_OK) {
+        (void)psa_hash_abort(&hash);
+        ESP_LOGW(TAG, "STORAGE-DOWNLOAD result=%s name=\"%s\" bytes=%u",
+                 airdrop_file_result_name(streamed), meta->name,
+                 (unsigned)meta->size);
+        return streamed == AIRDROP_FILE_ERR_SINK ? ESP_ERR_INVALID_RESPONSE : ESP_FAIL;
+    }
+    uint8_t digest[32] = {0};
+    size_t digest_length = 0;
+    if (psa_hash_finish(&hash, digest, sizeof(digest), &digest_length) != PSA_SUCCESS ||
+        digest_length != sizeof(digest) ||
+        memcmp(digest, meta->sha256, sizeof(digest)) != 0) {
+        ESP_LOGE(TAG, "STORAGE-DOWNLOAD result=sha256_mismatch name=\"%s\" bytes=%u",
+                 meta->name, (unsigned)meta->size);
+        return ESP_ERR_INVALID_CRC;
+    }
+    char hex[65];
+    digest_hex(digest, hex);
+    ESP_LOGI(TAG, "STORAGE-DOWNLOAD result=ok name=\"%s\" bytes=%u sha256=%s",
+             meta->name, (unsigned)meta->size, hex);
     return ESP_OK;
 }
