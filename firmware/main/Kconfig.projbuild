@@ -255,6 +255,18 @@ config BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY
         counters and record summaries. Disabled by default except explicit R6
         diagnostic builds.
 
+config BRIDGE_AIRDROP_QUIET_FRAME_LOGS
+    bool "R6: suppress synchronous per-frame AWDL TCP TX/RX UART logs"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Experimental timing control: omit AWDL-NETIF-TX, AWDL-NETIF-TX-FAST
+        and AWDL-TCP-RX per-frame info lines at 115200 baud. TLS failure
+        summaries, TLS/HTTP results and milestone logs remain enabled, as do
+        the once-per-window Echo/Advertisement and mDNS logs. This reduces
+        UART time spent inside the transmit/receive and TLS handshake path
+        without changing frames, sockets, certificates or timing constants.
+
 config BRIDGE_AIRDROP_ASK_STAGE_LOGS
     bool "E13 observability: log Ask header/body/plist/response stages after reply submission"
     default n

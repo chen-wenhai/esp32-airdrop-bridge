@@ -120,6 +120,10 @@ idf.py -C experiments/usb_ncm -B $build -DSDKCONFIG="$build\sdkconfig" `
   - **握手阶段11条失败**：7条`tx=4/1382`（96+939+338+9）后无客户端有效CKE/Finished，2条`tx=2/1035`（96+939），2条`tx=rx=0`（其中一条满8.025 s后`-26624`，另一条约3.1 s -80）。
   - 接收侧BIO记录按TCP/分片边界记录，`last_rx`内`01/06/44`等不是TLS类型；发送侧六次调用与完整flight对应清晰。**证据把首要瓶颈指向最终服务器flight跨下一AWDL周期与iPhone约1 s超时竞争；早期首flight失败与单会话无数据占位仍并存。** 下一轮优先单变量减少关键路径同步逐帧UART日志，保留失败摘要；并发/ECDSA/端口隔离分开验证。评估更新见 [R6握手失败诊断与并发评估](../../docs/r6-handshake-concurrency-evaluation.md)，M6/M7未通过。
 
+### 逐帧日志静默候选（2026-12-22，仅测试/构建，未烧录）
+
+新增默认关闭的 `CONFIG_BRIDGE_AIRDROP_QUIET_FRAME_LOGS`，本组合defaults启用：只条件编译掉逐帧 `AWDL-NETIF-TX`、`AWDL-NETIF-TX-FAST`、`AWDL-TCP-RX` 同步115200 baud日志；保留 `AIRDROP-TLS-FAIL-SUMMARY`、TLS/HTTP结果与里程碑、Echo/Advertisement、mDNS、错误输出。帧、序号、窗口、超时、证书、队列、存储均不改，作为下一单变量候选。候选 `firmware/build/esp32s3/usb_ncm_r6_quiet/s3_bridge_usb_ncm.bin` **981,600 B**，sha256 `59d5285f8fd75a354953547d4318a7697e5001a61453dfaabd35340061f24cf2`；sdkconfig确认`QUIET_FRAME_LOGS=y`、`FAILURE_SUMMARY=y`、随机实例关闭、TLS_TRACE关闭；静态诊断仍88 B、session1916 B。主机`ctest`18/18、主E15与独立USB重建通过。**未烧录，当前COM4板卡仍为诊断候选982,592 B；需用户再次确认。**
+
 ### 后续硬件验证重点
 
 1. 在同一镜像上完成至少三次连续 iPhone 上传→Chrome下载→哈希一致，记录每次发现/TLS/Ask/Upload 时延；本轮多次 `-80/-26624` 重试后才成功、UI出现时间不稳定。

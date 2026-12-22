@@ -1,6 +1,8 @@
 # R6 握手失败诊断与非阻塞/并发方案评估（2026-12-22）
 
 > **实机更新（2026-12-22，首轮诊断候选）**：诊断候选982,592 B已经用户确认烧录，固定实例120 s冷启动全失败（`r6_diag_round1_cold.log`）：18次TLS结果，7次 `TLS_UP` 后HTTP失败、10次握手-80、1次握手-26624。7次TLS_UP的摘要均为 `tx=6/1433`，最后两帧 `14:6` CCS与`16:45` Finished，但AWDL实际eth80/119 B出帧在 `TLS_UP` 后约 **911–1008 ms** 才发生（下一周期），并与客户端RST同轮；握手后才收不到HTTP。另7次只有前4帧1382 B无后续客户端CKE/Finished，2次只前2帧1035 B，2次BIO完全无收发（含8 s `-26624`）。**因此下一步首要单变量改为减少关键路径上的同步UART逐帧日志并验证最终flight能否同一窗口快发；并发队头阻塞与ECDSA仍分开。** 证据细节见 [CHANGELOG](../CHANGELOG.md) 与 [实验日志](experiment-log.md)。
+>
+> **候选准备（同日，未烧录）**：`CONFIG_BRIDGE_AIRDROP_QUIET_FRAME_LOGS` 已实现，R6静默候选981,600 B（sha256 `59d5285f…f24cf2`，`firmware/build/esp32s3/usb_ncm_r6_quiet`），仅移除逐帧TX/TX-FAST/TCP-RX同步日志；当前板卡仍为诊断候选982,592 B，待确认烧录。
 
 ## 1. 目标与已知事实
 

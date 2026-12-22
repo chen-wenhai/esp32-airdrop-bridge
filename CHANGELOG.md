@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-22 · R6 关键路径逐帧UART日志静默候选（代码/测试/构建完成，未烧录）
+
+- **单变量改动**：新增默认关闭的 `CONFIG_BRIDGE_AIRDROP_QUIET_FRAME_LOGS`（主与USB实验Kconfig），仅条件编译包裹 `AWDL-NETIF-TX`、`AWDL-NETIF-TX-FAST` 和 `AWDL-TCP-RX` 三条逐帧同步 UART Info 日志；对应解析变量仅在日志开启时计算。**保留** `AIRDROP-TLS-FAIL-SUMMARY`、TLS/HTTP结果与里程碑、错误日志、每次窗口的 Echo/Advertisement 以及 mDNS 日志。R6 `sdkconfig.usb_airdrop_storage.defaults` 启用。不改帧内容、收发路径、序号、窗口、超时、证书、队列或存储。
+- **依据/边界**：诊断首轮7条TLS_UP失败均在服务器CCS6/Finished45已生成/BIO提交后，空口eth80/119 B迟至下一AWDL周期（约911–1008 ms）才发出；逐帧 TX/RX 日志每次握手有数十行同步115200 baud输出，是待测延迟放大源。但本轮候选只做单变量验证，**不预先宣称日志就是根因或可靠性已修复**。
+- **验证（未烧录）**：主机 `ctest` **18/18**；主E15（静默关闭）与独立USB NCM（静默关闭）重建通过；R6候选 `firmware/build/esp32s3/usb_ncm_r6_quiet/s3_bridge_usb_ncm.bin` **981,600 B**，sha256 `59d5285f8fd75a354953547d4318a7697e5001a61453dfaabd35340061f24cf2`，`QUIET_FRAME_LOGS=y`、`FAILURE_SUMMARY=y`、`RANDOM_SERVICE_ID`未设、`TLS_TRACE`未设、短轮询开启；BSS `tls_failure_diag`仍88 B、session仍1916 B。相比诊断候选闪存占用减少约0.99 KB。**当前板卡仍为已烧录诊断候选982,592 B（sha256 3b320bed…5e1dc03e6）；静默候选待用户再次确认后烧录COM4。**
+
 ## 2026-12-22 · R6 诊断候选实机首轮：服务器最终 flight 跨窗与 iPhone 超时边界直接可见
 
 - **烧录/条件**：用户确认后经COM4烧录诊断候选982,592 B（sha256 `3b320bed…5e1dc03e6`，固定实例`f85b1b920e78`、TLS_TRACE关闭、FAILURE_SUMMARY开启），esptool校验。日志 `logs/r6_diag_round1_cold.log`，RTS冷启动120 s，用户反馈未看到`s3bridge`；无panic/看门狗/分配失败，但记录 **18次TLS结果全部失败**（7次TLS_UP后`-80`，10次握手`-80`、1次握手`-26624`），无Discover200/Ask/Upload。

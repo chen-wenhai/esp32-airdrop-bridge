@@ -679,6 +679,8 @@ https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/coexist
 > **R6 稳定性第一轮实机结果（2026-12-22）**：见 [实验日志](docs/experiment-log.md) 稳定性小节与 [CHANGELOG](CHANGELOG.md)。 `ctest`18/18；随机实例候选981,040 B（sha256 `1feb86c6…504c809e`）先烧录测试：随机第1轮Discover200 71.463 s但无Ask/Upload；第2轮iPhone只查旧实例`e74d…`不查新实例`12e0…`，确认随机轮换与mDNS缓存冲突。经用户确认固定实例后，关闭RANDOM_SERVICE_ID重编981,024 B（sha256 `2eee96df…62628ac96`）并烧录。固定实例三轮120 s冷启动：r1无Discover/无UI；r2于62.15/71.65 s两次Discover200、用户60–120 s看到但发送失败无Ask；r3于30.073 s Discover200、48.913 s Ask四级、57.272 s compact工作区、58.895 s STORAGE/OK，用户30–60 s看到且发送成功，随后curl下载哈希一致、设备STORAGE-DOWNLOAD ok。**界面看到2/3、Discover2002/3、完整端到端1/3；第一轮代码未解决可靠性，且成功轮时延缩短受样本缓存/顺序差异影响不能作严格因果结论。** 证书仍RSA-2048、端口隔离/ECDSA/BLE未动；M6/M7未通过。
 >
 > **R6 失败摘要诊断实机首轮（2026-12-22，`r6_diag_round1_cold.log`，120 s全失败）**：固定实例诊断候选已烧录，18条摘要全部保留。**7条TLS_UP后HTTP失败**均`tx=6/1433`，`last_tx=16:338,16:9,14:6,16:45`——服务器已生成完整flight与CCS6/Finished45；但AWDL实际eth80/119 B CCS/Finished到TLS_UP后约911–1008 ms才发出（下一周期），与客户端RST同轮，握手后`rx_age≈http_ms`再无HTTP数据。**7条仅发首4帧1382 B**无客户端CKE、2条仅首2帧1035 B、2条BIO零收发（含8 s `-26624`），同时证明首flight失败/队头阻塞。**主瓶颈已实证为最终服务器flight跨窗与iPhone约1 s超时竞争，而非Finished未生成；单连接排队仍待解决。** 下一步优先单变量降低关键路径同步逐帧UART日志（保留失败摘要），测final flight提交到实际空口延迟；之后在统一序号下评估调度/及时发送与并发队列，ECDSA/端口隔离分开。更新评估见 [R6握手失败诊断与并发评估](docs/r6-handshake-concurrency-evaluation.md)，M6/M7未通过。
+>
+> **R6 逐帧日志静默候选（2026-12-22，未烧录）**：新增默认关闭`CONFIG_BRIDGE_AIRDROP_QUIET_FRAME_LOGS`，只静默`AWDL-NETIF-TX`/`TX-FAST`/`AWDL-TCP-RX`逐帧日志，保留失败摘要/TLS-HTTP结果/Echo-Advert-mDNS/错误；不改帧、窗口、超时、证书或队列。候选981,600 B sha256 `59d5285f…f24cf2`，`firmware/build/esp32s3/usb_ncm_r6_quiet`，固定实例/FAILURE_SUMMARY开/TLS_TRACE关/QUIET_FRAME_LOGS开。主机`ctest`18/18+主E15/独立USB重建通过；**当前板卡仍为诊断候选982,592 B，待用户确认烧录静默候选后单变量对照。**
 
 ## 项目定位
 

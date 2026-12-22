@@ -336,6 +336,7 @@ static bool submit_frame(const net_frame_t *frame, const uint8_t self_mac[6],
     } else {
         ++stats.tx_radio_failed;
     }
+#if !CONFIG_BRIDGE_AIRDROP_QUIET_FRAME_LOGS
     const uint8_t *ip = frame->bytes + 14;
     const uint8_t next = frame->length >= 54 ? ip[6] : 0;
     unsigned source_port = 0;
@@ -351,6 +352,7 @@ static bool submit_frame(const net_frame_t *frame, const uint8_t self_mac[6],
              (unsigned)frame->length, (unsigned)raw_length, (unsigned)next,
              source_port, destination_port, (unsigned)flags, esp_err_to_name(result),
              (unsigned long)stats.tx_radio_ok, (unsigned long)stats.tx_radio_failed);
+#endif
     return true;
 }
 
@@ -465,11 +467,13 @@ static bool fast_post_flight_transmit(const net_frame_t *frame, uint64_t trace_t
     } else {
         ++stats.tx_radio_failed;
     }
+#if !CONFIG_BRIDGE_AIRDROP_QUIET_FRAME_LOGS
     ESP_LOGI(TAG, "AWDL-NETIF-TX-FAST eth=%u raw=%u tcp_src=%u tcp_dst=%u flags=0x%02x "
                   "driver=%s ok=%lu failed=%lu",
              (unsigned)frame->length, (unsigned)raw_length, (unsigned)info.src_port,
              (unsigned)info.dst_port, (unsigned)info.flags, esp_err_to_name(result),
              (unsigned long)stats.tx_radio_ok, (unsigned long)stats.tx_radio_failed);
+#endif
     return true;
 }
 #endif

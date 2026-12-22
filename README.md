@@ -23,6 +23,8 @@
 
 **握手失败摘要诊断实机首轮（2026-12-22，已烧录）**：逐连接复核显示固定实例r1/r2/r3均经历服务器flight跨窗或队头阻塞。默认关闭的 `CONFIG_BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY` 以每连接88 B `.bss` 计数与最近4个BIO记录类型/长度，只在失败时输出一行`AIRDROP-TLS-FAIL-SUMMARY`。诊断候选 **982,592 B**，sha256 `3b320bed7cd93676b8763e2636a4a035ece95f3f79dc72ec6e3007c5e1dc03e6`，`firmware/build/esp32s3/usb_ncm_r6_diag`，固定实例`f85b1b920e78`、TLS_TRACE关闭、failure summary开启、APP `3689a28`，**经用户确认由COM4烧录校验，为当前板卡镜像**。首轮120 s冷启动全失败但取得18条摘要：7条TLS_UP后HTTP等待失败，服务器`tx=6/1433`已生成ServerHello/Certificate/SKE/SHD/CCS6/Finished45，但实际eth80/119 B最终flight到 `TLS_UP` 后约911–1008 ms才在下一AWDL周期发出，并与iPhone RST同轮；握手后未再收HTTP字节。另7条仅发前4帧1382 B、2条仅前2帧1035 B、2条BIO无收发（含8 s `-26624`），同时证明队头阻塞仍在。**结论：瓶颈直接落在最终服务器flight跨窗与iPhone约1 s超时竞争，不再是Finished未生成或纯ACK过滤；早期首flight丢包/占位也存在。** 下一轮优先单变量试验降低关键路径同步逐帧UART日志（保留失败摘要），观察最终flight提交到实际空口发送延迟及fast path是否命中；并发/ECDSA/端口隔离分开后续验证。评估更新见 [R6握手失败诊断与并发评估](docs/r6-handshake-concurrency-evaluation.md)，M6/M7仍未通过。
 
+**逐帧UART日志静默候选（2026-12-22，代码/测试/构建完成，未烧录）**：新增默认关闭的`CONFIG_BRIDGE_AIRDROP_QUIET_FRAME_LOGS`，只抑制`AWDL-NETIF-TX`、`AWDL-NETIF-TX-FAST`、`AWDL-TCP-RX`逐帧同步日志；保留失败摘要、TLS/HTTP结果、窗口Echo/Advertisement、mDNS和错误日志。候选 **981,600 B**，sha256 `59d5285f8fd75a354953547d4318a7697e5001a61453dfaabd35340061f24cf2`，`firmware/build/esp32s3/usb_ncm_r6_quiet`，固定实例、FAILURE_SUMMARY开启、TLS_TRACE关闭、QUIET_FRAME_LOGS开启；主机`ctest`18/18、主E15/独立USB NCM重建通过。**尚未烧录，当前板卡仍是诊断候选982,592 B。** 下一步只烧该单变量候选，对比BIO提交到eth80/119 B实际发出的延迟、`TLS_UP`后HTTP成功率和冷启动UI时延；不改证书/队列/窗口。
+
 ## 运行现有 SoftAP 共存实验
 
 当前构建环境为 ESP-IDF **v6.1.1**，全部实验配置已在该版本下交叉编译通过；早期实验记录基于 v5.5.6。打开已激活工具链的 ESP-IDF PowerShell，在项目根目录运行以下命令。串口请替换为实际的 COM 号。板型和串口识别见 [硬件说明](docs/hardware.md)。[ESP-IDF Windows 工程指南](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/get-started/windows-start-project.html)

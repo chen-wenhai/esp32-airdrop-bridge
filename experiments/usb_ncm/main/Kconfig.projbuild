@@ -141,6 +141,10 @@ config BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY
     bool "Emit one compact TLS BIO milestone summary when a connection fails"
     default n
 
+config BRIDGE_AIRDROP_QUIET_FRAME_LOGS
+    bool "Suppress synchronous per-frame AWDL TCP TX/RX UART logs"
+    default n
+
 config BRIDGE_AIRDROP_ASK_STAGE_LOGS
     bool "Log staged /Ask receive and response milestones"
     default n

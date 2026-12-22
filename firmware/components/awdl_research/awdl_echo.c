@@ -480,8 +480,10 @@ static void observe_tcp_packet(const awdl_data_t *data, const awdl_ipv6_t *ipv6)
     }
     const uint16_t source_port = get_be16(tcp);
     const uint16_t destination_port = get_be16(tcp + 2);
+#if !CONFIG_BRIDGE_AIRDROP_QUIET_FRAME_LOGS
     const uint32_t sequence = get_be32(tcp + 4);
     const uint32_t acknowledgment = get_be32(tcp + 8);
+#endif
     const uint8_t flags = tcp[13];
     const bool syn_only = (flags & 0x02) != 0 && (flags & 0x10) == 0;
     const bool to_advertised = destination_port == CONFIG_BRIDGE_AIRDROP_PORT;
@@ -493,10 +495,13 @@ static void observe_tcp_packet(const awdl_data_t *data, const awdl_ipv6_t *ipv6)
     if (to_advertised) {
         ++advert.tcp_to_advertised_port;
     }
+#if !CONFIG_BRIDGE_AIRDROP_QUIET_FRAME_LOGS
     const uint32_t total = advert.tcp_packets;
     const uint32_t syns = advert.tcp_syn;
     const uint32_t to_port = advert.tcp_to_advertised_port;
+#endif
     portEXIT_CRITICAL(&echo_lock);
+#if !CONFIG_BRIDGE_AIRDROP_QUIET_FRAME_LOGS
     if (to_advertised || source_port == CONFIG_BRIDGE_AIRDROP_PORT || syn_only) {
         ESP_LOGI(TAG, "AWDL-TCP-RX src_port=%u dst_port=%u flags=0x%02x seq=%lu ack=%lu "
                       "bytes=%u from=%02x:%02x:%02x:%02x:%02x:%02x tcp=%lu syn=%lu to_port=%lu",
@@ -507,6 +512,7 @@ static void observe_tcp_packet(const awdl_data_t *data, const awdl_ipv6_t *ipv6)
                  data->source[4], data->source[5], (unsigned long)total,
                  (unsigned long)syns, (unsigned long)to_port);
     }
+#endif
 }
 
 static void mdns_responder_task(void *argument)
