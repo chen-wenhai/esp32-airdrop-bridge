@@ -137,6 +137,10 @@ config BRIDGE_AIRDROP_TLS_READ_DIAGNOSTICS
     bool "Log bounded TLS read diagnostics on error"
     default n
 
+config BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY
+    bool "Emit one compact TLS BIO milestone summary when a connection fails"
+    default n
+
 config BRIDGE_AIRDROP_ASK_STAGE_LOGS
     bool "Log staged /Ask receive and response milestones"
     default n

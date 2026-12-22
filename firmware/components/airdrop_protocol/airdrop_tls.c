@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -143,6 +144,173 @@ typedef struct {
 } tls_session_t;
 
 static tls_session_t session;
+
+#if CONFIG_BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY
+enum {
+    TLS_DIAG_LAST_RECORDS = 4,
+};
+
+typedef enum {
+    TLS_DIAG_PHASE_HANDSHAKE = 0,
+    TLS_DIAG_PHASE_HTTP_WAIT,
+    TLS_DIAG_PHASE_UPLOAD,
+    TLS_DIAG_PHASE_DONE,
+} tls_diag_phase_t;
+
+typedef struct {
+    tls_diag_phase_t phase;
+    int64_t start_us;
+    int64_t handshake_done_us;
+    uint32_t tx_calls;
+    uint32_t rx_calls;
+    size_t tx_bytes;
+    size_t rx_bytes;
+    int64_t last_tx_us;
+    int64_t last_rx_us;
+    uint8_t tx_types[TLS_DIAG_LAST_RECORDS];
+    uint8_t rx_types[TLS_DIAG_LAST_RECORDS];
+    uint16_t tx_lengths[TLS_DIAG_LAST_RECORDS];
+    uint16_t rx_lengths[TLS_DIAG_LAST_RECORDS];
+    uint8_t tx_records;
+    uint8_t rx_records;
+} tls_failure_diag_t;
+
+static tls_failure_diag_t tls_failure_diag;
+
+static void tls_diag_reset(void)
+{
+    memset(&tls_failure_diag, 0, sizeof(tls_failure_diag));
+    tls_failure_diag.phase = TLS_DIAG_PHASE_HANDSHAKE;
+    tls_failure_diag.start_us = esp_timer_get_time();
+    tls_failure_diag.handshake_done_us = 0;
+    tls_failure_diag.last_tx_us = 0;
+    tls_failure_diag.last_rx_us = 0;
+}
+
+static const char *tls_diag_phase_name(tls_diag_phase_t phase)
+{
+    switch (phase) {
+    case TLS_DIAG_PHASE_HANDSHAKE:
+        return "handshake";
+    case TLS_DIAG_PHASE_HTTP_WAIT:
+        return "http_wait";
+    case TLS_DIAG_PHASE_UPLOAD:
+        return "upload";
+    case TLS_DIAG_PHASE_DONE:
+        return "done";
+    default:
+        return "unknown";
+    }
+}
+
+static void tls_diag_record(uint8_t *types, uint16_t *lengths, uint8_t *count,
+                            const unsigned char *data, size_t length)
+{
+    if (length == 0 || data == NULL) {
+        return;
+    }
+    const uint8_t type = data[0];
+    const uint16_t recorded_length = length > UINT16_MAX ? UINT16_MAX : (uint16_t)length;
+    uint8_t index = *count;
+    if (index >= TLS_DIAG_LAST_RECORDS) {
+        memmove(types, types + 1, TLS_DIAG_LAST_RECORDS - 1);
+        memmove(lengths, lengths + 1,
+                (TLS_DIAG_LAST_RECORDS - 1) * sizeof(lengths[0]));
+        index = TLS_DIAG_LAST_RECORDS - 1;
+    } else {
+        ++(*count);
+    }
+    types[index] = type;
+    lengths[index] = recorded_length;
+}
+
+static int tls_bio_send(void *context, const unsigned char *data, size_t length)
+{
+    tls_session_t *tls = context;
+    const int result = mbedtls_net_send(&tls->net, data, length);
+    if (result > 0) {
+        ++tls_failure_diag.tx_calls;
+        tls_failure_diag.tx_bytes += (size_t)result;
+        tls_failure_diag.last_tx_us = esp_timer_get_time();
+        tls_diag_record(tls_failure_diag.tx_types, tls_failure_diag.tx_lengths,
+                        &tls_failure_diag.tx_records, data, (size_t)result);
+    }
+    return result;
+}
+
+static int tls_bio_recv(void *context, unsigned char *data, size_t length)
+{
+    tls_session_t *tls = context;
+    const int result = mbedtls_net_recv(&tls->net, data, length);
+    if (result > 0) {
+        ++tls_failure_diag.rx_calls;
+        tls_failure_diag.rx_bytes += (size_t)result;
+        tls_failure_diag.last_rx_us = esp_timer_get_time();
+        tls_diag_record(tls_failure_diag.rx_types, tls_failure_diag.rx_lengths,
+                        &tls_failure_diag.rx_records, data, (size_t)result);
+    }
+    return result;
+}
+
+static void tls_diag_format_records(char *out, size_t out_size,
+                                    const uint8_t *types, const uint16_t *lengths,
+                                    uint8_t count)
+{
+    if (out_size == 0) {
+        return;
+    }
+    if (count == 0) {
+        snprintf(out, out_size, "none");
+        return;
+    }
+    size_t used = 0;
+    for (uint8_t index = 0; index < count && used < out_size; ++index) {
+        const int written = snprintf(out + used, out_size - used, "%s%02x:%u",
+                                     index == 0 ? "" : ",", types[index],
+                                     (unsigned)lengths[index]);
+        if (written <= 0 || (size_t)written >= out_size - used) {
+            break;
+        }
+        used += (size_t)written;
+    }
+}
+
+static void tls_diag_log_failure(unsigned connection, unsigned source_port, int status,
+                                 bool tls_connected)
+{
+    const int64_t now_us = esp_timer_get_time();
+    const int64_t duration_ms = (now_us - tls_failure_diag.start_us) / 1000;
+    const int64_t handshake_ms = tls_failure_diag.handshake_done_us > 0
+                                     ? (tls_failure_diag.handshake_done_us -
+                                        tls_failure_diag.start_us) / 1000
+                                     : duration_ms;
+    const int64_t http_ms = tls_failure_diag.handshake_done_us > 0
+                                ? (now_us - tls_failure_diag.handshake_done_us) / 1000
+                                : 0;
+    const long long tx_age_ms = tls_failure_diag.last_tx_us > 0
+                                    ? (now_us - tls_failure_diag.last_tx_us) / 1000
+                                    : -1;
+    const long long rx_age_ms = tls_failure_diag.last_rx_us > 0
+                                    ? (now_us - tls_failure_diag.last_rx_us) / 1000
+                                    : -1;
+    char tx_records[64];
+    char rx_records[64];
+    tls_diag_format_records(tx_records, sizeof(tx_records), tls_failure_diag.tx_types,
+                            tls_failure_diag.tx_lengths, tls_failure_diag.tx_records);
+    tls_diag_format_records(rx_records, sizeof(rx_records), tls_failure_diag.rx_types,
+                            tls_failure_diag.rx_lengths, tls_failure_diag.rx_records);
+    ESP_LOGW(TAG,
+             "AIRDROP-TLS-FAIL-SUMMARY conn=%u port=%u tls=%u status=%d stage=%s "
+             "dur_ms=%lld hs_ms=%lld http_ms=%lld tx=%u/%u rx=%u/%u "
+             "tx_age_ms=%lld rx_age_ms=%lld last_tx=%s last_rx=%s",
+             connection, source_port, tls_connected ? 1u : 0u, status,
+             tls_diag_phase_name(tls_failure_diag.phase),
+             (long long)duration_ms, (long long)handshake_ms, (long long)http_ms,
+             (unsigned)tls_failure_diag.tx_calls, (unsigned)tls_failure_diag.tx_bytes,
+             (unsigned)tls_failure_diag.rx_calls, (unsigned)tls_failure_diag.rx_bytes,
+             tx_age_ms, rx_age_ms, tx_records, rx_records);
+}
+#endif
 
 static size_t find_header_end(const uint8_t *data, size_t length)
 {
@@ -473,6 +641,9 @@ static bool send_upload_status(int code, const char *reason, int *status)
 
 static int serve_upload(size_t header_bytes, size_t received, bool chunked, size_t content_length)
 {
+#if CONFIG_BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY
+    tls_failure_diag.phase = TLS_DIAG_PHASE_UPLOAD;
+#endif
     int status = 0;
     char content_type[64] = "";
     char expect[32] = "";
@@ -995,6 +1166,9 @@ static int serve_http(void)
 
 static void handle_connection(int client_fd, const struct sockaddr_in6 *source, unsigned number)
 {
+#if CONFIG_BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY
+    tls_diag_reset();
+#endif
     (void)fcntl(client_fd, F_SETFL, fcntl(client_fd, F_GETFL, 0) | O_NONBLOCK);
     const int no_delay = 1;
     (void)setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay));
@@ -1045,7 +1219,11 @@ static void handle_connection(int client_fd, const struct sockaddr_in6 *source, 
 #if defined(MBEDTLS_SSL_VARIABLE_BUFFER_LENGTH)
         (void)mbedtls_ssl_set_mtu(&session.ssl, 1460);
 #endif
+#if CONFIG_BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY
+        mbedtls_ssl_set_bio(&session.ssl, &session, tls_bio_send, tls_bio_recv, NULL);
+#else
         mbedtls_ssl_set_bio(&session.ssl, &session.net, mbedtls_net_send, mbedtls_net_recv, NULL);
+#endif
         const int64_t deadline_us = esp_timer_get_time() +
                                     (int64_t)TLS_HANDSHAKE_TIMEOUT_MS * 1000;
         do {
@@ -1065,6 +1243,12 @@ static void handle_connection(int client_fd, const struct sockaddr_in6 *source, 
         }
     }
     const bool tls_connected = status == 0;
+#if CONFIG_BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY
+    tls_failure_diag.handshake_done_us = esp_timer_get_time();
+    if (tls_connected) {
+        tls_failure_diag.phase = TLS_DIAG_PHASE_HTTP_WAIT;
+    }
+#endif
     if (tls_connected) {
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
         awdl_tls_trace_record_tls_connected((uint64_t)esp_timer_get_time());
@@ -1076,6 +1260,11 @@ static void handle_connection(int client_fd, const struct sockaddr_in6 *source, 
                  number, mbedtls_ssl_get_version(&session.ssl),
                  mbedtls_ssl_get_ciphersuite(&session.ssl), (unsigned)peer_cert_bytes);
         status = serve_http();
+#if CONFIG_BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY
+        if (status == 0) {
+            tls_failure_diag.phase = TLS_DIAG_PHASE_DONE;
+        }
+#endif
         const int close_status = mbedtls_ssl_close_notify(&session.ssl);
         ESP_LOGI(TAG, "AIRDROP-TLS-END connection=%u http_status=%d notify=%d",
                  number, status, close_status);
@@ -1088,6 +1277,12 @@ static void handle_connection(int client_fd, const struct sockaddr_in6 *source, 
     ESP_LOGW(TAG, "AIRDROP-TLS-RESULT connection=%u source=%s port=%u tls=%u status=%d",
              number, address, (unsigned)ntohs(source->sin6_port), tls_connected ? 1u : 0u,
              status);
+#if CONFIG_BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY
+    if (!tls_connected || status != 0) {
+        tls_diag_log_failure(number, (unsigned)ntohs(source->sin6_port), status,
+                             tls_connected);
+    }
+#endif
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
     awdl_tls_trace_dump(number, status, tls_connected);
 #endif

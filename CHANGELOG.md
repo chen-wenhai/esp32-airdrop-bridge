@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-22 · R6 握手失败低开销摘要与非阻塞/并发方案评估（代码/测试/构建完成，未烧录）
+
+- **失败摘要诊断选项**：新增默认关闭的 `CONFIG_BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY`（主固件与`experiments/usb_ncm`独立Kconfig副本均定义），在`airdrop_tls.c`用每连接少量静态计数器记录阶段、时间、tx/rx调用与字节数、最后收发时刻及最近4次底层TLS记录首字节/长度；不设trace ring、不在尝试过程中输出。仅当握手失败或最终status非0时，在既有`AIRDROP-TLS-RESULT`后输出一行`AIRDROP-TLS-FAIL-SUMMARY ... stage=handshake|http_wait|upload|done ... last_tx=... last_rx=...`。`sdkconfig.usb_airdrop_storage.defaults` 已启用该项用于下一候选；`BRIDGE_AIRDROP_TLS_TRACE` 仍关闭，未改HTTP/storage/证书算法或并发模型。
+- **内存/开销**：ELF符号 `tls_failure_diag` 大小 **0x58=88 B `.bss`**；诊断候选比固定实例候选增加约1.57 KB代码/只读数据，无新增堆分配。记录类型是mbedTLS net BIO边界的首字节（如16 handshake、14 CCS、15 alert、17 application_data）及该次调用返回字节数，不直接当作解密明文或单条完整记录。
+- **并发方案评估**：新增 [R6 握手失败诊断与非阻塞/并发方案评估](docs/r6-handshake-concurrency-evaluation.md)，对照缩短超时、有界2槽单任务非阻塞状态机、双worker任务、监听队列抢占、ECDSA证书与端口隔离。当前日志证据优先指向单连接阻塞与跨窗/重传；推荐先仅烧录诊断候选确认客户端/服务器最后记录和停止点，再按证据实现2槽协作握手（共享只读cert/config可行性、运行时堆/I/O缓冲与最低66 KB余量须实测），之后才单变量ECDSA/端口隔离；不将并发或ECDSA写成已实现。
+- **验证（未烧录）**：主机 `ctest` **18/18**；诊断候选 `firmware/build/esp32s3/usb_ncm_r6_diag/s3_bridge_usb_ncm.bin` **982,592 B**，sha256 `3b320bed7cd93676b8763e2636a4a035ece95f3f79dc72ec6e3007c5e1dc03e6`，固定实例`f85b1b920e78`、随机实例关闭、TLS_TRACE关闭、TLS_FAILURE_SUMMARY开启；主E15重建904,096 B（sha256 `6cbe653237b535a1f1606460d5871ae34c17dd5d44e0d7b050582c981b5874ab`）、独立USB NCM 403,888 B（sha256 `4fab0e15a9b27f0f11b0781bdea4d3fed63ec9be8e688b21ac3f23ab17d1c2f7`）通过。**当前板卡仍是固定实例候选981,024 B（sha256 2eee96df…62628ac96），尚未烧录诊断候选；需用户再次确认后实机验证。**
+
 ## 2026-12-22 · R6 稳定性第一轮实机冷启动对照：固定实例 1/3 完整成功，可靠性未解决
 
 - **随机实例候选烧录**：用户确认后经COM4烧录 `usb_ncm_r6_round1` 镜像981,040 B（sha256 `1feb86c6…504c809e`，APP `7350110`，trace关闭、随机实例开启），esptool校验。第1轮冷启动：advertiser `e74d6e68aca2`，首mDNS应答16.82 s，conn6 TLS后 `HTTP-READ-ERR -80 received=99`，conn8于71.463 s完成 `/Discover`200，无Ask/Upload；用户120 s内未看到UI。第2轮重启后advertiser变更为`12e0a7622c17`，iPhone仍持续查询上一轮旧实例`e74d6e68aca2`（日志10次实例查询全为旧名，未查询新名），未完成Discover；20条TLS结果18失败。**由此确认随机实例每次重启轮换会与iPhone mDNS缓存冲突，不能用于连续冷启动稳定性对照。**

@@ -21,6 +21,8 @@
 
 - **固定实例三轮120 s冷启动**：第1轮用户120 s内未看到，串口只有mDNS PTR应答、两次TLS建立后HTTP `-80 received=0`，无Discover200；第2轮用户约60–120 s看到并尝试发送但失败/等待，串口两次Discover200（62.15 s、71.65 s）但无`/Ask`，多次TLS `-80`/`-26624`；第3轮用户约30–60 s看到并**发送成功**：30.073 s Discover200、48.913 s Ask四级通过、57.272 s compact工作区（free132576/largest77824）、58.338 s Upload `wire=5880→body5867`、58.895 s `STORAGE-FILE readback=ok`/`STORAGE-META ok`/`AIRDROP-UPLOAD-STORAGE-OK`。该轮启动heap158,284/min156,344/largest114,688，运行期min_heap66,244，无panic/分配失败/trace输出；API与curl下载65,536 B哈希一致，设备记录STORAGE-DOWNLOAD ok。**结果：界面看到2/3、Discover2002/3、完整发送1/3；可靠性未解决。** 成功轮时延低于旧优化镜像run54的单次成功，但样本小且有缓存/重试差异，不能归因单变量；证书仍RSA-2048，端口隔离/ECDSA/BLE与更大样本未做，M6/M7仍未通过。详见 [变更记录](CHANGELOG.md)、[实验日志](docs/experiment-log.md) 与 [USB NCM说明](experiments/usb_ncm/README.md)。
 
+**握手失败摘要诊断候选（2026-12-22，代码/测试/构建完成，未烧录）**：逐连接复核显示固定实例 r1 存在服务器最后80/119 B出帧拖到下一窗口、r2存在旧连接无ClientHello占用导致新连接延迟约4.22 s的队头阻塞，r3成功轮也经历跨窗和重传。新增默认关闭的 `CONFIG_BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY`：每连接仅88 B `.bss` 计数与最近4个BIO记录类型/长度，只对失败输出一行`AIRDROP-TLS-FAIL-SUMMARY`（不打全量trace、不分配堆）。诊断候选 **982,592 B**，sha256 `3b320bed…5e1dc03e6`，构建目录`firmware/build/esp32s3/usb_ncm_r6_diag`，固定实例、tls_trace关闭、failure summary开启；主机`ctest`18/18，主E15/独立USB NCM重建通过。**未烧录；当前板卡仍是981,024 B固定实例候选。** 并发/非阻塞方案评估见 [R6握手失败诊断与并发评估](docs/r6-handshake-concurrency-evaluation.md)，建议先只烧录诊断候选确认最后CKE/CCS/Finished/alert及停止点，再按证据实施有界2槽协作握手；ECDSA/端口隔离留待后续单变量，M6/M7仍未通过。
+
 ## 运行现有 SoftAP 共存实验
 
 当前构建环境为 ESP-IDF **v6.1.1**，全部实验配置已在该版本下交叉编译通过；早期实验记录基于 v5.5.6。打开已激活工具链的 ESP-IDF PowerShell，在项目根目录运行以下命令。串口请替换为实际的 COM 号。板型和串口识别见 [硬件说明](docs/hardware.md)。[ESP-IDF Windows 工程指南](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/get-started/windows-start-project.html)

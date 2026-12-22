@@ -111,6 +111,12 @@ idf.py -C experiments/usb_ncm -B $build -DSDKCONFIG="$build\sdkconfig" `
 
 **fixed-r3成功细节**：启动heap158,284/min156,344/largest114,688 B；connection3于30.0728 s Discover200；connection4于48.913 s `/Ask`四级（header99、wire4419→4406、plist valid=1、200 body111）；connection5于57.272 s `AIRDROP-UPLOAD-WORKSPACE mode=compact body_limit=24576 dict=32768 free=132576 largest=77824`，58.338 s Upload `wire=5880→body5867`，58.895 s `STORAGE-FILE result=ok ... bytes=65536 sha256=f0a3…d7033 readback=ok`、`STORAGE-META result=ok offset=0x1ff000`、`AIRDROP-UPLOAD-STORAGE-OK files=2 bytes=65765`、`tls=1 status=0`。运行期最低heap66,244 B、最小largest81,920 B，无panic/看门狗/ALLOC-FAIL，日志中无TLS-TRACE输出。随后`/api/airdrop` available同摘要，curl下载65,536 B约0.209 s、哈希一致，`r6_s1_fixed_round3_download.log`记录`STORAGE-DOWNLOAD result=ok`。**固定实例三轮：UI可见2/3、Discover2002/3、完整发送1/3；可靠性未解决。** 成功轮比旧run54更快且运行期最低heap提高，但样本、缓存与重试历史不同，不能严格因果归因；失败轮仍有TLS建立后不发HTTP/握手失败。证书仍RSA-2048，端口隔离/ECDSA/BLE后续再做，M6/M7未通过。
 
+### 握手失败摘要诊断候选（2026-12-22，仅测试/构建，未烧录）
+
+逐连接复核显示：r1有服务器最后80/119 B出帧直到下一窗口才发送、同刻HTTP `-80 received=0`；r2旧连接无ClientHello占用到超时，新port53099的ClientHello已在43.194 s到达却到47.415 s旧连接释放后才获服务器响应（延迟约4.22 s）；r3成功轮同样有重传/跨窗。为不重开会阻塞UART的全量trace，新增默认关闭的 `CONFIG_BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY`，本组合defaults启用它：静态 `tls_failure_diag` 88 B `.bss`，只记阶段、耗时、收发调用/字节数、最近收发时刻、最近4个BIO记录类型和长度；仅在失败时输出一行 `AIRDROP-TLS-FAIL-SUMMARY ... stage=... last_tx=... last_rx=...`。`last_tx`可区分底层记录类型（例如handshake/CCS/alert），但一次调用不保证等于一条完整记录。
+
+诊断候选 `firmware/build/esp32s3/usb_ncm_r6_diag/s3_bridge_usb_ncm.bin` **982,592 B**，sha256 `3b320bed7cd93676b8763e2636a4a035ece95f3f79dc72ec6e3007c5e1dc03e6`，固定实例`f85b1b920e78`、随机实例关闭、TLS_TRACE关闭、FAILURE_SUMMARY开启；主机`ctest`18/18、主E15/独立USB NCM重建通过。**未烧录，当前COM4板卡仍为981,024 B固定实例候选。** 下一步先只烧录该诊断候选收集失败行，不叠加ECDSA/并发代码。非阻塞/并发方案对比（2槽协作状态机、worker tasks、抢占、ECDSA、端口隔离）及内存/风险详见 [R6握手失败诊断与并发评估](../../docs/r6-handshake-concurrency-evaluation.md)。
+
 ### 后续硬件验证重点
 
 1. 在同一镜像上完成至少三次连续 iPhone 上传→Chrome下载→哈希一致，记录每次发现/TLS/Ask/Upload 时延；本轮多次 `-80/-26624` 重试后才成功、UI出现时间不稳定。

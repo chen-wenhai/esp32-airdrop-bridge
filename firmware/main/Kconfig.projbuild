@@ -242,6 +242,19 @@ config BRIDGE_AIRDROP_TLS_READ_DIAGNOSTICS
         ending in status -135 reached HTTP parsing (for example /Ask) or
         failed inside mbedTLS before any request byte was decrypted.
 
+config BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY
+    bool "R6: emit one compact TLS BIO milestone summary when a connection fails"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Low-overhead diagnostics for intermittent handshake failures. Keeps a
+        few counters and the last four transport send/receive record types and
+        lengths per sequential connection without a RAM trace ring or UART
+        output during the attempt. Only on failure emits one
+        AIRDROP-TLS-FAIL-SUMMARY line with failure stage, duration, byte/call
+        counters and record summaries. Disabled by default except explicit R6
+        diagnostic builds.
+
 config BRIDGE_AIRDROP_ASK_STAGE_LOGS
     bool "E13 observability: log Ask header/body/plist/response stages after reply submission"
     default n
