@@ -1,4 +1,5 @@
 #include "awdl_netif.h"
+#include "awdl_tcp_meta.h"
 #include "awdl_txseq.h"
 
 #include <stdlib.h>
@@ -360,14 +361,6 @@ enum {
 };
 
 typedef struct {
-    uint8_t handshake_type;
-    uint8_t flags;
-    uint16_t src_port;
-    uint16_t dst_port;
-    uint32_t seq;
-} tls_frame_info_t;
-
-typedef struct {
     uint16_t dst_port;
     uint32_t seq;
     uint8_t handshake_type;
@@ -377,49 +370,6 @@ typedef struct {
 static flight_seen_t flight_seen[FLIGHT_SEEN_SLOTS];
 static unsigned flight_seen_next;
 static uint64_t flight_hold_until_us;
-
-static bool parse_tls_frame_info(const net_frame_t *frame, tls_frame_info_t *out)
-{
-    if (frame->length < 14 + 40 + 20 + 6) {
-        return false;
-    }
-    const uint8_t *ethernet = frame->bytes;
-    if (ethernet[12] != 0x86 || ethernet[13] != 0xdd) {
-        return false;
-    }
-    const uint8_t *ipv6 = ethernet + 14;
-    if ((ipv6[0] >> 4) != 6 || ipv6[6] != 6) {
-        return false;
-    }
-    const size_t ip_payload_len = ((size_t)ipv6[4] << 8) | ipv6[5];
-    if (ip_payload_len < 20 || 40 + ip_payload_len > (size_t)frame->length - 14) {
-        return false;
-    }
-    const uint8_t *tcp = ipv6 + 40;
-    const size_t tcp_header_len = (size_t)(tcp[12] >> 4) * 4;
-    if (tcp_header_len < 20 || tcp_header_len > ip_payload_len) {
-        return false;
-    }
-    const size_t payload_len = ip_payload_len - tcp_header_len;
-    const uint8_t *payload = tcp + tcp_header_len;
-    out->handshake_type = 0;
-    out->flags = tcp[13];
-    out->src_port = (uint16_t)(((uint16_t)tcp[0] << 8) | tcp[1]);
-    out->dst_port = (uint16_t)(((uint16_t)tcp[2] << 8) | tcp[3]);
-    out->seq = ((uint32_t)tcp[4] << 24) | ((uint32_t)tcp[5] << 16) |
-               ((uint32_t)tcp[6] << 8) | tcp[7];
-    if (payload_len < 6 || payload[0] != 0x16 || payload[1] != 0x03) {
-        return true;
-    }
-    out->handshake_type = payload[5];
-    return true;
-}
-
-static bool is_server_flight_handshake(uint8_t handshake_type)
-{
-    return handshake_type == 0x02 || handshake_type == 0x0b ||
-           handshake_type == 0x0c || handshake_type == 0x0e;
-}
 
 static bool flight_seen_before(uint16_t dst_port, uint32_t seq, uint8_t handshake_type)
 {
@@ -444,14 +394,15 @@ static void flight_mark_seen(uint16_t dst_port, uint32_t seq, uint8_t handshake_
 #if CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT
 static bool fast_post_flight_transmit(const net_frame_t *frame, uint64_t trace_time_us)
 {
-    tls_frame_info_t info = {0};
-    if (!parse_tls_frame_info(frame, &info) ||
+    awdl_tcp_meta_t info = {0};
+    if (!awdl_tcp_parse_frame(frame->bytes, frame->length, &info) ||
         info.src_port != CONFIG_BRIDGE_AIRDROP_PORT) {
         return false;
     }
     // SYN/SYN-ACK and the unencrypted server flight stay on the synchronized
     // BATCH path. Everything after the initial SKE/SHD is eligible.
-    if ((info.flags & 0x02) != 0 || is_server_flight_handshake(info.handshake_type)) {
+    if ((info.flags & 0x02) != 0 ||
+        awdl_tcp_is_server_flight_handshake(info.handshake_type)) {
         return false;
     }
 #if CONFIG_BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT
@@ -550,9 +501,11 @@ size_t awdl_netif_flush_tx(const uint8_t self_mac[6], uint16_t *wifi_sequence,
     while (flushed < maximum_frames &&
            xQueuePeek(tx_queue, &radio_tx_scratch, 0) == pdTRUE) {
         const uint64_t now_us = (uint64_t)esp_timer_get_time();
-        tls_frame_info_t info = {0};
-        const bool parsed = parse_tls_frame_info(&radio_tx_scratch, &info);
-        const bool server_flight = parsed && is_server_flight_handshake(info.handshake_type);
+        awdl_tcp_meta_t info = {0};
+        const bool parsed = awdl_tcp_parse_frame(radio_tx_scratch.bytes,
+                                                 radio_tx_scratch.length, &info);
+        const bool server_flight =
+            parsed && awdl_tcp_is_server_flight_handshake(info.handshake_type);
         const bool retransmission =
             server_flight &&
             flight_seen_before(info.dst_port, info.seq, info.handshake_type);

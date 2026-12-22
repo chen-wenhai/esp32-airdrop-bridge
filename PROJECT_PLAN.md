@@ -675,6 +675,8 @@ https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/coexist
 | 最重要的技术难点（Receiver） | 把仅一轮成功的 R6 链路做到可重复与可靠：三次连续上传/下载/哈希、可靠的取消/断线检测与重试（64 KiB 可被传输缓冲全部吸收，服务端日志不能单独证明客户端取消）；恢复/扩大 encoded body 上限并支持大文件（内部RAM释放/PSRAM/边收边解压）；补文件系统/多文件/目录/列表与下载并发锁；改善发现/握手稳定性与 iOS UI 出现时延。Apple身份/Contacts Only仍属未实现边界；整文件暂存与原定约束的取舍待定 |
 
 > **2026-12-22 R6 实机结果**：见 [实验日志](docs/experiment-log.md) run51–run58 与 [变更记录](CHANGELOG.md)。首版组合镜像995,792 B可启动与枚举USB NCM，但最大连续块不足以容纳原96 KiB工作区；内存优化后的984,864 B镜像（TinyUSB NTB缩小、STREAM_STORAGE路径在 largest<98,304时回退24 KiB encoded body+32 KiB字典=57,344 B）启动heap150,504 B/min148,808 B/largest106,496 B，上传时heap最低59,220 B且无失败。完整串口证据已取得：Discover/Ask四级、Upload `wire=5906→body=5893`、STORAGE-FILE回读ok、STORAGE-META ok、Upload200及tls=1 status=0；用户确认iPhone发送成功。下载经设备日志、curl、Chrome159无头实际点击、RTS重启后复读均验证65,536 B和SHA-256一致。**仍只完成一轮成功，紧凑body上限24 KiB且多次TLS重试后才成功；curl限速中断只证明客户端重试，不证明服务端感知取消；M4/M5–M7最终验收未通过。**
+>
+> **R6 稳定性第一轮候选（2026-12-22，仅主机测试/交叉编译，未烧录）**：针对 run54 的多次TLS重试/长耗时，第一轮已做纯ACK快路径最小帧长80→74 B修复并抽出纯C解析模块及测试；握手超时45→8 s、请求读取20→8 s；1000 Hz配置下握手轮询10 ms→1 tick；R6组合默认关闭全量TLS trace输出。`ctest`18/18，三配置重建通过，候选组合镜像981,040 B（sha256 `1feb86c6…504c809e`，`firmware/build/esp32s3/usb_ncm_r6_round1`）。**板卡仍运行上一已验证984,864 B镜像；证书仍RSA-2048、全局fast/hold状态未按端口隔离，随机service_id/BLE未动；需用户确认烧录后做同条件120 s冷启动3轮对照，当前不宣称失败已消除。** 详见 [CHANGELOG](CHANGELOG.md) 与 [USB NCM实验说明](experiments/usb_ncm/README.md)。
 
 ## 项目定位
 

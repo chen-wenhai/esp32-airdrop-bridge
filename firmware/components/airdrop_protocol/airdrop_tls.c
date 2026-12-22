@@ -44,8 +44,8 @@ enum {
     TLS_TASK_STACK_BYTES = 16384,
     TLS_REQUEST_BYTES = 16384,
     TLS_HEADER_LIMIT_BYTES = 4096,
-    TLS_HANDSHAKE_TIMEOUT_MS = 45000,
-    TLS_REQUEST_TIMEOUT_MS = 20000,
+    TLS_HANDSHAKE_TIMEOUT_MS = 8000,
+    TLS_REQUEST_TIMEOUT_MS = 8000,
     TLS_RESPONSE_TIMEOUT_MS = 20000,
     TLS_UPLOAD_TIMEOUT_MS = 30000,
     TLS_UPLOAD_MAX_BODY_BYTES = 65536,
@@ -1051,7 +1051,11 @@ static void handle_connection(int client_fd, const struct sockaddr_in6 *source, 
         do {
             status = mbedtls_ssl_handshake(&session.ssl);
             if (status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) {
+#if CONFIG_BRIDGE_AIRDROP_TLS_SHORT_REQUEST_POLL
+                vTaskDelay(1);
+#else
                 vTaskDelay(pdMS_TO_TICKS(10));
+#endif
             }
         } while ((status == MBEDTLS_ERR_SSL_WANT_READ ||
                   status == MBEDTLS_ERR_SSL_WANT_WRITE) && esp_timer_get_time() < deadline_us);

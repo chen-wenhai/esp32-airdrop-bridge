@@ -1,5 +1,14 @@
 # 变更记录
 
+## 2026-12-22 · R6 稳定性第一轮（代码/主机测试/三配置交叉编译完成，未烧录）
+
+- **确认的证据**：对照 `m4b_run54_r6_memfix_upload.log`，connection1 在 `AIRDROP-TLS-CONNECTED` 后约20.29 s以 `status=-26624` 结束，connection4/5分别在前一连接释放约47.2 s、45.3 s后才超时（与45 s握手超时一致）；每条连接关闭后的160行 `TLS-TRACE` 串口输出实测占用约0.2–2.2 s（conn10 2.225 s、conn5 2.117 s、conn1 1.642 s）。原 `parse_tls_frame_info()` 要求 `frame->length >= 80`，而 Ethernet14+IPv6 40+TCP20的纯 ACK 正好74 B，确实被排除；报告中的 `conn7/8` 在窗口尚有余量时仍未能即时发送纯 ACK 与该门限吻合。
+- **纯 ACK/快路径修复**：将 TCP/IPv6/TLS 元数据解析抽出为纯 C `awdl_tcp_meta.c/.h`；最小帧长改为 **74 B**，仅当 TCP payload≥6 B且以 `0x16 0x03` 开头时才读取 TLS handshake type，否则返回成功分类且 `handshake_type=0`。`awdl_netif.c` 的 `fast_post_flight_transmit()` 与 BATCH `flush_tx` 的 server-flight/retransmit 判断改用同一实际解析实现。新增 `tests/test_awdl_tcp_meta.c` 覆盖74 B纯ACK/ SYN、6 B TLS handshake、5 B非握手payload、非TLS应用数据、截断/非IPv6/非TCP/坏TCP头等边界。
+- **死连接快速回收**：`airdrop_tls.c` 的 `TLS_HANDSHAKE_TIMEOUT_MS` 45,000→**8,000 ms**，`TLS_REQUEST_TIMEOUT_MS` 20,000→**8,000 ms**；`TLS_RESPONSE_TIMEOUT_MS`仍20 s，`TLS_UPLOAD_TIMEOUT_MS`仍30 s。握手 `WANT_READ/WANT_WRITE` 在 `CONFIG_BRIDGE_AIRDROP_TLS_SHORT_REQUEST_POLL=y`（1000 Hz）时由10 ms延时改为 `vTaskDelay(1)`（1 tick），默认100 Hz配置仍用10 ms tick，避免零 tick 忙等。listener仍为单连接顺序模型，未改成多worker。
+- **降低串口阻塞**：`experiments/usb_ncm/sdkconfig.usb_airdrop_storage.defaults` 关闭 `CONFIG_BRIDGE_AIRDROP_TLS_TRACE`（仍保留 `HANDSHAKE_QUIET_LOGS` 等）。因此默认R6候选不再在每连接结束吐出最多160行 trace，减少UART占用AWDL周期的问题；需要时序取证时仍可单独实验开启。诊断/历史配置 `sdkconfig.e15_stream_storage_p256_240m` 等未改。
+- **暂未纳入本轮**：实验证书仍为RSA-2048（改ECDSA-P256留待单独实机验证iOS接受性）；`fast_post_flight_active`/`flight_hold_until_us`仍为全局状态（按端口隔离留待下一轮单变量）；随机service_id/BLE对照未动。未新增 Apple 身份、未改变内存紧凑工作区24 KiB上限或 storage 格式。
+- **验证（未烧录）**：ESP-IDF v6.1.1 全量主机 `ctest` **18/18**（原17项+`awdl_tcp_meta`）。三套目标重新交叉编译通过：R6 第一轮候选（新构建目录 `firmware/build/esp32s3/usb_ncm_r6_round1`，trace关闭）`s3_bridge_usb_ncm.bin` **981,040 B**，sha256 `1feb86c6a93081f223c5775985338b3a21818b79cdf240a46b021daf504c809e`；主 E15 storage 配置 **904,096 B**，sha256 `481999c9b061629ab9f68470781c0fbfd2a0c561af09fffd0199a4786db3e6b5`；独立 USB NCM **403,888 B**，sha256 `dd7b6cd1fc80336ee64575dae89fef99a4250b1f0ab5a3a1156a76a033b6f5b0`。**未烧录COM4/未改变板卡当前镜像（仍为上一已验证984,864 B优化镜像）；改善幅度待烧录后以同一iPhone/位置、冷启动3轮对照验证，当前不能宣称失败已消除。**
+
 ## 2026-12-22 · R6 单文件实机闭环首轮通过：iPhone 上传、raw 目录持久化与 Windows Chrome USB 下载
 
 - **首版组合镜像实机启动与 USB 网卡验证**：995,792 B（sha256 `9eece70b…a98a9874`）烧录后启动正常，原生 USB 枚举为 `Espressif Systems USB net`（Windows 以太网 4，`192.168.73.2/24`，网关 `192.168.73.1`），COM5（USB Serial/JTAG）消失，CH343 调试串口为 COM4。`/api/airdrop` 初始 200 `{"available":false}`，`/airdrop-download` 404，状态页与演示下载 65,536 B 哈希一致。启动空闲堆 139,480 B、最低 137,380 B、最大连续块 94,208 B；活跃连接期堆降到约 115–129 KB、最大连续块 69,632–73,728 B，低于 E15 固定 96 KiB 上传工作区，存在分配失败风险。run52 日志中目标 iPhone 在约 36–37 s 做 mDNS 查询、40.7 s 完成 TLS 1.2 与 `/Discover` 200，但未进入 `/Ask` 或 `/Upload`；用户当时反馈未在面板看到 `s3bridge`。

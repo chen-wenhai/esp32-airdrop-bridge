@@ -2,7 +2,7 @@
 
 本组件包含 Receiver 实验传输/匿名协议入口（E15 起含实验性流式解码与 raw Flash 单文件持久化）以及默认关闭的 Sender 实验模块；**不是完整 AirDrop 产品实现**：仅匿名自签实验 profile，Apple 身份验证、文件系统/下载接口与 USB 浏览器转发未实现。
 
-- `airdrop_tls.c` / `include/airdrop_tls.h`：在独立 AWDL ESP-NETIF 的 IPv6 链路本地地址上监听 TCP 端口（默认 8771），每个时刻只处理一个 mbedTLS TLS 1.2 会话，最多 64 次连接；接受套接字启用 `TCP_NODELAY`。握手超时 45 s，请求读取 20 s，响应发送 20 s。
+- `airdrop_tls.c` / `include/airdrop_tls.h`：在独立 AWDL ESP-NETIF 的 IPv6 链路本地地址上监听 TCP 端口（默认 8771），每个时刻只处理一个 mbedTLS TLS 1.2 会话，最多 64 次连接；接受套接字启用 `TCP_NODELAY`。**2026-12-22 稳定性第一轮**将握手超时从45 s收紧为 **8 s**、HTTP请求读取从20 s收紧为 **8 s**，响应发送仍20 s、Upload body读取仍30 s；握手 `WANT_READ/WANT_WRITE` 在 `CONFIG_BRIDGE_AIRDROP_TLS_SHORT_REQUEST_POLL=y`（1000 Hz）时用1 tick，否则用10 ms tick。单连接顺序模型未改；该轮改动仅完成主机测试/交叉编译，尚未烧录实机验证。
 - `airdrop_http.c` / `include/airdrop_http.h`：纯 C 的 `Transfer-Encoding` 头解析与有界 chunked 解码模块，由 `airdrop_tls.c` 调用；解码体上限 8 KiB，读到终止零块及可选 trailer 后才返回 COMPLETE。`tests/test_airdrop_http.c` 覆盖大小写/多值头、分片、扩展、trailer、嵌入 NUL、容量与溢出/截断错误；主机测试 8/8 通过。
 - `certs/s3bridge_lab_cert.pem` 与 `certs/s3bridge_lab_key.pem`：公开自签 RSA-2048 实验凭据，CN=`s3bridge-lab-invalid`；私钥随仓库公开，绝不可用作生产身份、信任锚、Contacts Only 或 Apple 身份。详见 [certs/README.md](certs/README.md)。
 - `discover_response.inc`：158 B 匿名 binary plist，仅包含 `ReceiverMediaCapabilities`（JSON 字符串 `{"Version": 1}`）、`ReceiverComputerName=s3bridge`、`ReceiverModelName=ESP32-S3`；不含 `ReceiverRecordData`、Apple 身份或 Apple 验证记录。

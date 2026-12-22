@@ -83,6 +83,24 @@ idf.py -C experiments/usb_ncm -B $build -DSDKCONFIG="$build\sdkconfig" `
 
 **重要边界**：当前板卡为该组合镜像，原生 USB 枚举为 USB NCM，调试/烧录 UART 为 COM4；旧 E15 原始数据无目录记录，已被 R6 实机上传覆盖为合法数据+目录。当前只暴露最近一次完整校验的单个主文件，无文件系统、多文件、列表、删除、Range 续传或下载锁；下载与新上传并行时，新上传先使目录失效并可能让旧下载不完整结束。非 ASCII 文件名字节在 HTTP 附件名中会替换为 `_`，内容不受影响。E15/R6整文件暂存与原定约束的取舍仍待决定。
 
+### 稳定性第一轮候选（2026-12-22，仅主机测试/交叉编译，未烧录）
+
+针对 run54 的失败与长耗时，源码已准备以下第一轮低风险改动，等待明确烧录确认后验证：
+
+1. **纯 ACK 同窗快发修复**：旧 `parse_tls_frame_info()` 最小帧长80 B排除了74 B纯TCP ACK。现抽出纯 C `awdl_tcp_meta.c/.h`，最小帧长74 B，仅TCP payload≥6 B且以 `0x16 0x03` 开头时解析TLS handshake type；`fast_post_flight_transmit()` 与BATCH server-flight判断共用该实现。`tests/test_awdl_tcp_meta.c` 覆盖74 B ACK/SYN、TLS handshake、非TLS短payload、截断和畸形头。
+2. **死连接快速回收**：`TLS_HANDSHAKE_TIMEOUT_MS` 45 s→8 s，`TLS_REQUEST_TIMEOUT_MS` 20 s→8 s；响应20 s与Upload body30 s不变。1000 Hz配置下握手 `WANT_READ/WANT_WRITE` 轮询由10 ms改为1 tick；100 Hz默认仍用10 ms tick。listener仍单连接顺序处理。
+3. **默认关闭R6 TLS trace**：`sdkconfig.usb_airdrop_storage.defaults` 不再启用 `CONFIG_BRIDGE_AIRDROP_TLS_TRACE`，避免每连接关闭后最多160行UART输出阻塞约0.2–2.2 s；其他quiet/诊断选项保留，需要取证时单独开启。历史实验配置不改。
+
+构建命令同上但使用独立干净目录（避免旧生成 `sdkconfig` 仍开启trace）：
+
+```powershell
+$build = "$PWD\firmware\build\esp32s3\usb_ncm_r6_round1"
+idf.py -C experiments/usb_ncm -B $build -DSDKCONFIG="$build\sdkconfig" `
+  "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.usb_airdrop_storage.defaults" build
+```
+
+已编译候选 `s3_bridge_usb_ncm.bin` **981,040 B**，sha256 `1feb86c6a93081f223c5775985338b3a21818b79cdf240a46b021daf504c809e`；sdkconfig确认 `# CONFIG_BRIDGE_AIRDROP_TLS_TRACE is not set`、`CONFIG_BRIDGE_AIRDROP_TLS_SHORT_REQUEST_POLL=y`、`CONFIG_FREERTOS_HZ=1000`、TinyUSB NTB仍为2×2048 B。SPIFFS/分区/storage格式未改。主机 `ctest` 18/18；主 E15 与独立 USB NCM 也重建通过。**未烧录，当前COM4板卡仍是上一已验证984,864 B优化镜像；第一轮预期收益需冷启动3轮实测，不能提前宣称失败率下降。** 证书仍RSA-2048、全局 fast/hold状态隔离、ECDSA证书、随机service_id/BLE对照未在本轮改动。
+
 ### 后续硬件验证重点
 
 1. 在同一镜像上完成至少三次连续 iPhone 上传→Chrome下载→哈希一致，记录每次发现/TLS/Ask/Upload 时延；本轮多次 `-80/-26624` 重试后才成功、UI出现时间不稳定。

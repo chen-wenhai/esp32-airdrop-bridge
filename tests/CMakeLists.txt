@@ -67,6 +67,18 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME awdl_link COMMAND test_awdl_link)
 
+add_executable(test_awdl_tcp_meta test_awdl_tcp_meta.c
+               "${awdl_dir}/awdl_tcp_meta.c")
+target_include_directories(test_awdl_tcp_meta PRIVATE "${awdl_dir}/include")
+set_target_properties(test_awdl_tcp_meta PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_awdl_tcp_meta PRIVATE /W4 /WX)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_awdl_tcp_meta PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME awdl_tcp_meta COMMAND test_awdl_tcp_meta)
+
 add_executable(test_airdrop_advert test_airdrop_advert.c
                "${awdl_dir}/airdrop_advert.c")
 target_include_directories(test_airdrop_advert PRIVATE "${awdl_dir}/include")
