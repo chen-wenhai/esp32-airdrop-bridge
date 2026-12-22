@@ -451,6 +451,15 @@
 - **quiet-round3（`r6_quiet_round3_cold.log`，24条TLS结果）**：tls0 -80×15、-26624×4；tls1 -80×5、无status0；Discover200=0，无Ask/Upload。摘要24：大量握手4帧/2帧/零收发；5条TLS_UP均在http_wait约0.9–4.1 s失败，其中conn24收到部分app data（`last_rx`含`17`片段）后-80；未见`15` alert在conn24摘要最后4。该轮更像iPhone密集重试/连接排队，UI未出现。
 - **综合**：静默候选前两轮出现7次Discover200，比诊断基线单轮0次多，且出现收到99 B Discover头/部分application_data的更靠后形态；但第三轮完全0次、三轮UI/Ask/Upload均0。`TLS_UP`后失败仍全部显示服务器`tx=6/1433`含`14:6,16:45`而客户端未给完整后续请求。**结论：没有足够证据把日志静默定为稳定改善；不能宣布根因/可靠性解决。** 下一步应在当前统一序号基础上单独验证最终服务器CCS/Finished的即时空口提交（限定握手post-flight记录，历史E6非统一序号失败需重测），不能把HTTP应答/普通ACK一并移出窗口。并发队列/ECDSA继续分开。
 
+## 2026-12-22 · R6 最终flight即时空口提交首轮（阴性）与静默基线回退
+
+- **镜像/烧录**：用户确认后经COM4烧录`usb_ncm_r6_finalimm`候选。烧录时idf.py重编译为APP `36f8967`，镜像982,080 B，实际产物sha256 `5907da7f74fb2c34167f9e5300c3a1131b5e1249a485b6edb16f8372658fe829`（提交前编译记录`abcdd47f…a3baa3`）；sdkconfig：FINAL_FLIGHT_IMMEDIATE=y、QUIET_FRAME_LOGS=y、FAILURE_SUMMARY=y、UNIFIED_SEQUENCE/SAME_WINDOW/IMMEDIATE_AFTER_FLIGHT=y、TLS_TRACE/RANDOM_SERVICE_ID关闭，固定实例`f85b1b920e78`。esptool Hash verified。
+- **r6_finalimm_round1_cold.log（120 s）**：用户未看到`s3bridge`、未发送；625行，逐帧TX/TX-FAST/TCP-RX仍0条，`AWDL-NETIF-FINAL-TX`13条、`AIRDROP-TLS-FAIL-SUMMARY`16条；无panic/看门狗/ALLOC-FAIL。
+- **13条FINAL-TX全部outside_window=1**：均`eth=119 raw=145`（Finished Ethernet/TLS帧），tcp_dst=52527/52528/52529/52535/52536/52537/52538/52539/52540/52541/52542/52543/52544；日志只在该帧`esp_wifi_80211_tx`返回ESP_OK后打印。时间分别25378.5/30618.8/36881.5/67330.5/71538.5/76770.5/80948.9/87235.4/91461.9/98763.4/102970.4/109282.2/112419.2 ms。
+- **结果**：TLS结果16条= tls1 -80×12、tls0 -80×3、tls0 -26624×1；TLS_CONNECTED13次。全部已完成TLS_UP的摘要为`tx=6/1433 rx=8/1622`，最后`last_tx=16:338,16:9,14:6,16:45`，`last_rx`客户端CKE/Finished尾段，`stage=http_wait status=-80`，`http_ms`905–3053 ms且`rx_age≈http_ms`——FINAL-TX后未收到任何HTTP请求字节。例conn1 port52527：FINAL-TX25378.5 s outside_window=1，HTTP等待2022 ms，27410.4 s `-80 received=0`。另conn4/5/6为握手`tx=4/1382`后无CKE（-80），conn7 `tx=rx=0`满8025 ms -26624。无Discover200/Ask/Upload。
+- **判定**：即时提交在驱动层成功，但窗口外发出的CCS/Finished未被iPhone接受/ACK，客户端未进入HTTP；与历史E6非统一序号阴性一致，本轮排除序号命名空间混杂。方案无效，不再重复；不能把“驱动返回OK”当作空口成功。
+- **回退/配置整理**：将FINAL_FLIGHT_IMMEDIATE从基础defaults移出至显式`experiments/usb_ncm/sdkconfig.usb_r6_finalimm.defaults`。重新以基础defaults构建`firmware/build/esp32s3/usb_ncm_r6_quiet_restore/s3_bridge_usb_ncm.bin` 981,648 B，sha256 `06bee675919a3ec303e8e2622f12eeafbd417b5404a3d00ebd122ef32b6381fd`，APP`36f8967-dirty`；sdkconfig确认FINAL_FLIGHT_IMMEDIATE未设置，QUIET_FRAME_LOGS/FAILURE_SUMMARY=y、固定实例。经COM4烧录Hash verified；`logs/r6_quiet_restore_boot.log` 8 s启动：POWERON正常、APP36f8967-dirty、实例f85b1b920e78、TLS_CONFIG正常、heap158,216/min156,520/largest114,688 B、无异常。当前板卡为行为等同静默基线的回退镜像；旧981,600 B/59d5…产物已被旧目录自动重编译覆盖，历史记录保留。
+
 ## 记录模板
 
 | 项目 | 记录 |

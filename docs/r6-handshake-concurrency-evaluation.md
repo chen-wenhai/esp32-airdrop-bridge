@@ -7,6 +7,8 @@
 > **静默候选三轮实机（同日）**：用户确认后已烧录981,600 B/APP `5fbf1e7`，固定实例三轮120 s冷启动用户均未见UI、Ask/Upload均0、无异常；逐帧TX/TX-FAST/TCP-RX均0条。r1出3次Discover200、r2出4次、r3为0；三轮TLS结果16/19/24，失败摘要13/15/24，均保留`tx=6/1433`含`14:6,16:45`及应用层部分HTTP数据后-80/超时的形态。**不能把前两轮Discover200当作稳定修复；静默未解决UI/Ask。下一步建议在统一序号基础上单独试验最终服务器CCS/Finished立即提交（限定握手post-flight记录），历史E6独立序号失败需重测；ECDSA/并发仍分开。** 当前板卡已是静默候选981,600 B。
 >
 > **最终flight即时提交候选（同日，编译后未烧录）**：`CONFIG_BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE` 已实现并构建982,080 B（sha256 `abcdd47f…a3baa3`，`firmware/build/esp32s3/usb_ncm_r6_finalimm`，叠加静默基线）。仅允许post-flight CCS(0x14,6 B)与紧随的加密Finished(0x16,0x0303,40..64 B)越过窗口限制立即提交，普通ACK/HTTP等不变；Finished后打印`AWDL-NETIF-FINAL-TX outside_window=0|1`。ctest18/18+三配置构建通过；当前板卡仍为静默981,600 B，待确认烧录。若无效回退静默基线，不混并发/ECDSA。
+>
+> **最终flight即时提交实机阴性（同日，已回退）**：用户确认烧录`usb_ncm_r6_finalimm`（烧录时重编译APP36f8967，982,080 B，实际产物sha256 `5907da7f…2658fe829`）。首轮120 s `r6_finalimm_round1_cold.log`：625行，逐帧TX/RX静默保持0；`AWDL-NETIF-FINAL-TX` **13条全部`eth=119 raw=145 outside_window=1`**，驱动提交成功。TLS结果16条（tls1 -80×12、tls0 -80×3、tls0 -26624×1）；13次TLS_UP后HTTP等待905–3053 ms仍`-80 received=0`，无HTTP字节，0 Discover200/Ask/Upload，用户未见UI。**窗口外立即提交的最终Finished未被iPhone接受/ACK，统一序号下仍复现历史E6阴性；不再尝试窗口外即时发送。** 已移出基础defaults至显式`sdkconfig.usb_r6_finalimm.defaults`；回退构建并烧录静默基线`usb_ncm_r6_quiet_restore` 981,648 B（sha256 `06bee675…b6381fd`，FINAL_FLIGHT_IMMEDIATE未设，APP36f8967-dirty），当前板卡为该回退镜像。后续建议转向并发握手/队头阻塞、握手轮次/证书或窗口调度本身，不再用窗口外发送绕过。
 
 ## 1. 目标与已知事实
 
@@ -65,6 +67,6 @@ AIRDROP-TLS-FAIL-SUMMARY conn=.. port=.. tls=.. status=.. stage=handshake|http_w
 
 ## 5. 当前状态
 
-- 当前板卡为用户确认后烧录的静默候选981,600 B（sha256 `59d5285f…f24cf2`，固定实例、失败摘要开启、逐帧日志静默开启）；三轮UI/Ask/Upload均0，Discover200为3/4/0次，r3 24次TLS全失败，确认静默不是稳定修复。
-- 下一轮优先在统一TX序号下单独验证：最终服务器CCS/Finished生成后立即提交空口，即使已过`same_window_until_us`，但仅限握手post-flight记录；需保留窗口内正常路径、不能用历史E6独立序号的阴性结果直接否定。并发握手队列与ECDSA继续分开。
+- 当前板卡为最终flight即时提交阴性后回退的静默基线重建镜像981,648 B（sha256 `06bee675…b6381fd`，APP36f8967-dirty，FINAL_FLIGHT_IMMEDIATE未设，固定实例/静默/失败摘要开启）；行为同三轮实测静默基线，旧981,600 B产物已被自动重编译覆盖。
+- 窗口外立即提交最终CCS/Finished已被实机否定（13/13 outside_window=1均未被接受/ACK，0 Discover/Ask/UI）。不再沿此方向；后续优先并发握手/队头阻塞、减少握手轮次或证书算法（ECDSA）等单变量，需先设计再确认烧录，不混变量。
 - 本文为方案评估/诊断后更新，不代表并发或ECDSA已实现或通过；M6/M7最终验收仍未通过。

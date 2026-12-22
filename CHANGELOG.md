@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-22 · 最终flight即时空口提交实机阴性；回退静默基线并改为显式opt-in
+
+- **烧录/实测**：用户回复继续确认后，经COM4烧录即时提交候选（构建目录`usb_ncm_r6_finalimm`；烧录时重编译的APP `36f8967`，镜像982,080 B，实际文件sha256 `5907da7f74fb2c34167f9e5300c3a1131b5e1249a485b6edb16f8372658fe829`；提交前编译记录hash `abcdd47f…a3baa3`）。固定实例`f85b1b920e78`、静默/失败摘要/统一序号均保留。首轮120 s冷启动 `logs/r6_finalimm_round1_cold.log`：用户未看到`s3bridge`、未发送；无panic/看门狗/分配失败。
+- **关键结果**：日志625行；`AWDL-NETIF-FINAL-TX` **13条全部 `eth=119 raw=145 outside_window=1`**（ports52527/52528/52529/52535..52544），驱动`esp_wifi_80211_tx`均返回成功才打印该行。TLS结果16条：tls1 -80×12、tls0 -80×3、tls0 -26624×1；13次TLS_UP均进入http_wait，随后约0.9–3.05 s以`-80 received=0`结束，**0次Discover200/Ask/Upload**。例conn1：25378.5 s FINAL-TX outside_window=1，27410.4 s才-80；`rx_age≈http_ms`、握手后无HTTP字节。另conn4/5/6仅发4帧1382 B后失败，conn7零收发8 s超时。**结论：最终CCS/Finished立即提交到空口确已发生，但iPhone不接收/不ACK窗口外服务器flight，随后仍RST；窗口外即时发送不是修复。** 历史E6（非统一序号）阴性结论在本轮统一序号+严格post-flight限定下仍成立，排除“仅序号问题”解释；不宣称具体是接收窗口/定时还是其他原因，但该方案无效并回退。
+- **配置整理/回退**：`FINAL_FLIGHT_IMMEDIATE`已从基础`sdkconfig.usb_airdrop_storage.defaults`移出，放入显式opt-in `experiments/usb_ncm/sdkconfig.usb_r6_finalimm.defaults`，避免普通R6构建自动启用已否定方案。重新以基础defaults构建真正静默基线 `firmware/build/esp32s3/usb_ncm_r6_quiet_restore/s3_bridge_usb_ncm.bin` **981,648 B**，sha256 `06bee675919a3ec303e8e2622f12eeafbd417b5404a3d00ebd122ef32b6381fd`，APP `36f8967-dirty`，sdkconfig确认`FINAL_FLIGHT_IMMEDIATE`未设置、QUIET_FRAME_LOGS/FAILURE_SUMMARY开启、固定实例。经COM4烧录校验，8 s启动采集`logs/r6_quiet_restore_boot.log`确认POWERON正常、实例`f85b1b920e78`、TLS_CONFIG正常、heap158,216/min156,520/largest114,688 B、无异常。**当前板卡为该回退静默镜像；原981,600 B/59d5…测试产物被旧构建目录自动重编译覆盖，其历史实测记录保留，新回退镜像行为基线相同但体积+48 B、hash不同。**
+- **下一步**：不再尝试窗口外立即发送最终flight；保留静默基线作为当前可回退版本，后续转向并发/队头阻塞或改变握手轮次/证书算法的单变量实验，先设计再确认烧录。M6/M7仍未通过。
+
 ## 2026-12-22 · R6 最终服务器 CCS/Finished 即时空口提交单变量候选（代码/测试/构建完成，未烧录）
 
 - **改动**：新增默认关闭 `CONFIG_BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE`（主/实验Kconfig；依赖BATCH、IMMEDIATE_AFTER_FLIGHT、SAME_WINDOW_POST_FLIGHT与UNIFIED_SEQUENCE），R6 `sdkconfig.usb_airdrop_storage.defaults` 启用，叠加在已烧录的逐帧日志静默基线上。仅当服务器初始 SKE/SHD 已发出并处于post-flight阶段时，允许**六字节 CCS（TLS content type 0x14）**及随后**加密 Finished（outer type 0x16、TLS 1.2 AES-GCM，TCP payload 40..64 B；本轮实测记录45 B）**越过 `same_window_until_us` 立即用统一TX序号锁提交；普通纯ACK、HTTP响应、ServerHello/Certificate/SKE/SHD、应用数据仍走原同步窗口规则。CCS 后状态只允许紧接的 Finished 候选，Finished 成功提交后清除；新 ServerHello/初始化重置状态。每轮仅在 Finished 成功提交后输出一行 `AWDL-NETIF-FINAL-TX eth=.. raw=.. tcp_dst=.. outside_window=0|1 seq=..`，不插在CCS与Finished之间。

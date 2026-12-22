@@ -2,7 +2,7 @@
 
 目标：在 ESP32-S3 自有 AWDL 链路上为 iPhone Sender 的连接尝试提供 TCP 监听、TLS 1.2 自签实验会话，并逐层验证 `/Discover`、`/Ask`、`/Upload` 与文件接收。**本实验不使用、不伪造 Apple 身份、Apple 证书或 Apple 验证记录。** 截至 2026-12-22，匿名自签实验 profile 下的 E15 已实机走通单文件接收至 raw Flash 持久化与回读校验；**随后 R6 在同一板卡进一步完成 USB CDC-NCM/HTTP 与 Receiver 组合，实机完成一次 iPhone 上传→目录发布→Chrome 下载保存→重启复读闭环**（见 [USB NCM 实机说明](../usb_ncm/README.md)）。仍无文件系统/多文件/续传/下载锁，组合固件紧凑 encoded body 上限24 KiB，仅单轮成功，可靠取消/三次连续与最终验收未通过。
 
-> **当前板卡（2026-12-22，R6静默对照后）**：板卡当前为 **R6逐帧日志静默候选** `firmware/build/esp32s3/usb_ncm_r6_quiet/s3_bridge_usb_ncm.bin`（981,600 B，sha256 `59d5285f…f24cf2`，启动APP `5fbf1e7`，固定实例`f85b1b920e78`、trace关闭、failure summary开启、QUIET_FRAME_LOGS开启、握手/请求超时8 s、纯ACK快路74 B）。诊断候选982,592 B、固定实例981,024 B与内存优化984,864 B不再在板卡。原生USB为TinyUSB NCM，COM5不再存在，调试串口COM4。固定候选三轮仅1/3完整成功；诊断首轮18次TLS全失败；静默三轮120 s用户均未见UI、0次Ask，前两轮出现7次Discover200但第三轮0次、24条TLS全失败，仍不能视为稳定修复，M6/M7未通过。
+> **当前板卡（2026-12-22，即时提交阴性回退后）**：板卡当前为 **R6静默基线回退镜像** `firmware/build/esp32s3/usb_ncm_r6_quiet_restore/s3_bridge_usb_ncm.bin`（981,648 B，sha256 `06bee675…b6381fd`，启动APP `36f8967-dirty`，固定实例`f85b1b920e78`、trace关闭、failure summary/QUIET_FRAME_LOGS开启、FINAL_FLIGHT_IMMEDIATE未设置、握手/请求超时8 s、纯ACK快路74 B）。即时提交982,080 B、测试静默981,600 B、诊断982,592 B、固定981,024 B与优化984,864 B不再在板卡。原生USB为TinyUSB NCM，COM5不再存在，调试串口COM4。固定候选三轮仅1/3完整成功；诊断首轮18次TLS全失败；静默三轮UI/Ask均0、Discover200为3/4/0；即时提交首轮13/13 outside_window=1但iPhone不ACK/HTTP、0 Discover，已否定并回退。M6/M7未通过。
 
 ## 最新状态（E8–E15，截至 2026-12-22；优先于下文较早记录）
 

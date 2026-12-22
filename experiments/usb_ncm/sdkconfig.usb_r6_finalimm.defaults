@@ -1,0 +1,3 @@
+# Opt-in only for the negative-result immediate-final-flight experiment.
+# Apply after sdkconfig.defaults and sdkconfig.usb_airdrop_storage.defaults.
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE=y
