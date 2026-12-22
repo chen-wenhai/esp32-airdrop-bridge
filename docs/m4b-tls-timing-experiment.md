@@ -2,7 +2,7 @@
 
 ## 1. 目标与边界
 
-本实验只回答一个核心问题：**在当前默认 BATCH 固件中，TLS ServerHello 是否在 iPhone 可接收的 AWDL 窗口内真正提交给无线驱动；如果没有，延迟发生在 Wi-Fi 接收、lwIP 队列、AWDL 发送调度还是客户端确认阶段。**
+本实验只回答一个核心问题：**在本文件初始 E1 所针对的默认 BATCH 固件中，TLS ServerHello 是否在 iPhone 可接收的 AWDL 窗口内真正提交给无线驱动；如果没有，延迟发生在 Wi-Fi 接收、lwIP 队列、AWDL 发送调度还是客户端确认阶段。**
 
 保持以下内容不变：
 
@@ -98,7 +98,7 @@ idf.py -C firmware -B $dir -DIDF_TARGET=esp32s3 `
 
 quiet 对照只需把构建目录与最后一个 defaults 文件分别替换为 `awdl_airdrop_tls_quiet_batch` 与 `sdkconfig.quiet_batch`。
 
-当前构建产物：
+当时构建产物：
 
 | 变体 | 镜像大小 | 配置差异 |
 | --- | ---: | --- |
@@ -182,16 +182,44 @@ run22 失败连接 2 的对照：
 - 结果：240 s 内 8 次连接，**1 次 `TLS_UP`（conn6）、0 次 HTTP、0 次 `AWDL-NETIF-TX-FAST` 可见日志（握手期 quiet 抑制）**；其余 7 次失败（含 3 次 `-26624`）。
 - conn6 trace：ClientKeyExchange RX 89.508904 s；服务端 89.660797/89.665711 s 分别入队 CCS（len 6）与 Finished（len 45），`ENQ arg=0` 后同一微秒级 `TX_PRE` 立即提交（89.660938/89.665855），确实绕过了下一同步窗口（`win` 仍显示上一窗口 90.540386 s 尚未到）。`TLS_UP t=89.666997 s` 后客户端没有对 CCS/Finished 的有效 ACK；91.580750 s 发来 RST+ACK（flags 0x14，ack=4171499184，仅到 SKE/SHD 末尾，不含 CCS/Finished），`TLS_END t=91.589242 s arg=-80`。
 - conn2/conn7：SKE/SHD 分窗后客户端 ACK 到 SHD（conn2 14.721446/14.736661 s；conn7 95.824181/95.833196 s），但未发 ClientKeyExchange，约 1.03–1.04 s 后 RST/超时；这两例没有触发 fast-path TX（客户端未给服务端 post-flight 数据）。
-- 判定：**在下一个同步 channel-6 窗口之外立即提交的 post-flight 帧未被 iPhone 接收/确认**；E6 方案不能降低 Finished 等待，反而增加无效发送。后续方向必须保持在同步窗口内，或缩短 ClientKeyExchange 后到下一窗口的等待（例如让 CKE 更晚落入窗口/提前发送有效 ACK，但需评估丢帧风险），不再采用窗口外立即发送。
+- 判定：**E6 这一实现立即提交的 post-flight 帧未被 iPhone 确认**，不能降低 Finished 等待，默认/后续实验不采用该路径。**解释限制（2026-12-21 代码复核补充）**：E6 fast path 为绕开与 echo_task 的并发而使用独立 `fast_wifi_sequence=0x6000` / `fast_awdl_sequence=0x7000`，而成功的 BATCH/E5 路径与 echo_task 共用其序号；IMMEDIATE/GATED 的独立 TX 任务同样使用另一组 `net_wifi_sequence=0x2000` / `net_awdl_sequence=0x4000`。因此本轮“未 ACK”尚不能完全归因于窗口外空口时机，序号命名空间/并发因素没有单独控制。它否定的是 E6 这个未做序号统一的实现；若要断言纯窗口约束，还需在统一序号分配下重做对照。在结论明确前仍保守地保持同步窗口内发送。
 
-### 当前状态
+### 当前状态（截至 E6 结束时；仅作历史，最新状态见第 10 节）
 
-- 默认/E1/E2/E5 最终版/E6 全部零警告构建；主机测试仍 9/9 通过。
-- 本轮实机结束后已恢复默认 `awdl_airdrop_tls` 镜像到 COM5，启动确认 `mode=batch`、TLS 监听就绪；未把实验 E5/E6 留在板卡。
-- 尚未执行 E3（2 ms 零 tick 延迟修复）与 E4（GATED 忙等/抢占）。当前证据表明：稳定 `/Discover` 的剩余关键是**在同步窗口约束内降低 ClientKeyExchange 后服务端 CCS/Finished 的等待**；窗口外立即发送已被 E6 否定。
+- 截至 E6 结束时默认/E1/E2/E5 最终版/E6 均零警告构建，当时主机测试 9/9 通过；后续 Receiver `/Ask`、`/Upload` 与 Sender 模块扩展后宿主测试为 **15/15 通过**。当时默认 `awdl_airdrop_tls` 镜像 888,560 B，Sender 实验镜像 1,138,288 B。
+- **板卡状态更新（历史）**：E6 结束曾恢复默认 `awdl_airdrop_tls`（`mode=batch`）；随后 Sender 实验在 COM5 两次端到端成功后，当时板卡保留最终 `awdl_airdrop_sender` 实验镜像，不再是默认 Receiver 镜像，也不是 E5/E6 变体。此后 Receiver E7–E15 继续推进；2026-12-22 当前 COM5 为 E15 storage 镜像，见第 10 节。
+- 尚未执行 E3（2 ms 零 tick 延迟修复）与 E4（GATED 忙等/抢占）。当前证据表明：稳定 `/Discover` 的剩余关键是**降低 ClientKeyExchange 后服务端 CCS/Finished 到下一次有效发送的等待**；同时应补一个统一 Wi-Fi/AWDL 序号分配的对照，排除 IMMEDIATE/GATED/E6 与 BATCH 之间除发送时机外的序号空间差异。Sender 方向通过不改变本实验 Receiver 的阴性/不稳定结论。
 
 ### 采集/分析限制
 
 - 共享环形缓冲在并发 TCP 尝试时会混入其他端口事件或溢出；分析时必须以 `AIRDROP-TLS-RESULT ... port=` 过滤。E1 的 `connection 4/5/6`、E2 run18 的 `connection 1/3/4` 与 run19 的 `connection 12/14/15` 具备关键 TX 证据；缺少 ClientHello 的块不用于推断 ClientHello→注入延迟。
 - `QUIET_LOGS` 的握手活动标志是全局的；多个 TCP 尝试重叠时，一个连接的结果可能暂时恢复日志，随后另一个入站 TCP 段又静默。E2 中 connection 3 的早期 SH/Cert 因此仍带有 INFO 日志，但后续 SKE/SHD 窗口为静默状态。该限制不改变 E2 对照方向，但说明 E2 不是“全程零日志”。
 - 本实验仍没有空口抓包；`TX_PRE/POST` 只代表驱动提交边界。
+- **发送序号空间不一致（2026-12-21 复核）**：BATCH/E5 的网卡帧使用 `echo_task` 的同一组 `wifi_sequence=0`、`awdl_sequence=0` 计数并共享递增；IMMEDIATE/GATED 的内部 TX 路径从 `0x2000/0x4000` 起，E6 fast path 从 `0x6000/0x7000` 起，均独立于 echo_task；mDNS 应答任务也另有 `0x900/0x900`。因此 E0/E1/E2/E5 与 IMMEDIATE/GATED/E6 的对比并非严格只改变“发送时机”，序号/并发仍可能是混杂变量。现有数据不足以量化其贡献；下一轮 Receiver 时序实验应把统一序号分配列为单独单变量或先消除的混杂项。
+
+## 9. E7–E13 实机续篇：从握手窗口到 `/Ask` 入站上限（2026-12-21 晚）
+
+本序列在用户逐次确认烧录下推进。共同目标不是改 AirDrop 字段，而是用可回退编译选项逐步消除同步窗口与主机侧延迟瓶颈。完整日志位于 `logs/`。
+
+| 实验 | 相对前一版的变量 | 固件/大小 | 实测 | 新定位 |
+| --- | --- | --- | --- | --- |
+| E7 `m4b_run24_e7_unified_fast_live.log` | E6 相同 fast path，但启用统一 Wi-Fi/AWDL 序号分配器（Kconfig `BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE=y`），分配+构帧+radio提交在互斥锁内串行；默认 n 时保持旧行为；180 s | `awdl_airdrop_tls_unified_fast` 893,792 B | 13 次连接、4 次 `TLS_UP`、0 HTTP、15 个 FAST 帧驱动 OK | 统一序号后窗口外立即提交的 CCS/Finished 仍未被确认；不再是单纯序号混杂，后续改同窗门控 |
+| E8 `m4b_run25_e8_same_window_p256_240m_live.log` | 相对 E7：`NETIF_TX_SAME_WINDOW_POST_FLIGHT=y`（只在当前可用窗口内即时提交，否则回 BATCH 队列）；`TLS_FORCE_P256=y`（默认组序首项 X25519 → 仅 secp256r1）；CPU 240 MHz；app/mbedTLS `-O2`；180 s | `awdl_airdrop_tls_e8_same_window` 897,232 B | 11 次连接、4 次 `TLS_UP`（conn1/7/10/11）、2 次完整 `/Discover` 200 `status=0`（conn1/10），用户见原生 `s3bridge`；SKE 记录长度 305→338 B 证实现 P-256 | 握手稳定性突破；但响应密文记录发出太晚，客户端未 ACK 完整体；新瓶颈转向 HTTP 回复时序 |
+| E9 `m4b_run28_e9_live_foreground.log` | E8 + `QUIET_HTTP_RESPONSE=y`：quiet 延至响应提交后，请求摘要延至响应后；110 s | `awdl_airdrop_tls_e9_quiet_http` 897,632 B | 10 次连接、5 次 `TLS_UP`、4 次完整 Discover 200 `status=0`（conn3/8/9/10） | UART 请求摘要移出临界窗口提高重复性；conn3 响应仍比当前窗口物理结束晚约6 ms，排到下周期 |
+| E10 `m4b_run29_e10_short_poll_live.log` | E9 + `TLS_SHORT_REQUEST_POLL=y` 且 `FREERTOS_HZ=1000`，serve_http WANT_READ 从10 ms 改1 ms；120 s | `awdl_airdrop_tls_e10_short_poll` 897,600 B | 13 次连接、8 次 `TLS_UP`、5 次完整 Discover 200 `status=0`（conn1/5/9/10/13） | conn13 响应头记录 128 B（t=108,671,816us）获客户端 ACK 到 seq+128，但 body 第二条187 B记录 t=108,674,044us 未被 ACK；需合并头体 |
+| E11 `m4b_run30_e11_single_record_live.log` | E10 + `HTTP_SINGLE_RECORD_WRITE=y`：200 头体合并384 B栈缓冲、单次 tls_write_all；120 s | `awdl_airdrop_tls_e11_single_record` 897,632 B | 6 次连接、4 次 `TLS_UP`、3 次 Discover 200 `status=0`（conn1/3/5）；conn6 TLS_UP 后 `-135` | conn5 单条286 B密文记录 t=30,041,626us，RX ACK t=30,048,232us ack=seq+286 完整覆盖；Discover 响应送达已实证；未解析 `/Ask` 的原因转到 conn6 |
+| E12 `m4b_run31_e12_read_diag_live.log` | E11 + `TLS_READ_DIAGNOSTICS=y`：仅错误路径打印 `status/received/header/chunked/prefix_hex`；100 s | `awdl_airdrop_tls_e12_read_diag` 897,552 B | 6 次连接、5 次 `TLS_UP`；conn5 Discover成功；conn6 `TLS_UP` 后 `AIRDROP-HTTP-READ-ERR status=-135 received=99 header=99 chunked=1 prefix_hex=504f...`；另两次连接 `-80 received=0` | **决定性**：99 B明文解码为 `POST /Ask HTTP/1.1`、`User-Agent: AirDrop/1.0`；下一次读请求体返回 `-135`。iPhone 确实发起 `/Ask`；根因缩至入站 TLS记录/缓冲区 |
+| E13 `m4b_run32_e13_in8192_live.log` | E12 + 仅 `MBEDTLS_SSL_IN_CONTENT_LEN=8192`（此前4096；OUT仍4096）；110 s | `awdl_airdrop_tls_e13_in8192` 897,568 B，sha256 `165B3239…43DB249` | 11次连接、6次 `TLS_UP`、3次 Discover200 `status=0`（conn1/3/7）；3次读取错误均 `-80 received=0`；无 `-135`、无 `/Ask`、无 `/Upload`；用户本轮未见 `s3bridge` | 无有效 Ask 样本，**未验证**。E13 作为待验证候选根因基线，不记通过；第二轮采集请求被拒绝后停止实机 |
+
+**E12 根因证据细节。** `-135` 在 mbedTLS 4.1.1 即 `PSA_ERROR_INVALID_ARGUMENT`，在 SSL 层映射为 `MBEDTLS_ERR_SSL_BAD_INPUT_DATA`。E12 conn6 首条 TLS 记录解出99 B HTTP头，后续TCP载荷为1400+1400+1400+248 B，对应更大的第二条TLS记录；密文包含TLS记录头与AEAD开销，不能把密文总长直接等同明文，但“第二条记录超过4096 B入站内容上限”与失败发生在头部之后的读取完全吻合。Discover 的第二条约3.96 KB小于4096 B，因而通过。E13 仅把上限提至8192 B，是最小单变量验证。
+
+**E13 观测构建（截至该轮记录仅编译未烧录；随后已烧录并验证，见第 10 节）。** 新建 `awdl_airdrop_tls_e13_obs`，协议行为与E13相同，启用 `BRIDGE_AIRDROP_ASK_STAGE_LOGS=y`：启动打印编译生效的 `TLS_CONFIG IN_CONTENT_LEN=8192 OUT_CONTENT_LEN=4096 IN_CONFIG=8192 OUT_CONFIG=4096 FREERTOS_HZ=1000`；在响应已交给TLS/lwIP 后延后输出 `ASK_HEADER_RECEIVED`、`ASK_BODY_COMPLETE`（wire与decoded字节数）、`ASK_PLIST_DECODED`（复用有界binary plist顶层字典校验）、`ASK_RESPONSE_SENT` 及单调时间戳，避免新增UART日志再次挤掉响应窗口。镜像899,936 B，sha256 `08AE62755F971CC9341A1D5B10AFCEFB069D337174A0276914E95CCDAE8EE54A`。`ASK_RESPONSE_ACKED` 不伪造固件日志：mbedTLS无TCP ACK回调，阶段5由trace中TX seq与随后RX ACK覆盖离线判断；TCP ACK仅代表传输接收，不代表iPhone业务接受。原E11/E12/E13镜像、hash、日志均保留。
+
+**边界与下一步（截至 E13 首次采集时；后续验证见第 10 节）。** 发现/响应字段不再修改；连接仍单任务顺序处理，无证据支持现在重构多worker。当时计划只有E13在有效 `/Ask` 实机样本上达到：请求头识别、完整请求体chunked解码、二进制plist校验、200响应提交，才进入E14验证新TCP/TLS连接的 `/Upload`（100-continue、chunked、dvzip/CPIO与真实大小），再进入E15文件保存；这些后续步骤已在 E13 观测构建/E14/E15 实机推进，结果见第 10 节与 [实验日志](experiment-log.md)。
+
+## 10. 后续结论与当前状态（2026-12-22，E13–E15）
+
+- **E13 修复已由实机确认**：E13 首轮无有效 Ask 样本只是历史。E13 观测构建起（run34 等有效轮次）已连续达到 `ASK_HEADER_RECEIVED`（99 B）→`ASK_BODY_COMPLETE`（wire4419→decoded4406）→`ASK_PLIST_DECODED valid=1`→`ASK_RESPONSE_SENT status=200`；E14/E15 继续完整走通，并观察到 iPhone 在独立新连接发起 `POST /Upload`。`MBEDTLS_SSL_IN_CONTENT_LEN=4096→8192` 的候选根因已确认有效，不再是待验证项。
+- **E14–E15 后续进展**：E14 收完真实 `/Upload`（`application/x-dvzip`、chunked，body 5894 B 等），E14e run46 捕获完整真实样本并证明问题在旧固定解码缓冲输出容量不足。E15 改用低层增量 `tinfl_decompress`（32 KiB 字典环）→增量 ODC CPIO parser→sink；`BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE` 实验路径将单个主文件流式写入 raw `storage` 分区，忽略 AppleDouble sidecar，写时与回读 SHA-256 一致且长度匹配后才回 Upload 200。run47 设备端哈希与离线 Python 一致；run49 用户确认 iPhone 显示“发送成功”，但串口窗口未保留 Upload 成功行；随后 esptool 独立读回物理 Flash `0x200000` 起 65,536 B，SHA-256 `f0a3a4299328c597af0b56eaec469cd984b24aea6b5af3cfaa321e63e76d7033` 与源主文件一致。
+- **当前板卡与边界（2026-12-22）**：COM5 保留 E15 storage Receiver 实验镜像 `awdl_airdrop_tls_e15_storage`（902,480 B，sha256 `653A04C36E5B03EE58E2A8001D2538ADFE02D2C6FF8B96F90F52203E1A480A1E`）；Sender 成功镜像与日志保留但不在板卡。E15 仍为匿名自签实验 profile，Apple 身份验证未实现，发现/握手偶发失败；仅 64 KiB body 上限、单个常规主文件、raw 分区起始槽位，无文件系统/多文件/列表/读取下载接口，未接 USB CDC-NCM/Windows 浏览器，M4 未按原最终标准完整通过、M5–M7 未打通。整文件暂存 raw Flash 与原定“不保存完整文件/仅 RAM”约束的偏离待确认。
+- **后续方向**：E1–E13 的时序取证与历史阴性结论保持有效，本文件不再把 E13 当作待验证基线。Receiver 主线转为 E15 raw storage 的有界读取/HTTP 下载与 USB CDC-NCM 浏览器保存（含取消/重试/三次复验），同时决定是否保留完整文件暂存，再推进文件系统/多文件/大文件、并发重试与稳定性；详见 [实验日志](experiment-log.md)。

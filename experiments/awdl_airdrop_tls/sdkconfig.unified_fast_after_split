@@ -1,0 +1,10 @@
+# E7: isolate the E6 "immediate post-flight" result from sequence namespace.
+# Identical to sdkconfig.fast_after_split_quiet_batch (BATCH, trace, quiet
+# logs, split initial flight, immediate post-flight TX) plus the single shared
+# Wi-Fi/AWDL sequence allocator with allocate+build+radio-submit serialization.
+# Payloads and window scheduling are unchanged.
+CONFIG_BRIDGE_AIRDROP_TLS_TRACE=y
+CONFIG_BRIDGE_AIRDROP_HANDSHAKE_QUIET_LOGS=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT=y
+CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE=y

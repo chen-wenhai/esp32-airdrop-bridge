@@ -9,6 +9,10 @@
 
 #include "sdkconfig.h"
 #include "airdrop_http.h"
+#include "airdrop_sender.h"
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE
+#include "airdrop_storage.h"
+#endif
 #include "airdrop_upload.h"
 #include "ask_response.inc"
 #include "discover_response.inc"
@@ -16,6 +20,7 @@
 #include "awdl_tls_trace.h"
 #endif
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -23,6 +28,9 @@
 #include "lwip/sockets.h"
 #include "mbedtls/net_sockets.h"
 #include "mbedtls/pk.h"
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_CAPTURE || CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_VERIFY
+#include "psa/crypto.h"
+#endif
 #include "mbedtls/ssl.h"
 #include "mbedtls/version.h"
 #include "mbedtls/x509_crt.h"
@@ -51,6 +59,79 @@ static uint16_t listener_port;
 static bool listener_started;
 static uint8_t request_buffer[TLS_REQUEST_BYTES];
 static uint8_t decoded_body[TLS_DECODED_BODY_BYTES];
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_VERIFY || CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE
+enum {
+    TLS_STREAM_DICT_BYTES = 32768,
+    TLS_STREAM_MAX_OUTPUT_BYTES = 131072,
+};
+#endif
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_VERIFY
+typedef struct {
+    bool active;
+    char name[AIRDROP_UPLOAD_NAME_BYTES];
+    size_t declared_size;
+    size_t received;
+    psa_hash_operation_t hash;
+} upload_stream_verify_state_t;
+static upload_stream_verify_state_t upload_stream_verify;
+
+static void upload_stream_verify_file_finish(void)
+{
+    upload_stream_verify_state_t *state = &upload_stream_verify;
+    if (!state->active) {
+        return;
+    }
+    uint8_t digest[32] = {0};
+    size_t digest_length = 0;
+    const psa_status_t hash_status =
+        psa_hash_finish(&state->hash, digest, sizeof(digest), &digest_length);
+    char digest_hex[65] = "unavailable";
+    if (hash_status == PSA_SUCCESS && digest_length == sizeof(digest)) {
+        static const char digits[] = "0123456789abcdef";
+        for (size_t i = 0; i < sizeof(digest); ++i) {
+            digest_hex[i * 2] = digits[digest[i] >> 4];
+            digest_hex[i * 2 + 1] = digits[digest[i] & 0x0f];
+        }
+        digest_hex[64] = '\0';
+    }
+    ESP_LOGI(TAG, "UPLOAD-STREAM-FILE name=\"%s\" declared=%u received=%u sha256=%s hash_status=%d",
+             state->name, (unsigned)state->declared_size, (unsigned)state->received,
+             digest_hex, (int)hash_status);
+    state->active = false;
+}
+
+static bool upload_stream_verify_sink(void *context, const char *name,
+                                       size_t declared_size,
+                                       const uint8_t *data, size_t len)
+{
+    upload_stream_verify_state_t *state = context;
+    if (state == NULL || name == NULL || (len != 0 && data == NULL)) {
+        return false;
+    }
+    if (!state->active || strcmp(state->name, name) != 0 ||
+        state->declared_size != declared_size) {
+        upload_stream_verify_file_finish();
+        const size_t name_length = strlen(name);
+        if (name_length >= sizeof(state->name)) {
+            return false;
+        }
+        memcpy(state->name, name, name_length + 1);
+        state->declared_size = declared_size;
+        state->received = 0;
+        memset(&state->hash, 0, sizeof(state->hash));
+        if (psa_crypto_init() != PSA_SUCCESS ||
+            psa_hash_setup(&state->hash, PSA_ALG_SHA_256) != PSA_SUCCESS) {
+            return false;
+        }
+        state->active = true;
+    }
+    if (len != 0 && psa_hash_update(&state->hash, data, len) != PSA_SUCCESS) {
+        return false;
+    }
+    state->received += len;
+    return true;
+}
+#endif
 
 typedef struct {
     mbedtls_x509_crt certificate;
@@ -411,8 +492,18 @@ static int serve_upload(size_t header_bytes, size_t received, bool chunked, size
         }
         ESP_LOGI(TAG, "AIRDROP-UPLOAD-CONTINUE sent=1");
     }
-    uint8_t *body = malloc(TLS_UPLOAD_MAX_BODY_BYTES);
+    const size_t body_request_bytes =
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_VERIFY || CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE
+        TLS_UPLOAD_MAX_BODY_BYTES + TLS_STREAM_DICT_BYTES;
+#else
+        TLS_UPLOAD_MAX_BODY_BYTES;
+#endif
+    uint8_t *body = malloc(body_request_bytes);
     if (!body) {
+        ESP_LOGW(TAG, "AIRDROP-UPLOAD-ALLOC-FAIL what=body requested=%u free=%u largest=%u",
+                 (unsigned)body_request_bytes,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
         (void)send_upload_status(500, "Internal Server Error", &status);
         return -1;
     }
@@ -470,7 +561,14 @@ static int serve_upload(size_t header_bytes, size_t received, bool chunked, size
                 complete = body_bytes == content_length;
             }
         } else if (status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) {
+#if CONFIG_BRIDGE_AIRDROP_TLS_SHORT_REQUEST_POLL
+            // Non-blocking socket: yield for one tick instead of sleeping a
+            // full 10 ms slice. Used with FREERTOS_HZ=1000 so the response
+            // can still leave inside the current AWDL window.
+            vTaskDelay(1);
+#else
             vTaskDelay(pdMS_TO_TICKS(10));
+#endif
         } else {
             free(body);
             return status;
@@ -483,18 +581,186 @@ static int serve_upload(size_t header_bytes, size_t received, bool chunked, size
     }
     ESP_LOGI(TAG, "AIRDROP-UPLOAD-BODY content_type=\"%s\" chunked=%u wire=%u body=%u",
              content_type, chunked ? 1u : 0u, (unsigned)wire_bytes, (unsigned)body_bytes);
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_CAPTURE
+    {
+        uint8_t digest[32] = {0};
+        size_t digest_length = 0;
+        char digest_hex[65];
+        static const char digest_digits[] = "0123456789abcdef";
+        if (psa_crypto_init() == PSA_SUCCESS &&
+            psa_hash_compute(PSA_ALG_SHA_256, body, body_bytes, digest,
+                             sizeof(digest), &digest_length) == PSA_SUCCESS &&
+            digest_length == sizeof(digest)) {
+            for (size_t i = 0; i < sizeof(digest); ++i) {
+                digest_hex[i * 2] = digest_digits[digest[i] >> 4];
+                digest_hex[i * 2 + 1] = digest_digits[digest[i] & 0x0f];
+            }
+            digest_hex[64] = '\0';
+            ESP_LOGI(TAG, "UPLOAD_CAPTURE_BEGIN codec=hex wire=%u bytes=%u sha256=%s",
+                     (unsigned)wire_bytes, (unsigned)body_bytes, digest_hex);
+            for (size_t offset = 0; offset < body_bytes; offset += 128U) {
+                const size_t chunk = body_bytes - offset < 128U ? body_bytes - offset : 128U;
+                char chunk_hex[257];
+                for (size_t i = 0; i < chunk; ++i) {
+                    chunk_hex[i * 2] = digest_digits[body[offset + i] >> 4];
+                    chunk_hex[i * 2 + 1] = digest_digits[body[offset + i] & 0x0f];
+                }
+                chunk_hex[chunk * 2] = '\0';
+                ESP_LOGI(TAG, "UPLOAD_CAPTURE_DATA offset=%u bytes=%u hex=%s",
+                         (unsigned)offset, (unsigned)chunk, chunk_hex);
+            }
+            ESP_LOGI(TAG, "UPLOAD_CAPTURE_END bytes=%u sha256=%s",
+                     (unsigned)body_bytes, digest_hex);
+        } else {
+            ESP_LOGW(TAG, "UPLOAD_CAPTURE_FAIL reason=sha256_init_or_update");
+        }
+    }
+#endif
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_BODY_DIAGNOSTICS
+    {
+        static const char hex_digits[] = "0123456789abcdef";
+        char body_prefix_hex[129];
+        const size_t preview_bytes = body_bytes < 64 ? body_bytes : 64;
+        for (size_t i = 0; i < preview_bytes; ++i) {
+            body_prefix_hex[i * 2] = hex_digits[body[i] >> 4];
+            body_prefix_hex[i * 2 + 1] = hex_digits[body[i] & 0x0f];
+        }
+        body_prefix_hex[preview_bytes * 2] = '\0';
+        ESP_LOGI(TAG, "AIRDROP-UPLOAD-BODY-PREFIX bytes=%u prefix_hex=%s",
+                 (unsigned)preview_bytes, body_prefix_hex);
+    }
+#endif
+
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE
+    if (starts_with_case((const uint8_t *)content_type, strlen(content_type),
+                         "application/x-dvzip")) {
+        airdrop_storage_sink_t *storage =
+            (airdrop_storage_sink_t *)malloc(sizeof(*storage));
+        airdrop_cpio_stream_t *stream_state =
+            (airdrop_cpio_stream_t *)malloc(sizeof(*stream_state));
+        uint8_t *stream_dict = body + TLS_UPLOAD_MAX_BODY_BYTES;
+        int upload_result = -2;
+        if (storage == NULL || stream_state == NULL) {
+            ESP_LOGE(TAG, "AIRDROP-UPLOAD-STORAGE result=alloc_failed");
+        } else if (airdrop_storage_sink_init(storage) != ESP_OK) {
+            ESP_LOGE(TAG, "AIRDROP-UPLOAD-STORAGE result=init_failed");
+        } else {
+            airdrop_cpio_stream_init(stream_state, airdrop_storage_sink_write,
+                                     storage, TLS_STREAM_MAX_OUTPUT_BYTES);
+            ESP_LOGI(TAG, "AIRDROP-UPLOAD-STORAGE-START input=%u dict=%u output_limit=%u",
+                     (unsigned)body_bytes, (unsigned)TLS_STREAM_DICT_BYTES,
+                     (unsigned)TLS_STREAM_MAX_OUTPUT_BYTES);
+            const airdrop_upload_result_t stream_result =
+                airdrop_dvzip_stream_to_cpio(body, body_bytes, stream_dict,
+                                             TLS_STREAM_DICT_BYTES, stream_state);
+            const esp_err_t storage_result = airdrop_storage_sink_finish(storage);
+            ESP_LOGI(TAG, "AIRDROP-UPLOAD-STORAGE-RESULT stream=%s storage=%s files=%u bytes=%u",
+                     airdrop_upload_result_name(stream_result),
+                     esp_err_to_name(storage_result),
+                     (unsigned)stream_state->file_count,
+                     (unsigned)stream_state->total_output);
+            if (stream_result == AIRDROP_UPLOAD_OK && storage_result == ESP_OK &&
+                stream_state->file_count != 0) {
+                if (send_upload_status(200, "OK", &status)) {
+                    ESP_LOGI(TAG, "AIRDROP-UPLOAD-STORAGE-OK files=%u bytes=%u",
+                             (unsigned)stream_state->file_count,
+                             (unsigned)stream_state->total_output);
+                    upload_result = 0;
+                } else {
+                    upload_result = status;
+                }
+            } else {
+                (void)send_upload_status(400, "Bad Request", &status);
+            }
+        }
+        free(storage);
+        free(stream_state);
+        free(body);
+        return upload_result;
+    }
+    (void)send_upload_status(406, "Not Acceptable", &status);
+    free(body);
+    return -2;
+#endif
+
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_VERIFY
+    if (starts_with_case((const uint8_t *)content_type, strlen(content_type),
+                         "application/x-dvzip")) {
+        airdrop_cpio_stream_t *stream_state =
+            (airdrop_cpio_stream_t *)malloc(sizeof(*stream_state));
+        uint8_t *stream_dict = body + TLS_UPLOAD_MAX_BODY_BYTES;
+        if (stream_state == NULL) {
+            ESP_LOGW(TAG, "AIRDROP-UPLOAD-STREAM-RESULT result=alloc_failed stage=cpio_state");
+        } else {
+            memset(&upload_stream_verify, 0, sizeof(upload_stream_verify));
+            airdrop_cpio_stream_init(stream_state, upload_stream_verify_sink,
+                                     &upload_stream_verify,
+                                     TLS_STREAM_MAX_OUTPUT_BYTES);
+            ESP_LOGI(TAG, "AIRDROP-UPLOAD-STREAM-START input=%u dict=%u output_limit=%u",
+                     (unsigned)body_bytes, (unsigned)TLS_STREAM_DICT_BYTES,
+                     (unsigned)TLS_STREAM_MAX_OUTPUT_BYTES);
+            const airdrop_upload_result_t stream_result =
+                airdrop_dvzip_stream_to_cpio(body, body_bytes, stream_dict,
+                                             TLS_STREAM_DICT_BYTES, stream_state);
+            upload_stream_verify_file_finish();
+            ESP_LOGI(TAG, "AIRDROP-UPLOAD-STREAM-RESULT result=%s files=%u bytes=%u",
+                     airdrop_upload_result_name(stream_result),
+                     (unsigned)stream_state->file_count,
+                     (unsigned)stream_state->total_output);
+            free(stream_state);
+        }
+    }
+#endif
 
     uint8_t *cpio_scratch = malloc(TLS_UPLOAD_MAX_CPIO_BYTES);
+    size_t cpio_capacity = TLS_UPLOAD_MAX_CPIO_BYTES;
+    bool cpio_scratch_allocated = cpio_scratch != NULL;
     if (!cpio_scratch) {
-        free(body);
-        (void)send_upload_status(500, "Internal Server Error", &status);
-        return -1;
+        ESP_LOGW(TAG, "AIRDROP-UPLOAD-ALLOC-FALLBACK what=cpio requested=%u free=%u largest=%u",
+                 (unsigned)TLS_UPLOAD_MAX_CPIO_BYTES,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        cpio_capacity = 32768;
+        cpio_scratch = malloc(cpio_capacity);
+        cpio_scratch_allocated = cpio_scratch != NULL;
     }
+    if (!cpio_scratch) {
+        ESP_LOGW(TAG, "AIRDROP-UPLOAD-ALLOC-FALLBACK what=cpio_static capacity=%u free=%u largest=%u",
+                 (unsigned)TLS_DECODED_BODY_BYTES,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        cpio_capacity = TLS_DECODED_BODY_BYTES;
+        cpio_scratch = decoded_body;
+    }
+    ESP_LOGI(TAG, "AIRDROP-UPLOAD-DECODE-START content_type=\"%s\" input=%u scratch=%u allocated=%u",
+             content_type, (unsigned)body_bytes, (unsigned)cpio_capacity,
+             cpio_scratch_allocated ? 1u : 0u);
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_BODY_DIAGNOSTICS
+    if (starts_with_case((const uint8_t *)content_type, strlen(content_type),
+                         "application/x-dvzip")) {
+        size_t probe_cpio_len = 0;
+        const airdrop_upload_result_t probe_result = airdrop_dvzip_decode(
+            body, body_bytes, cpio_scratch, cpio_capacity, &probe_cpio_len, NULL);
+        ESP_LOGI(TAG, "AIRDROP-UPLOAD-DVZIP-PROBE result=%s cpio_bytes=%u",
+                 airdrop_upload_result_name(probe_result), (unsigned)probe_cpio_len);
+    }
+#endif
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_TINFL_LOWLEVEL
+    if (starts_with_case((const uint8_t *)content_type, strlen(content_type),
+                         "application/x-dvzip")) {
+        const airdrop_upload_result_t diag_result = airdrop_upload_diagnose_tinfl(
+            body, body_bytes, cpio_scratch, cpio_capacity);
+        ESP_LOGI(TAG, "AIRDROP-UPLOAD-TINFL-DIAG-DONE result=%s",
+                 airdrop_upload_result_name(diag_result));
+    }
+#endif
     airdrop_upload_file_t files[AIRDROP_UPLOAD_MAX_FILES];
     size_t file_count = 0;
     const airdrop_upload_result_t decoded = airdrop_upload_decode(
-        content_type, body, body_bytes, cpio_scratch, TLS_UPLOAD_MAX_CPIO_BYTES,
+        content_type, body, body_bytes, cpio_scratch, cpio_capacity,
         files, AIRDROP_UPLOAD_MAX_FILES, &file_count, NULL);
+    ESP_LOGI(TAG, "AIRDROP-UPLOAD-DECODED result=%s files=%u",
+             airdrop_upload_result_name(decoded), (unsigned)file_count);
     int result = 0;
     if (decoded == AIRDROP_UPLOAD_OK && file_count > 0) {
         for (size_t i = 0; i < file_count; ++i) {
@@ -516,7 +782,9 @@ static int serve_upload(size_t header_bytes, size_t received, bool chunked, size
                                  &status);
         result = -2;
     }
-    free(cpio_scratch);
+    if (cpio_scratch_allocated) {
+        free(cpio_scratch);
+    }
     free(body);
     return result;
 }
@@ -530,6 +798,15 @@ static int serve_http(void)
     bool chunked = false;
     bool body_complete = false;
     int status = 0;
+#if CONFIG_BRIDGE_AIRDROP_ASK_STAGE_LOGS
+    int64_t ask_header_time_us = -1;
+    int64_t ask_body_time_us = -1;
+    int64_t ask_plist_time_us = -1;
+    int64_t ask_response_time_us = -1;
+    size_t ask_wire_body_bytes = 0;
+    size_t ask_plist_bytes = 0;
+    bool ask_plist_ok = false;
+#endif
     while (esp_timer_get_time() < deadline_us && received < sizeof(request_buffer)) {
         status = mbedtls_ssl_read(&session.ssl, request_buffer + received,
                                   sizeof(request_buffer) - received);
@@ -548,6 +825,14 @@ static int serve_http(void)
                     if (!parse_content_length(request_buffer, header_bytes, &body_bytes)) {
                         return -1;
                     }
+#if CONFIG_BRIDGE_AIRDROP_ASK_STAGE_LOGS
+                    static const char ask_header_prefix[] = "POST /Ask HTTP/1.";
+                    if (received >= sizeof(ask_header_prefix) - 1 &&
+                        memcmp(request_buffer, ask_header_prefix,
+                               sizeof(ask_header_prefix) - 1) == 0) {
+                        ask_header_time_us = esp_timer_get_time();
+                    }
+#endif
                     static const char upload_prefix[] = "POST /Upload HTTP/1.";
                     if (received >= sizeof(upload_prefix) - 1 &&
                         memcmp(request_buffer, upload_prefix, sizeof(upload_prefix) - 1) == 0) {
@@ -579,27 +864,59 @@ static int serve_http(void)
                 break;
             }
         } else if (status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) {
+#if CONFIG_BRIDGE_AIRDROP_TLS_SHORT_REQUEST_POLL
+            // Yield for one tick (1 ms at FREERTOS_HZ=1000) so the reply is
+            // produced as soon as the last request records have arrived.
+            vTaskDelay(1);
+#else
             vTaskDelay(pdMS_TO_TICKS(10));
+#endif
         } else {
+#if CONFIG_BRIDGE_AIRDROP_TLS_READ_DIAGNOSTICS
+            if (received > 0 || status != MBEDTLS_ERR_SSL_WANT_READ) {
+                char preview_hex[97];
+                const size_t preview_bytes = received < 48 ? received : 48;
+                static const char digits[] = "0123456789abcdef";
+                for (size_t i = 0; i < preview_bytes; ++i) {
+                    preview_hex[i * 2] = digits[request_buffer[i] >> 4];
+                    preview_hex[i * 2 + 1] = digits[request_buffer[i] & 0x0f];
+                }
+                preview_hex[preview_bytes * 2] = '\0';
+                ESP_LOGW(TAG, "AIRDROP-HTTP-READ-ERR direction=rx status=%d received=%u "
+                              "header=%u chunked=%u prefix_hex=%s",
+                         status, (unsigned)received, (unsigned)header_bytes,
+                         chunked ? 1u : 0u, preview_hex);
+            }
+#endif
             return status;
         }
     }
     if (header_bytes == 0 || !body_complete) {
         return MBEDTLS_ERR_SSL_TIMEOUT;
     }
-    log_request_summary(request_buffer, received, header_bytes, body_bytes, chunked);
-
     static const char discover_prefix[] = "POST /Discover HTTP/1.";
     static const char ask_prefix[] = "POST /Ask HTTP/1.";
     const bool discover = received >= sizeof(discover_prefix) - 1 &&
                           memcmp(request_buffer, discover_prefix, sizeof(discover_prefix) - 1) == 0;
     const bool ask = received >= sizeof(ask_prefix) - 1 &&
                      memcmp(request_buffer, ask_prefix, sizeof(ask_prefix) - 1) == 0;
+#if CONFIG_BRIDGE_AIRDROP_ASK_STAGE_LOGS
+    if (ask) {
+        ask_body_time_us = esp_timer_get_time();
+        ask_wire_body_bytes = received - header_bytes;
+        ask_plist_bytes = body_bytes;
+        airdrop_sender_ask_response_t parsed_probe;
+        ask_plist_ok = airdrop_sender_parse_ask_response(
+            decoded_body, ask_plist_bytes, &parsed_probe);
+        ask_plist_time_us = esp_timer_get_time();
+    }
+#endif
     const int64_t response_deadline = esp_timer_get_time() + (int64_t)TLS_RESPONSE_TIMEOUT_MS * 1000;
     if (!discover && !ask) {
         static const uint8_t not_found[] =
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         (void)tls_write_all(not_found, sizeof(not_found) - 1, response_deadline, &status);
+        log_request_summary(request_buffer, received, header_bytes, body_bytes, chunked);
         return -2;
     }
     const char *content_type = ask ? "application/x-apple-plist" : "application/octet-stream";
@@ -612,13 +929,50 @@ static int serve_http(void)
                                      "Content-Type: %s\r\n"
                                      "Connection: close\r\n\r\n",
                                      (unsigned)response_body_bytes, content_type);
-    if (head_length <= 0 || (size_t)head_length >= sizeof(head) ||
-        !tls_write_all((const uint8_t *)head, (size_t)head_length, response_deadline, &status) ||
+    if (head_length <= 0 || (size_t)head_length >= sizeof(head)) {
+        return status;
+    }
+#if CONFIG_BRIDGE_AIRDROP_HTTP_SINGLE_RECORD_WRITE
+    uint8_t combined_response[384];
+    const size_t combined_bytes = (size_t)head_length + response_body_bytes;
+    if (combined_bytes > sizeof(combined_response)) {
+        return MBEDTLS_ERR_SSL_BUFFER_TOO_SMALL;
+    }
+    memcpy(combined_response, head, (size_t)head_length);
+    memcpy(combined_response + head_length, response_body, response_body_bytes);
+    if (!tls_write_all(combined_response, combined_bytes, response_deadline, &status)) {
+        return status;
+    }
+#else
+    if (!tls_write_all((const uint8_t *)head, (size_t)head_length, response_deadline, &status) ||
         !tls_write_all(response_body, response_body_bytes, response_deadline, &status)) {
         return status;
     }
+#endif
+#if CONFIG_BRIDGE_AIRDROP_ASK_STAGE_LOGS
+    if (ask) {
+        ask_response_time_us = esp_timer_get_time();
+        // Emitted only after the response has been handed to TLS/lwIP so the
+        // UART output cannot occupy the AWDL reply window. Stage 5 (TCP ACK)
+        // is intentionally not logged here: mbedTLS exposes no ACK callback;
+        // it is established offline from the RX ACK in the TLS trace.
+        ESP_LOGI(TAG, "ASK_HEADER_RECEIVED route=/Ask header=%u chunked=%u t_us=%lld",
+                 (unsigned)header_bytes, chunked ? 1u : 0u, (long long)ask_header_time_us);
+        ESP_LOGI(TAG, "ASK_BODY_COMPLETE wire=%u decoded=%u chunked=%u t_us=%lld",
+                 (unsigned)ask_wire_body_bytes, (unsigned)ask_plist_bytes,
+                 chunked ? 1u : 0u, (long long)ask_body_time_us);
+        ESP_LOGI(TAG, "ASK_PLIST_DECODED valid=%u parser=airdrop_sender_parse_ask_response "
+                      "bytes=%u t_us=%lld",
+                 ask_plist_ok ? 1u : 0u, (unsigned)ask_plist_bytes,
+                 (long long)ask_plist_time_us);
+        ESP_LOGI(TAG, "ASK_RESPONSE_SENT route=/Ask status=200 body=%u t_us=%lld",
+                 (unsigned)(sizeof(airdrop_ask_response)),
+                 (long long)ask_response_time_us);
+    }
+#endif
     ESP_LOGI(TAG, "AIRDROP-HTTP-200 route=%s content_type=%s body=%u",
              ask ? "/Ask" : "/Discover", content_type, (unsigned)response_body_bytes);
+    log_request_summary(request_buffer, received, header_bytes, body_bytes, chunked);
     return 0;
 }
 
@@ -653,6 +1007,13 @@ static void handle_connection(int client_fd, const struct sockaddr_in6 *source, 
     }
     if (status == 0) {
         mbedtls_ssl_conf_authmode(&session.config, MBEDTLS_SSL_VERIFY_NONE);
+#if CONFIG_BRIDGE_AIRDROP_TLS_FORCE_P256
+        static const uint16_t lab_p256_only_groups[] = {
+            MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
+            MBEDTLS_SSL_IANA_TLS_GROUP_NONE,
+        };
+        mbedtls_ssl_conf_groups(&session.config, lab_p256_only_groups);
+#endif
 #if defined(MBEDTLS_SSL_PROTO_TLS1_2)
         mbedtls_ssl_conf_min_tls_version(&session.config, MBEDTLS_SSL_VERSION_TLS1_2);
         mbedtls_ssl_conf_max_tls_version(&session.config, MBEDTLS_SSL_VERSION_TLS1_2);
@@ -743,6 +1104,11 @@ static void listener_task(void *argument)
     ESP_LOGW(TAG, "AIRDROP-TLS-LISTEN ready port=%u identity=lab-self-signed-invalid "
                   "profile=anonymous-discover-only",
              (unsigned)listener_port);
+    ESP_LOGI(TAG, "TLS_CONFIG IN_CONTENT_LEN=%d OUT_CONTENT_LEN=%d "
+                  "IN_CONFIG=%d OUT_CONFIG=%d FREERTOS_HZ=%d",
+             (int)MBEDTLS_SSL_IN_CONTENT_LEN, (int)MBEDTLS_SSL_OUT_CONTENT_LEN,
+             (int)CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN,
+             (int)CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN, (int)CONFIG_FREERTOS_HZ);
     for (unsigned connection = 1; connection <= TLS_MAX_CONNECTIONS; ++connection) {
         struct sockaddr_in6 source = {0};
         socklen_t source_bytes = sizeof(source);

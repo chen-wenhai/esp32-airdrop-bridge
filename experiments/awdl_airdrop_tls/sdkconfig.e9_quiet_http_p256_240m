@@ -1,0 +1,16 @@
+# E9: E8 plus log-ordering control for the HTTP response flight.
+# Same unified sequence allocator, split initial flight, same-window-only
+# post-flight TX, forced P-256, CPU 240 MHz and PERF optimization as E8.
+# Additional switch: keep critical-path INFO logs quiet until the HTTP reply
+# has been submitted, and emit the request summary only after that reply.
+CONFIG_BRIDGE_AIRDROP_TLS_TRACE=y
+CONFIG_BRIDGE_AIRDROP_HANDSHAKE_QUIET_LOGS=y
+CONFIG_BRIDGE_AIRDROP_QUIET_HTTP_RESPONSE=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT=y
+CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT=y
+CONFIG_BRIDGE_AIRDROP_TLS_FORCE_P256=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_MBEDTLS_COMPILER_OPTIMIZATION_PERF=y

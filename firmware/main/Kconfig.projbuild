@@ -83,8 +83,10 @@ config BRIDGE_AIRDROP_NETIF
     help
         Attach a dedicated Ethernet-shaped ESP-NETIF to AWDL, feed directed
         IPv6/TCP frames to lwIP and transmit lwIP responses in synchronized
-        channel windows. A lab-only self-signed TLS /Discover listener runs
-        on BRIDGE_AIRDROP_PORT. /Ask and /Upload remain disabled.
+        channel windows. A lab-only self-signed TLS listener runs on
+        BRIDGE_AIRDROP_PORT: anonymous /Discover response, auto-accept
+        /Ask response, and bounded /Upload decoding (metadata only; no
+        filesystem write or USB/browser stream forwarding).
 
 config BRIDGE_AIRDROP_SENDER
     bool "Enable minimal ESP32 AirDrop Sender lab task (ESP32 -> iPhone)"
@@ -146,6 +148,180 @@ config BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT
         window. SYN and unencrypted server flight frames still use the BATCH
         queue. This tests whether the iPhone accepts post-flight frames
         outside the channel-6 window; no TLS/mDNS/MIF content changes.
+
+config BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    bool "Share one Wi-Fi/AWDL TX sequence allocator across all AWDL senders"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Diagnostic control for the M4-B timing study. By default echo_task,
+        the mDNS responder and the non-BATCH awdl_netif TX paths draw Wi-Fi
+        and AWDL sequence numbers from separate counters, so comparisons
+        between BATCH and IMMEDIATE/GATED/E6 fast-path also change sequence
+        namespaces. Enable this option to reserve all such sequence numbers
+        from one lock-protected global allocator (starting at zero) for
+        echo_task, mDNS replies/announcements, sender queries and every
+        awdl_netif TX path. TLS/HTTP/mDNS payloads and window scheduling are
+        unchanged. Leave disabled for the previously validated Sender image.
+
+config BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT
+    bool "E8: submit post-flight TLS frames immediately only inside the open AWDL window"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT && BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    help
+        Bounds the E6/E7 fast path to the usable part of the currently
+        synchronized AWDL window. After the initial split SKE/SHD has been
+        sent, post-flight frames are submitted immediately only while the
+        window deadline announced by awdl_echo is still open; outside that
+        interval they return to the normal BATCH queue for the next window.
+        Deadlines and the allocate/build/submit lock are shared with
+        awdl_netif. This tests whether faster crypto can place Finished in
+        the same window instead of sending it outside the peer's channel slot.
+
+config BRIDGE_AIRDROP_TLS_FORCE_P256
+    bool "Receiver TLS: restrict ECDHE to secp256r1 (P-256)"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        The mbedTLS 4.1.1 default TLS 1.2 server group order prefers X25519.
+        On this ESP32-S3 build the observed ServerKeyExchange record is 305
+        bytes and CKE->Finished takes about 140-155 ms. Enabling this option
+        calls mbedtls_ssl_conf_groups() with secp256r1 only, which the target
+        iPhone also offers and which can use the ESP32-S3 hardware MPI path.
+        It is a performance experiment for the lab self-signed Receiver, not
+        an Apple identity claim.
+
+config BRIDGE_AIRDROP_QUIET_HTTP_RESPONSE
+    bool "E9: keep critical-path INFO logs quiet until HTTP response is submitted"
+    default n
+    depends on BRIDGE_AIRDROP_TLS_TRACE && BRIDGE_AIRDROP_HANDSHAKE_QUIET_LOGS
+    help
+        Extends the handshake quiet window through the HTTP exchange until
+        the connection result is recorded. HTTP request/response summaries
+        are emitted after the response has been submitted to TLS/lwIP, so
+        slow UART logging no longer occupies the narrow interval between the
+        decrypted request and sending the reply inside the same AWDL window.
+        Payloads, routing and protocol behavior are unchanged.
+
+config BRIDGE_AIRDROP_TLS_SHORT_REQUEST_POLL
+    bool "E10: poll non-blocking HTTP request reads with a short FreeRTOS tick"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        The TLS task uses non-blocking sockets and sleeps for a full 10 ms
+        slice whenever mbedtls_ssl_read() returns WANT_READ. That granularity
+        can push the encrypted Discover reply past the end of the current
+        AWDL channel window even when only a few milliseconds of work remain.
+        With this option (and CONFIG_FREERTOS_HZ=1000) serve_http waits one
+        tick (normally 1 ms) instead, so the reply is generated as soon as
+        the request records arrive. Experimental latency control only.
+
+config BRIDGE_AIRDROP_HTTP_SINGLE_RECORD_WRITE
+    bool "E11: write a 200 HTTP head+body in one TLS/I/O submission"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        The 200 response for /Discover or /Ask is small (a few hundred
+        bytes). The normal path calls mbedtls_ssl_write twice, producing two
+        TLS application records/frames. In E10 the iPhone ACKed only the
+        first record (the HTTP head) and did not acknowledge the second
+        record carrying the body before the server announced close. With this
+        option head and body are concatenated into a small stack buffer and
+        submitted with one tls_write_all call, so the complete HTTP response
+        can fit in a single protected record. Error/404 behavior is unchanged.
+
+config BRIDGE_AIRDROP_TLS_READ_DIAGNOSTICS
+    bool "E12: log plaintext progress when mbedtls_ssl_read fails during an HTTP request"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Diagnostic only: on a read error in the HTTP request loop, emit one
+        WARN line with the mbedTLS status, bytes already decrypted into the
+        request buffer, parsed header length, and a bounded hex preview of
+        the plaintext prefix. Used to determine whether the iPhone requests
+        ending in status -135 reached HTTP parsing (for example /Ask) or
+        failed inside mbedTLS before any request byte was decrypted.
+
+config BRIDGE_AIRDROP_ASK_STAGE_LOGS
+    bool "E13 observability: log Ask header/body/plist/response stages after reply submission"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Records monotonic timestamps for the real receiver /Ask path and,
+        only after the HTTP reply has been handed to TLS/lwIP (so UART output
+        cannot delay the narrow AWDL reply window), emits:
+        ASK_HEADER_RECEIVED, ASK_BODY_COMPLETE, ASK_PLIST_DECODED and
+        ASK_RESPONSE_SENT. It also emits TLS_CONFIG IN_CONTENT_LEN /
+        OUT_CONTENT_LEN values compiled into the listener. Plist validation
+        reuses the bounded binary-plist dictionary parser; it does not alter
+        the automatic-accept response or store/forward any file bytes.
+
+config BRIDGE_AIRDROP_UPLOAD_BODY_DIAGNOSTICS
+    bool "E14b: log bounded Upload body prefix and separate dvzip/CPIO decode stages"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Diagnostic only. After a complete chunked Upload body is buffered,
+        logs a bounded 64-byte hex prefix of the application/x-dvzip body
+        (never writes it to storage) and separately reports the dvzip
+        inflate result/output length versus the CPIO extraction result.
+        This distinguishes an unknown outer container framing from an ODC
+        CPIO parsing failure. No automatic redirect to files or network.
+
+config BRIDGE_AIRDROP_UPLOAD_CAPTURE
+    bool "E14d: emit tagged Upload body hex for local controlled PC capture"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Diagnostic-only raw sample capture. After HTTP chunked decoding of
+        /Upload completes, compute SHA-256 over the bounded decoded body and
+        emit SHA256-prefixed UPLOAD_CAPTURE_BEGIN/DATA/END tagged lines.
+        A dedicated PC serial tool strips these tagged lines into a local
+        ignored raw .dvzip file and verifies length/hash; do not use ordinary
+        logs for long-term payload retention. Switch is independently
+        default-off and does not write storage, change buffers or decoder.
+
+config BRIDGE_AIRDROP_UPLOAD_TINFL_LOWLEVEL
+    bool "E14d: per-block low-level tinfl status diagnostics"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Diagnostic-only independent decoder probe. Keeps the production
+        tinfl_decompress_mem_to_mem path unchanged, but also walks the DVZIP
+        frame and calls low-level tinfl_decompress() per block, logging
+        TINFL_DIAG with compressed length/offset, input consumed/remaining,
+        output offset/capacity/produced, raw tinfl_status and final status.
+        Intended to distinguish DONE, FAILED, ADLER32_MISMATCH,
+        NEEDS_MORE_INPUT, HAS_MORE_OUTPUT and BAD_PARAM on ESP32-S3.
+
+config BRIDGE_AIRDROP_UPLOAD_STREAM_VERIFY
+    bool "E15: stream dvzip through incremental tinfl and CPIO parser to a hash verification sink"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Diagnostic-only streaming verification. Preserve a 32 KiB tinfl ring
+        dictionary together with the bounded Upload body allocation (one
+        workspace allocation before receive), run the low-level incremental
+        decoder into the incremental ODC CPIO parser, and hash each regular
+        file through the new sink boundary API. Logs per-file name/declared/
+        received/SHA-256 and overall result. It does not persist file bytes
+        and deliberately does not return an Upload 200: a lab hash-only sink
+        must not claim the user file was saved.
+
+config BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE
+    bool "E15: stream dvzip/CPIO into a bounded raw storage partition and acknowledge after readback verification"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Lab persistence path. Uses the same preallocated 64 KiB body + 32 KiB
+        tinfl dictionary workspace and incremental stream decode. A storage
+        sink ignores AppleDouble ._ sidecar files, accepts one safe basename,
+        erases only the declared-size span in the dedicated appended "storage"
+        data partition, writes bounded chunks, and computes SHA-256 while
+        writing. Upload 200 is sent only after CPIO trailer, byte count and
+        readback SHA-256 all match. No filesystem is mounted and the app
+        partition is never rewritten. Requires a 16 MB flash build header
+        plus the appended storage partition table.
 
 config BRIDGE_AIRDROP_TLS_TRACE
     bool "Record low-overhead TLS handshake timing events in RAM"

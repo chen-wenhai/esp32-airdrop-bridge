@@ -191,3 +191,18 @@ add_test(NAME demo_download_http
 
 add_test(NAME ask_response_plist
          COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_ask_response.py")
+
+add_executable(test_airdrop_cpio_stream
+               test_airdrop_cpio_stream.c
+               "../firmware/components/airdrop_protocol/airdrop_upload.c")
+target_include_directories(test_airdrop_cpio_stream PRIVATE
+                           "../firmware/components/airdrop_protocol/include")
+set_target_properties(test_airdrop_cpio_stream PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_airdrop_cpio_stream PRIVATE /W4 /WX)
+    target_compile_definitions(test_airdrop_cpio_stream PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_airdrop_cpio_stream PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME airdrop_cpio_stream COMMAND test_airdrop_cpio_stream)

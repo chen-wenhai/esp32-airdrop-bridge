@@ -1,5 +1,58 @@
 # 变更记录
 
+## 2026-12-22 · 状态文档统一到 E15 实际口径（仅文档）
+
+- **统一范围**：README、PROJECT_PLAN（升至 V1.5，更新日期 2026-12-22）、docs/architecture、docs/awdl-validation、docs/protocol-research、docs/open-source-airdrop-research、docs/m4b-tls-timing-experiment、experiments/awdl_airdrop_tls、experiments/awdl_airdrop、experiments/awdl_airdrop_sender 与 firmware/components/airdrop_protocol README 的“当前状态/下一步”统一到 E15：当前 COM5 保留 E15 storage 镜像 `awdl_airdrop_tls_e15_storage`（902,480 B，sha256 `653A04C36E5B03EE58E2A8001D2538ADFE02D2C6FF8B96F90F52203E1A480A1E`）；Receiver 已在匿名自签实验 profile 实机走通 Discover→Ask 200→独立新连接 Upload→增量 tinfl/ODC CPIO→raw storage 单文件持久化与回读校验；用户确认 iPhone 显示“发送成功”，但串口窗口未保留 Upload 成功行。Sender 两次送达 69 B `hello.png` 的日志与镜像保留，不在板卡。
+- **明确边界**：M0–M3 通过；Receiver 仅单文件 64 KiB encoded body 上限/主文件 raw 分区起始槽位，无文件系统/目录/多文件/列表/读取下载接口，未接 USB CDC-NCM/Windows 浏览器；M4 未按原最终标准完整通过、M5–M7 未打通；Apple 身份验证未实现，发现/握手仍偶发失败。E15 把完整主文件暂存独立 raw `storage` 分区，是对原定“不保存完整文件/仅 RAM 缓冲”约束的实验性偏离，最终取舍待确认。
+- **仅文档**：未改固件、测试、构建产物、实验日志历史条目或实机结果；旧日期下的“当时板卡/当时未验证”记录保留为历史，已在相应文档标明历史属性。
+
+## 2026-12-22 · E15 单文件raw Flash持久化实机成功（iPhone发送成功+独立读回SHA一致）
+
+- **E15 storage**：新增 `airdrop_storage.c/.h`、`BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE` 和 `sdkconfig.e15_stream_storage_p256_240m`；`serve_upload` 一次预留64 KiB body上限+32 KiB tinfl字典环，低层增量解压→增量ODC CPIO→storage sink。忽略`._*` AppleDouble sidecar；主文件按声明大小擦除新增分区起始扇区并分块直接写，PSA SHA-256写时计算，finish核对长度并重新读Flash计算SHA-256；全部成功后发Upload 200。新增追加分区 `storage,data,spiffs,0x200000,0x200000`，镜像头改16MB与实机物理16MB一致，不改factory/NVS。
+- **镜像与结果**：`awdl_airdrop_tls_e15_storage` 902,480 B，sha256 `653A04C36E5B03EE58E2A8001D2538ADFE02D2C6FF8B96F90F52203E1A480A1E`，经用户同意烧录。run48仅Discover；run49完整Ask但串口窗口内未捕到Upload；用户随后反馈iPhone“发送成功”。用esptool独立读回Flash `0x200000`起65536 B，sha256 `f0a3a4299328c597af0b56eaec469cd984b24aea6b5af3cfaa321e63e76d7033`，与run46/47主文件`./s3-bridge-demo.bin`完全一致。**单文件raw Flash持久化实测通过；未保留设备成功日志行，尚无文件系统/文件列表/下载到USB浏览器接口，最终产品验收未完成。**
+
+## 2026-12-22 · E14d 诊断代码准备：完整 Upload Body 本地受控捕获 + tinfl 低层逐块状态（未烧录）
+
+- **默认关闭的独立诊断开关**：`BRIDGE_AIRDROP_UPLOAD_CAPTURE`（SHA-256 + 带标记128 B hex分块，专用PC采集器剥离并本地保存，不把hex长期写普通日志、不写板载存储）；`BRIDGE_AIRDROP_UPLOAD_TINFL_LOWLEVEL`（独立低层 `tinfl_decompress` 逐块状态诊断，生产解码路径不变）。
+- **工具**：新增 `tools/capture_upload_body.py`（实时COM5标记流→`logs/upload_capture/*.dvzip`长度/SHA-256校验，`--from-log`离线回放）与 `tools/analyze_dvzip_capture.py`（PC Python zlib逐块校验并计算CPIO拼接哈希）。
+- **验证**：E14d 独立镜像 `awdl_airdrop_tls_e14d_capture_tinfl` 903,952 B，sha256 `B8FA16B171259F3B5BB3F5EA5885E6BB76A1652EE6823D44DD45B355355C3B79`，编译成功；原E14/E14b/E14c保留，板卡未烧录仍E14c。离线工具用实际run37 block0（47 B）验证可恢复并解析；`test_airdrop_upload`、`test_airdrop_sender` 通过。尚未取得完整5894/5909 B样本，未将ROM tinfl或CPIO归因；puff仅用于原有合成夹具，不是真实DVZIP正确性基准。详见 [实验日志](docs/experiment-log.md)。
+
+**同日后续实机**：经用户确认后 E14d 已烧录 COM5。两轮150 s专用采集均未得到样本：run42 未检测到目标 iPhone；run43 目标进入 AWDL，7次连接均 `tls=0`（6次-80、1次-26624），无Discover/Ask/Upload、无捕获文件。板卡保留E14d镜像，原构建/日志不变；不以此否定代码准备，但完整样本捕获仍待有效会话。
+
+**E14e 堆余量修正（未烧录）**：把诊断用 `tinfl_decompressor` 改为仅诊断调用期间 malloc、统一 free，无永久静态 BSS；新镜像 `awdl_airdrop_tls_e14e_capture_tinfl_nostat` **904,080 B**，sha256 `15D9A863AD7EDE21F5515A11B49741ECBB0FCF167AA6A0BD50802E536EED4423`；ELF BSS 实测由1,722,654降至1,711,662 B（-10,992 B），text/data仅+64 B。宿主 upload/sender 测试与工具语法检查通过；原E14d构建与板卡镜像保留，待用户许可实机验证。
+
+**E14e 实机取证结论（2026-12-22 run46）**：E14e烧录后启动堆173,100 B恢复；重试采集完整走通Discover→Ask四级→新连接Upload，并成功保存完整真实DVZIP样本（本地gitignored `logs/upload_capture/upload_e14e_20261222_111437.dvzip`，5894 B，sha256 `f70c1ef6840d5836e561b299cf911878caf2cbe70c67303b62603321f52316fa`）。目标端 `TINFL_DIAG`：block0 DONE 78B、block1 DONE97B、block2 `HAS_MORE_OUTPUT`（consumed2949/remaining2562、output175+8017=8192B满）；Python zlib全6块Adler32正确，输出78+97+65536+99+229+521=**66,560 B**合法ODC CPIO（magic070707，sha256 `d163a2ad…8fed9`）。根因确定为实现容量不足：运行时64K/32K连续堆分配失败后仅剩8K静态缓冲；且配置上限仅65,536B小于真实66,560B。ROM tinfl前两块正常，第三块只是缺输出空间；不是FAILED/Adler不符，未进入CPIO Parser。下一步需有界流式解压/解析或分块落盘设计，不能只微调固定缓冲。
+
+**E15 第一阶段（未烧录）**：新增纯 C 增量ODC CPIO解析器 `airdrop_cpio_stream_init/feed/finish` + `airdrop_upload_sink_fn`，支持任意边界增量header/name/文件数据、bounded output与sink失败报告、最多4个常规文件；新宿主测试 `test_airdrop_cpio_stream`通过。真实run46完整CPIO以13 B分片离线验证成功输出两个文件：主文件`s3-bridge-demo.bin`65,536B sha256 `f0a3a429…d7033`及AppleDouble sidecar229B sha256 `d3629345…93ccc`，逐字节一致。目标端构建 `awdl_airdrop_tls_e15_stream_parser`904,112B sha256 `8B3610EF71AF1D8D311514DA17D494AA026B4BC4F755C2E865870DA150366217`零告警，未接入服务端/未烧录。另修复诊断版E14e堆余量后实机样本采集成功；后续完成增量tinfl输出→CPIO sink→落盘并决定忽略sidecar。
+
+**E15 第二阶段（未烧录）**：新增目标端 `airdrop_dvzip_stream_to_cpio()`，用低层 tinfl 32 KiB字典环增量解压并将每段输出直接送入增量ODC CPIO解析器，无完整CPIO副本；sink升级为携带文件名/声明长度，便于真实存储按文件切换/过滤AppleDouble；新增 `AIRDROP_UPLOAD_ERR_ALLOC`。目标构建 `awdl_airdrop_tls_e15_stream_parser`更新为904,144 B sha256 `96BB20C2F9CBA18E40CE8D09039FFF78B8BF819BC2BB3601E6982AD53E1E6DE4` 零告警；宿主 cpio_stream/upload/sender 测试通过。尚未集成 `serve_upload`、字典预分配、真实sink/存储和响应策略，板卡仍E14e。
+
+**E15 第三阶段实机通过流式解码/文件哈希（2026-12-22 run47）**：新镜像 `awdl_airdrop_tls_e15_stream_verify`903,008 B sha256 `0368FF181E75218E2B25C3AA6658471D7E10AA6C9ECC57F64519F18EB43F0231`，启动堆172,792 B。同轮完整Discover→Ask四级→新连接Upload5894wire→5881body，日志 `AIRDROP-UPLOAD-STREAM-START input=5881 dict=32768 output_limit=131072`；两个文件流过sink：`./s3-bridge-demo.bin` declared/received65536 sha256 `f0a3a429…d7033`，`./._s3-bridge-demo.bin` declared/received229 sha256 `d3629345…93ccc`，最终 `AIRDROP-UPLOAD-STREAM-RESULT result=ok files=2 bytes=65765`。与run46离线Python完全一致，证明目标端低层增量tinfl→增量CPIO→带文件名sink已可用且无完整CPIO副本。此版故意仅哈希不保存、不返回200；旧固定缓冲路径随后仍报corrupt/失败，因此iPhone仍显示投送失败。下一步实现持久化sink（过滤/分离AppleDouble）、成功后返回200并校验落盘，再谈E15完成。
+
+## 2026-12-21 · E13 实机验证通过：Ask 完整接收/plist/200；E14 实际 Upload 到达，设备端 dvzip 解码 corrupt 待修
+
+- **E13 症状修复确认**：烧录 `awdl_airdrop_tls_e13_obs` 899,936 B；启动实证 `TLS_CONFIG IN_CONTENT_LEN=8192 OUT_CONTENT_LEN=4096 ... FREERTOS_HZ=1000`。run34/36/37 共三次独立实机完成：`POST /Ask` 头99 B → chunked wire4419→decoded4406 → binary plist顶层校验valid=1 → Ask 200（111 B）提交；用户界面由“等待中”进入“正在发送”。**4096→8192 B 入站内容上限为根因的候选已由有效实机验证。**
+- **业务接受**：Ask 200 后 iPhone 在独立新 TCP/TLS 连接上自动发起 `POST /Upload`。run34 conn4、run36 conn6、run37 conn5 均到达；E14 日志证明 Upload 收完 body，非仅TCP ACK。
+- **Upload 内存**：run36 `AIRDROP-UPLOAD-ALLOC-FALLBACK requested=65536 free=89472 largest=43008`；证明 run34 `status=-1` 为第二块64 KiB CPIO scratch分配失败。E14 新增64K→32K→复用8K静态缓冲降级和分配/解码日志；32K分配成功。
+- **Upload 解码阻塞**：降级后 `AIRDROP-UPLOAD-DVZIP-PROBE result=corrupt cpio_bytes=0` / `DECODED result=corrupt files=0`。E14b实际 body 前64 B显示真实格式为连续 `[u32 BE len][zlib stream]`（首块长43，`78 9c...`；次块长69，`78 9c...`）；Python zlib首块解出78 B，以`070707` ODC CPIO头开头。外层格式与假设一致，目标ESP-ROM tinfl解压失败原因未定。E14c仅加逐块block/inflate失败诊断；其4轮采集未出现Ask/Upload（用户未看到`s3bridge`），逐块日志尚未取得。当前板卡 E14c；E13/E14/E14b/E14c镜像和日志均保留。
+- **代码补记**：`airdrop_tls.c` 保留 `BRIDGE_AIRDROP_ASK_STAGE_LOGS` 与新增默认n的 `BRIDGE_AIRDROP_UPLOAD_BODY_DIAGNOSTICS`；`serve_upload` 增加malloc失败/回退/解码阶段日志与CPIO scratch降级。`airdrop_upload.c` 仅在诊断开关下输出 `DVZIP-BLOCK`/`DVZIP-INFLATE-FAIL`。新增 `sdkconfig.e13_obs_*`、`e14_upload_alloc_*`、`e14b_upload_probe_*`、`e14c_upload_block_probe_*`。未提交Git。详见 [实验日志](docs/experiment-log.md)。
+
+## 2026-12-21 · Receiver E7–E13：Discover 闭环、实证收到 `/Ask`，候选根因定位到 mbedTLS 入站记录上限
+
+- **基线更新**：E11 = Discover 完整 200 已多次实机闭环，286 B 单记录响应获 iPhone 完整 TCP ACK；E12 = 首次解出真实请求 `POST /Ask HTTP/1.1` 头并定位请求体读取 `-135`；E13 = 仅将 `MBEDTLS_SSL_IN_CONTENT_LEN` 从 4096 提至 8192，已完成构建与一次无 Ask 样本的实机采集，**修复仍待有效验证**；E14 = 待验证独立连接 `/Upload`；E15 = 待实现文件保存。原 E11/E12/E13 构建与日志保留，当前 COM5 为原 E13 实验镜像，不再声称保留 Sender 镜像。
+- **关键发现**：E12 诊断行 `AIRDROP-HTTP-READ-ERR status=-135 received=99 header=99 chunked=1 prefix_hex=...` 的前缀解码为 `POST /Ask HTTP/1.1`、`User-Agent: AirDrop/1.0`；首次读取成功解出 99 B 明文头，下一次读取失败。`-135` 在 mbedTLS 4.1.1 为 `PSA_ERROR_INVALID_ARGUMENT`/`MBEDTLS_ERR_SSL_BAD_INPUT_DATA`。Ask 后续大记录约 4.4 KB 超过当时入站上限 4096 B；Discover 第二条约 3.96 KB 未超限，与现象吻合，但密文≠明文，列为高度确定候选根因。
+- **Discover/Ask 字段核对**：`plistlib.loads(discover_response)` = 158 B `bplist00`，含 `ReceiverComputerName='s3bridge'`、`ReceiverModelName='ESP32-S3'`、`ReceiverMediaCapabilities=Data(14 B b'{"Version": 1}')`，与 OpenDrop `handle_discover()` / espDrop oracle 同三字段；Ask 响应 111 B 两字段同样一致。Discover 非当前阻塞，不修改。
+- **代码（Kconfig 默认关闭，可回退）**：新增统一 Wi-Fi/AWDL 序号分配器 `awdl_txseq.c/.h` 与 `BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE`；`BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT` 同窗门控即时提交；`BRIDGE_AIRDROP_TLS_FORCE_P256`；`BRIDGE_AIRDROP_QUIET_HTTP_RESPONSE`；`BRIDGE_AIRDROP_TLS_SHORT_REQUEST_POLL`；`BRIDGE_AIRDROP_HTTP_SINGLE_RECORD_WRITE`；`BRIDGE_AIRDROP_TLS_READ_DIAGNOSTICS`；`BRIDGE_AIRDROP_ASK_STAGE_LOGS`（新观测构建）。新增 `sdkconfig.unified_*`、`sdkconfig.e8_*`…`sdkconfig.e13_*` 实验配置；默认 Receiver/Sender 路径保留旧行为。
+- **实机摘要**：E7 统一序号后窗口外立即提交仍 0 HTTP；E8 P-256+240 MHz+同窗门控首次使多次 Discover 完成并见 UI；E9/E10 延长 quiet、1 ms 轮询将瓶颈推到响应记录；E11 单记录响应被完整 ACK，但 conn6 `-135`；E12 证实 conn6 即 `/Ask`；E13 首轮 3 次 Discover、0 Ask、用户未见设备，修复未决。详见 [实验日志](docs/experiment-log.md) 与 [时序实验](docs/m4b-tls-timing-experiment.md)。
+- **观测构建（未烧录）**：`awdl_airdrop_tls_e13_obs`，899,936 B，sha256 `08AE62755F971CC9341A1D5B10AFCEFB069D337174A0276914E95CCDAE8EE54A`；启动打印实际 `TLS_CONFIG IN_CONTENT_LEN=8192 OUT_CONTENT_LEN=4096`，在响应提交后延后输出 `ASK_HEADER_RECEIVED`/`ASK_BODY_COMPLETE`/`ASK_PLIST_DECODED`/`ASK_RESPONSE_SENT`。`ASK_RESPONSE_ACKED` 只能由 trace 中 TX seq 与 RX ACK 覆盖离线判定，不用固件伪日志。ESP-IDF v6.1.1 零警告编译；宿主重新编译 `test_awdl_tls_trace`、`test_airdrop_sender` 通过，其余直接复核通过；未提交 Git。
+
+## 2026-12-21 · 同步双向 AirDrop 总览文档；复核 Receiver 时序与序号混杂，完整宿主测试 15/15
+
+- **总览文档**：README、PROJECT_PLAN（升至 V1.4，更新日期 2026-12-21）、`docs/awdl-validation.md`、`docs/architecture.md`、`docs/protocol-research.md`、`docs/open-source-airdrop-research.md`、`docs/m4b-tls-timing-experiment.md` 与 `experiments/awdl_airdrop_tls/README.md` 统一到最新实测口径。范围是双向 AirDrop：Sender（ESP32→iPhone）Everyone 匿名实验两次送达内置 69 B `hello.png`，仅单文件/单次/无流式与 Apple 身份；Receiver（iPhone→ESP32→Windows）M4 未按当前固件通过、`/Ask`/`/Upload` 仅代码与主机测试、M5–M7 未通过。修正“Receiver 不含 `/Ask`、`/Upload`”“板卡已恢复默认 BATCH”“当前板卡即默认 Receiver”等过期表述，并明确当前 COM5 保留最终 Sender 实验镜像 1,138,288 B；默认 Receiver 镜像 888,560 B 需另行烧录。
+- **Kconfig 说明**：`firmware/main/Kconfig.projbuild` 的 `BRIDGE_AIRDROP_NETIF` 帮助文字改为已包含自动 `/Ask` 与有界 `/Upload` 解码（仅记录元数据，不落盘/不转发），不改变默认配置或协议行为。
+- **验证**：GCC 8.1 宿主测试 15/15 通过（12 个 C 测试、`sender_ask_plist`、`ask_response_plist`、`demo_download_http`；最后一项在普通沙箱因临时目录权限改用较宽权限重跑，未改测试代码）。ESP-IDF v6.1.1 下默认 `awdl_airdrop_tls` 增量构建成功，镜像 `0xd8ef0`/888,560 B，应用分区余 56%；未烧录、未新增实机轮次。
+- **Receiver 复核与新限制**：E5 run22 四次 `TLS_UP` 的 CKE→Finished 入队耗时约 144–155 ms；仅 conn1 达到 `TLS_END status=0`，conn7 在应用响应阶段失败，conn2/3 未完成 HTTP，端到端仍仅 1/14。代码复核发现成功的 BATCH/E5 共用 `echo_task` 的 Wi-Fi/AWDL 序号，而 IMMEDIATE/GATED（`0x2000/0x4000`）、E6 fast path（`0x6000/0x7000`）和 mDNS responder（`0x900/0x900`）使用独立序号空间，故 E6 未被 ACK 不能单纯归因于窗口外时机；需先控制序号/并发混杂再评估同窗即时发送、CPU 240 MHz、ECDHE P-256 等候选。本轮不记作任何 Receiver 性能优化或实机通过；详见 [docs/experiment-log.md](docs/experiment-log.md)。
+
 ## 2026-12-21 · Sender 端到端实机通过：BLE 唤醒 iPhone → mDNS 发现 → TLS/Ask/Upload → hello.png 送达
 
 - **结论**：ESP32-S3 → iPhone 原生 AirDrop（Sender）方向已在 COM5 实验镜像上多次实机通过。条件：目标 iPhone（iOS 26.x）解锁亮屏、停留在控制中心“隔空投送”接收面板并选择“所有人（10 分钟）”、分享表单关闭。板卡先发出 Apple Continuity BLE AirDrop 唤醒广播（`ble_airdrop.c` 既有实现）；约 2.5–4 s 后 iPhone 在 AWDL 上以 mDNS 响应发布接收端 `<随机12位>._airdrop._tcp.local`（SRV 端口 8770、`flags=111611`、AAAA 为 iPhone 的 AWDL 链路本地地址）；ESP32 选中唯一完整 peer，在 AWDL netif 上建立 IPv6 TCP、完成 mbedTLS TLS 1.2 客户端握手，并在同一连接上依次 `POST /Ask`、`POST /Upload` 均获得 HTTP 200。用户两次确认 iPhone 弹出 s3bridge 的原生隔空投送接收提示，点“接受”后在相册/文件中收到 `hello.png`（69 B 1×1 红色 PNG）。

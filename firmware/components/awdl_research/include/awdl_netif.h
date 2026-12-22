@@ -48,6 +48,12 @@ size_t awdl_netif_flush_tx(const uint8_t self_mac[6], uint16_t *wifi_sequence,
 // synchronized channel-6 window.
 void awdl_netif_open_window(uint32_t duration_ms);
 
+// E8 same-window post-flight experiment: called by echo_task at the start of
+// each synchronized window with the absolute esp_timer deadline of the usable
+// send interval. Compiled only with
+// CONFIG_BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT.
+void awdl_netif_set_window_until_us(uint64_t until_us);
+
 awdl_netif_stats_t awdl_netif_stats(void);
 
 // Returns the lwIP interface index of the AWDL netif (used as sin6_scope_id

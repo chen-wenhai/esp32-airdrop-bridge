@@ -18,6 +18,8 @@ typedef enum {
     AIRDROP_UPLOAD_ERR_CORRUPT = -2,
     AIRDROP_UPLOAD_ERR_TOO_LARGE = -3,
     AIRDROP_UPLOAD_ERR_UNSUPPORTED = -4,
+    AIRDROP_UPLOAD_ERR_SINK = -5,
+    AIRDROP_UPLOAD_ERR_ALLOC = -6,
 } airdrop_upload_result_t;
 
 typedef struct {
@@ -62,4 +64,66 @@ airdrop_upload_result_t airdrop_upload_decode(const char *content_type,
                                               size_t *file_count,
                                               airdrop_inflate_fn inflate);
 
+#if defined(ESP_PLATFORM) && CONFIG_BRIDGE_AIRDROP_UPLOAD_TINFL_LOWLEVEL
+// E14d diagnostic probe only; does not replace airdrop_upload_decode().
+airdrop_upload_result_t airdrop_upload_diagnose_tinfl(
+    const uint8_t *body, size_t body_len, uint8_t *out, size_t out_cap);
+#endif
+
 const char *airdrop_upload_result_name(airdrop_upload_result_t result);
+
+// E15 bounded incremental ODC CPIO parser. Unlike airdrop_cpio_extract(), it
+// never requires the complete archive in one buffer. Header, name and regular
+// file payload may span arbitrary feed() boundaries; regular-file data is
+// delivered to the sink in bounded slices and never retained in full.
+// Called only for regular-file payload. name/size identify the current file
+// (for example "./s3-bridge-demo.bin" and 65536); data may span many calls.
+typedef bool (*airdrop_upload_sink_fn)(void *context, const char *name,
+                                       size_t declared_size,
+                                       const uint8_t *data, size_t len);
+
+typedef struct {
+    char name[AIRDROP_UPLOAD_NAME_BYTES];
+    size_t size;
+} airdrop_upload_stream_file_t;
+
+typedef struct {
+    // Implementation state; initialize only with airdrop_cpio_stream_init().
+    uint8_t header[76];
+    size_t header_used;
+    uint8_t name[AIRDROP_UPLOAD_NAME_BYTES];
+    size_t name_used;
+    size_t name_remaining;
+    uint32_t namesize;
+    uint32_t filesize;
+    uint32_t mode;
+    size_t data_remaining;
+    size_t position;
+    size_t total_output;
+    size_t max_output;
+    size_t file_count;
+    size_t max_files;
+    airdrop_upload_stream_file_t files[AIRDROP_UPLOAD_MAX_FILES];
+    airdrop_upload_sink_fn sink;
+    void *sink_context;
+    uint8_t phase;
+    bool regular;
+    bool trailer;
+} airdrop_cpio_stream_t;
+
+void airdrop_cpio_stream_init(airdrop_cpio_stream_t *stream,
+                              airdrop_upload_sink_fn sink, void *sink_context,
+                              size_t max_output_bytes);
+airdrop_upload_result_t airdrop_cpio_stream_feed(airdrop_cpio_stream_t *stream,
+                                                 const uint8_t *data, size_t length);
+airdrop_upload_result_t airdrop_cpio_stream_finish(const airdrop_cpio_stream_t *stream);
+
+#if defined(ESP_PLATFORM)
+// E15 streaming target path: incrementally inflate x-dvzip blocks with the
+// low-level ESP-ROM tinfl ring API and feed decoded bytes directly into an
+// initialized incremental ODC CPIO stream. dict must point to a 4-byte aligned
+// 32768-byte dictionary/ring buffer. No full CPIO or file copy is retained.
+airdrop_upload_result_t airdrop_dvzip_stream_to_cpio(
+    const uint8_t *body, size_t body_len, uint8_t *dict, size_t dict_size,
+    airdrop_cpio_stream_t *cpio);
+#endif

@@ -1,0 +1,8 @@
+# Unified-sequence control for E5 final. Identical to
+# sdkconfig.split_quiet_batch, plus one lock-protected Wi-Fi/AWDL sequence
+# allocator shared by echo_task, mDNS responder and awdl_netif (including the
+# BATCH flush). Payloads, BATCH scheduling and trace/quiet logging unchanged.
+CONFIG_BRIDGE_AIRDROP_TLS_TRACE=y
+CONFIG_BRIDGE_AIRDROP_HANDSHAKE_QUIET_LOGS=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT=y
+CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE=y

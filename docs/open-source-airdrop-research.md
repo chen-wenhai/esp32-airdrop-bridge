@@ -1,6 +1,6 @@
 # 双向 AirDrop 开源实现对照研究
 
-日期：2026-12-21
+日期：2026-12-21（工程状态同步至 2026-12-22）
 
 ## 1. 结论先行
 
@@ -22,6 +22,10 @@
 
 - **Receiver 方向**：iPhone 是 Sender；用户在 iPhone 原生分享面板选择 ESP32 并发送，ESP32 返回 `/Ask` 200 表示接受，随后 iPhone 发起 `/Upload`。iPhone 显示的是发送端选择/确认界面，不应等待“iPhone 接收提示”。
 - **Sender 方向**：ESP32 是 Sender；ESP32 主动发现/唤醒 iPhone Receiver 并发送 `/Ask`，iPhone 弹出**原生接收提示**，用户接受后 ESP32 在同一连接/同一 TransferID 上发送 `/Upload`。
+
+**最新工程状态（2026-12-22）：** 上述方向区分已被本项目自己的实机结果再次确认。Sender 方向按 espDrop 同方向思路独立实现，已两次在目标 iPhone（iOS 26.x，解锁亮屏并停留 Everyone 10 分钟接收面板）上送达内置 69 B `hello.png`：BLE 唤醒 → mDNS 发现阶梯 → AWDL IPv6 TCP/TLS 1.2 客户端 → 同连接 `/Ask` 200 → `/Upload` 200（`logs/sender_live_7_bind.log`、`logs/sender_live_8_final.log`）；仅单文件匿名实验，不含 Apple 身份验证、流式大文件或重试。Receiver 方向自 E8 起解决 AWDL 同窗时序后，E13–E15 已实机走通匿名自签 TLS 1.2、`/Discover` 200、完整 `/Ask`、独立新连接 `/Upload`、低层增量 tinfl/ODC CPIO 解码与 raw Flash 单文件持久化；当前首要缺口是有界读取/下载到 USB 浏览器的 R6/M5–M7，以及文件系统/多文件、大文件流式与 Apple 身份边界，不再是应用层协议未曾跑通。下面第 6、7 节已按此更新。
+
+> **Receiver 续篇（截至 2026-12-22，E15）**：E8–E11 已实机多次完成自签 TLS 1.2、chunked `/Discover` 与 200；E13 将 `MBEDTLS_SSL_IN_CONTENT_LEN` 提到 8192 B 后，E13 观测与 E14–E15 实机完整读取真实 `/Ask`（wire4419→decoded4406，plist `valid=1`）并回 111 B 200；iPhone 在独立新 TCP/TLS 连接发来真实 `/Upload`（`application/x-dvzip`、chunked），E14e 捕获 5894 B 真实 DVZIP 并定位旧固定缓冲容量不足；E15 用低层增量 tinfl（32 KiB 字典环）→增量 ODC CPIO→raw storage sink 只落盘单个主文件，忽略 AppleDouble sidecar，写时与回读 SHA-256 一致才回 Upload 200。run49 用户确认 iPhone 显示“发送成功”，独立 esptool 读回物理 Flash `0x200000` 起 65,536 B 的 SHA-256 与源主文件一致；串口窗口未保留 Upload 成功行。当前仍为匿名实验 profile，无文件系统/多文件/列表/下载接口，USB CDC-NCM/浏览器转发（R6/M5–M7）未完成，且整文件暂存偏离原定“不保存完整文件”约束，取舍待定。详见 [实验日志](experiment-log.md)。
 
 ## 2. 核实版本与许可
 
@@ -168,77 +172,57 @@ body 是 ODC cpio 经 dvzip 分块包装；espDrop 发送端实现同时支持 z
 
 ## 6. 当前 ESP32 工程的差距与最小改造路线
 
-### 6.1 已对齐、无需重做的部分
+### 6.1 已对齐或已实现、无需重做的部分
 
-| 项 | 当前工程 | 参考实现 | 判断 |
+| 项 | 当前工程（2026-12-22 最新） | 参考实现 | 判断 |
 | --- | --- | --- | --- |
-| mDNS flags | 136 (`0x88`) | luftlift/OpenDrop 136 | 一致；不需要为了 UI 改 TXT/flags |
-| 端口 | 8771 | luftlift/OpenDrop Receiver 8771 | 一致 |
-| `/Discover` 响应 | `ReceiverComputerName=s3bridge`、`ReceiverMediaCapabilities={"Version": 1}` Data、`ReceiverModelName=ESP32-S3`，158 B binary plist | luftlift/OpenDrop/espDrop receiver-oracle 同三字段 | 字段已对齐；当前问题是完整响应到达/被接受，不是缺字段 |
-| TLS 身份 | 公开自签 RSA-2048 实验证书，TLS 1.2 | luftlift 临时自签证书；OpenDrop 自签 | Everyone 模式接收不要求 Apple 身份；Contacts Only/共享链接另论，不伪造 Apple 身份 |
-| chunked 请求体 | 已有有界 chunked 解码（8 KiB 解码体） | iOS18 Discover/Ask/Upload 均可能 chunked | 基础已有，需扩展到 `/Ask`、`/Upload` 与大 body 流式 |
+| mDNS flags/端口 | Receiver `flags=136`、8771；Sender 能解析真实 iPhone Receiver `flags=111611`、8770 | luftlift/OpenDrop Receiver 136/8771；实测 iPhone Receiver 111611/8770 | 角色不同；不再为 UI 盲改 TXT/flags |
+| `/Discover` 响应 | 158 B binary plist，三字段与参考一致 | luftlift/OpenDrop/espDrop receiver-oracle 同三字段 | 字段已对齐；E8–E15 已多次完整到达并被接受，部分轮次仍无发现/握手失败，属稳定性问题，不是缺字段 |
+| `/Ask` 与 `/Upload` 处理器 | `/Ask` 自动 200（111 B plist）；`/Upload` 支持 `Expect: 100-continue`、Content-Length/chunked、x-dvzip/x-cpio、stored/zlib dvzip、ODC CPIO。默认旧路径 64 KiB 有界仅元数据；E15 实验路径增量 tinfl（32 KiB 字典环）→增量 CPIO→哈希验证或 raw storage 单主文件（body 上限 64 KiB，写后回读校验） | luftlift `handlers.rs` 与 `opendrop-patch` 现代兼容点 | **E13–E15 已在真实 iPhone 实机通过**完整 Ask、独立新连接 Upload 与 E15 单文件 raw Flash 持久化；仍无文件系统/多文件/下载接口/USB 浏览器转发，且全文暂存偏离原定约束，取舍待定 |
+| TLS 身份 | Receiver 公开自签 RSA-2048 实验证书；Sender mbedTLS 客户端 Everyone profile，不校验证书/不发客户端证书 | luftlift/espDrop 实验自签；espDrop Sender 已硬件验证其 Everyone 行为 | 仅 Everyone 匿名实验；Contacts Only/Apple 身份与证书验证均未实现，不伪造 Apple 身份 |
+| chunked 请求体 | Discover/Ask 头后 8 KiB 解码体；Upload 的 encoded body 上限 64 KiB（Content-Length 或 chunked） | iOS 18 的 Discover/Ask/Upload 均可能 chunked | E15 已把 body 收完后的解压/CPIO 提取改为低层增量流式，但 encoded body 仍整包读入 ≤64 KiB 缓冲；更大文件需进一步有界化 |
+| Sender 最小闭环 | 纯 C 报文、plist、会话驱动、mDNS peer 表、TLS 客户端、BLE 唤醒、任务均已实现 | espDrop Sender 同角色 | **2026-12-21 两次实机送达内置 69 B `hello.png`**；仅单文件单次，扩展性功能未做 |
 
-### 6.2 缺失部分（按最小可验证顺序）
+### 6.2 当前剩余缺口（2026-12-22）
 
-1. **先让 `/Discover` 200 真正被 iPhone 接受**：当前默认固件仍未稳定完成 TLS；E1–E6 已定位到日志/同窗打包/Finished 等待等时序瓶颈。协议层参考不能绕过物理/TLS 时序问题。建议继续在同步窗口内解决，或参考 espDrop 同平台 Sender 的 `awdl_tx_lab`/PSRAM TX 队列思路做进一步单变量实验。
-2. **实现 `/Ask` 处理器**：
-   - 接受 `POST /Ask`，完整读取 chunked（或 Content-Length）binary plist；
-   - 解析尽量宽容：`TransferID`、`TransferType`、`SenderComputerName`、`SenderModelName`、`BundleID`、`Files` 等字段可缺省；
-   - 返回 200 `Content-Type: application/x-apple-plist`，binary plist `{ReceiverModelName, ReceiverComputerName}`；
-   - 原型阶段可自动接受（与 luftlift 一致）；若要安全设计，可先记录待确认状态再决定是否返回 200。
-   - **注意**：`/Ask` 是 Receiver 接受文件请求的步骤；`/Discover` 只是设备能力/名称交换。没有 `/Ask` 200，iPhone Sender 不会进入 `/Upload`。
-3. **实现 `/Upload` 处理器**：
-   - 同时接受 `application/x-dvzip`（现代 iOS）与 `application/x-cpio`（旧版/兼容）；
-   - 若请求头有 `Expect: 100-continue`，必须在读取 body 之前先发送并 flush `HTTP/1.1 100 Continue\r\n\r\n`，否则 iPhone 会等待而死锁；
-   - 完整读取 chunked 流直到真正 `0` 终止块（不能把解析错误的 chunk-size 当终止）；
-   - dvzip：逐块读 `u32 BE` 长度/标志，支持 zlib 压缩块与高位 stored 块（后者是 espDrop Sender 已硬件验证的兼容点），解压拼接为 ODC CPIO；
-   - ODC CPIO：magic `070707`，跳过 `.`/`..`/目录项，按文件名/大小提取；
-   - 首期用固定小文件（如 64 KiB）验证，内存受限时采用有界流式/边解边转发，不保存完整文件；完成后返回 200 空 body（`Connection: close` 可接受）。
-4. **连接生命周期**：
-   - luftlift 支持 keep-alive 多请求/多连接；现代 iPhone→Mac 对照显示 `/Ask` 接受后可能新开 `/Upload` 连接，也可能同连接复用（方向/配置相关）。Receiver 应允许同一 TLS 连接多请求，同时继续 `accept` 新连接；
-   - 不要像当前 `/Discover` 实现那样在收到头/部分 body 就提前关闭；必须读到完整请求体并发送完响应，避免 RST；
-   - 后续在 `airdrop_tls.c` 的单连接顺序处理上扩展路由，而不是重写 TLS。
+1. **接收稳定性**：E8–E15 已多次实机走通匿名链路，但发现、TLS 握手和响应仍偶发失败；后续记录失败阶段与成功率，继续在同步窗口约束下优化调度/日志/重试，不能把单次成功当作稳定可重复。
+2. **有界下载/转发（R6/M5–M7，首要缺口）**：E15 写入 raw `storage` 的单文件尚无可供浏览器读取/下载的接口，也未交给 `stream_manager` 或 USB CDC-NCM HTTP。下一步应为已校验文件增加有界读取/下载（或经确认改成不落盘的直通流式），经 USB 浏览器保存并校验长度/SHA-256，覆盖中断、取消、超时与重试；同时明确整文件暂存与原定“不保存完整文件/仅 RAM”约束的取舍。
+3. **文件管理与大文件**：当前仅一个安全 basename 主文件、raw `storage` 起始槽位、64 KiB encoded body 上限；AppleDouble sidecar 被忽略不保存。尚无文件系统、目录/文件名持久记录、多文件或列表；真实大文件需进一步有界化 encoded body、流式存储/转发与失败清理。
+4. **连接生命周期与并发**：`airdrop_tls.c` 仍单连接顺序处理、最多 64 次连接；E13–E15 已观察 `/Ask` 后独立新连接 `/Upload`。后续需评估多客户端、并发、超时重试及是否保留连接复用；当前实验为自动接受，不验证用户同意或 TransferID 绑定。
+5. **Sender 分支工程化**：69 B 单文件 Everyone 路径已两次通过，仍缺用户拒绝/取消分支、超时重试、多接收端/缓存处理、BLE 选中后提前停止、真实大文件流式输入与格式/压缩选择；Contacts Only 与 Apple 身份能力未实现。
 
 ### 6.3 建议的里程碑（区分角色）
 
-| 阶段 | 本项目（ESP32 Receiver，iPhone Sender）的成功标志 | 参考实现对应 |
-| --- | --- | --- |
-| R1 发现 | iPhone 原生分享面板列出 ESP32 | 已达成（mDNS/TCP 已有证据） |
-| R2 TLS | iPhone 与 ESP32 完成 TLS 1.2 会话（当前间歇） | luftlift `tls.rs` 自签 ServerConfig；espDrop Sender 证明自签在 Everyone 可用 |
-| R3 Discover | ESP32 返回 200 binary plist，iPhone 接受并继续发 `/Ask` | luftlift `handle_discover`；当前响应字段已对齐，需时序/闭环 |
-| R4 Ask | ESP32 收到 iPhone `/Ask`，解析并返回 200 binary plist | luftlift `handle_ask`；这是接受请求的关键一步 |
-| R5 Upload | ESP32 收到 `/Upload`（x-dvzip/x-cpio，chunked/100-continue），完整解码出文件 | luftlift `handle_upload` + dvzip/CPIO；`opendrop-patch` 记录真实 iPhone 验证 |
-| R6 保存/转发 | 文件字节完整、可经 USB 浏览器保存 | 本项目 M5–M7；luftlift 只写本地目录 |
+以下 R1–R6 是 Receiver 工程的验收口径，不替代主计划 M 编号；S1–S6 是 Sender 实验分支的验收口径。状态截至 2026-12-22，证据见 [实验日志](experiment-log.md) 与 [验证矩阵](awdl-validation.md)。
+
+| 阶段 | 本项目 Receiver（iPhone Sender → ESP32）成功标志 | 参考实现对应 | 最新状态 |
+| --- | --- | --- | --- |
+| R1 发现 | iPhone 原生分享界面发现并连接 ESP32 | mDNS/PTR/SRV/TXT/AAAA；luftlift `mdns.rs` | **已达成**：iPhone 缓存 PTR、查询本机实例、向 8771 发 TCP SYN |
+| R2 TLS | 稳定完成 TLS 1.2 会话，可重复 | luftlift `tls.rs` 自签 ServerConfig | **匿名实验多次达成，非稳定可重复**：E8–E15 多次完成自签 TLS 1.2，但部分连接/轮次仍失败；Apple 身份验证未实现 |
+| R3 Discover | ESP32 返回 200 binary plist，iPhone 接受并继续发 `/Ask` | luftlift `handle_discover` | **已达成（匿名实验）**：E8–E13 多次完整 chunked Discover→158 B binary plist 200，iPhone 后续发 `/Ask`；发现/TLS 偶发失败，单轮通过不等于稳定 |
+| R4 Ask | ESP32 收到 iPhone `/Ask`，返回 200 binary plist，iPhone 继续 `/Upload` | luftlift `handle_ask` | **已达成（匿名实验）**：E13 obs/E14/E15 完整读取真实 `/Ask`，plist `valid=1`，回 111 B 200，iPhone 继续在独立新连接发 `/Upload` |
+| R5 Upload | ESP32 收到 `/Upload`（x-dvzip/x-cpio，100-continue/chunked），有界解码出文件名/字节 | luftlift `handle_upload` + dvzip/CPIO；`opendrop-patch` | **已达成（匿名单文件实验）**：E14–E15 收到新连接真实 `/Upload`（x-dvzip、chunked）；E15 增量 tinfl→ODC CPIO→raw storage 落盘单个 64 KiB 主文件并回读校验（串口未留 Upload 成功行，由用户界面+独立 Flash 读回证明） |
+| R6 保存/转发 | 文件字节完整、有界转发并经 USB 浏览器保存校验 | 本项目 M5–M7；luftlift 只写本地目录 | **部分未实现**：E15 已将单文件保存到 raw `storage`（偏离原定无完整文件约束，取舍待定）；尚未接入有界读取/HTTP 下载、`stream_manager`、USB 与浏览器保存校验 |
 
 ### 6.4 双向里程碑
 
-Receiver 方向（iPhone → ESP32）：
+Receiver 方向（iPhone → ESP32，项目最终主目标）仍按上表 R1–R6；Sender 方向（ESP32 → iPhone）的实验状态如下：
 
-| 阶段 | 成功标志 | 参考实现对应 |
-| --- | --- | --- |
-| R1 发现 | iPhone 原生分享面板列出 ESP32 | 已达成（mDNS/TCP 已有证据） |
-| R2 TLS | iPhone 与 ESP32 完成 TLS 1.2 会话（当前间歇） | luftlift `tls.rs` 自签 ServerConfig |
-| R3 Discover | ESP32 返回 200 binary plist，iPhone 接受并继续发 `/Ask` | luftlift `handle_discover`；当前字段已对齐，需时序/闭环 |
-| R4 Ask | ESP32 收到 iPhone `/Ask`，解析并返回 200 binary plist | luftlift `handle_ask` |
-| R5 Upload | ESP32 收到 `/Upload`（x-dvzip/x-cpio，chunked/100-continue），完整解码出文件 | luftlift `handle_upload` + dvzip/CPIO |
-| R6 保存/转发 | 文件字节完整、可经 USB 浏览器保存 | 本项目 M5–M7 |
-
-Sender 方向（ESP32 → iPhone）：
-
-| 阶段 | 成功标志 | 参考实现对应 |
-| --- | --- | --- |
-| S1 发现/选择 | 获取 iPhone Receiver 的 IPv6/端口（mDNS/MIF 或 BLE 唤醒后的 `_airdrop._tcp`）；处理临时 AWDL 地址 | espDrop `docs/send-flow.md`、`airdrop_mdns.c`、`peer_table` |
-| S2 TLS 客户端 | ESP32 作为 TLS 客户端与 iPhone Receiver 完成 TLS 1.2（自签客户端证书/不校验证书） | espDrop `airdrop_tls.c`、`docs/lab/2026-08-24-airdrop-tls-connect.json` |
-| S3 Discover（可选） | 需要时发送空 binary plist `POST /Discover`，解析 Receiver 响应 | espDrop `airdrop_http.c` |
-| S4 Ask | 新 Sender TLS 连接上首个请求为 `POST /Ask`（文件元数据 + TransferID）；iPhone 弹出原生接收提示并由用户接受；收到 200 binary plist | espDrop `airdrop_ask.c`、`2026-08-24-airdrop-ask.json` |
-| S5 Upload | 仅在接受后、在同一 TLS 连接上以同一 TransferID 发送 `POST /Upload`（x-dvzip、chunked、ODC cpio + zlib/stored） | espDrop `airdrop_upload.c`、`2026-08-24-airdrop-upload.json` |
-| S6 验证 | iPhone 收到文件并确认，HTTP 200；流式来源可扩展到真实 JPEG | espDrop `2026-08-25-airdrop-host-relay.json` |
+| 阶段 | 成功标志 | 参考实现对应 | 最新状态（2026-12-21） |
+| --- | --- | --- | --- |
+| S1 发现/选择 | BLE 唤醒 iPhone Receiver；AWDL mDNS 获取实例/IPv6/端口并选唯一完整 peer | espDrop `send-flow.md`、`airdrop_mdns.c`、`peer_table` | **实机达成**：20 s BLE Continuity 唤醒；QU=1 PTR 起步的发现阶梯 4 次查询即收齐唯一 peer（端口 8770、`flags=111611`、UUID host、AAAA） |
+| S2 TLS 客户端 | 在 AWDL 链路上建立 IPv6 TCP，与 iPhone Receiver 完成 TLS 1.2（Everyone 匿名 profile，不校验证书） | espDrop `airdrop_tls.c` 与实机 JSON | **实机达成**：绑定本机 AWDL 地址+scope 3 后 TCP 4.76 s、TLS 6.86 s；两次成功 |
+| S3 Discover（可选） | 需要时发送空 binary plist `POST /Discover` | espDrop `airdrop_http.c` | **未在 Sender 任务执行**：该路径 `/Ask` 直发；不影响单文件成功 |
+| S4 Ask | 同连接 `POST /Ask`（文件元数据 + TransferID）→ iPhone 原生接收提示 → 用户接受 → 200 plist | espDrop `airdrop_ask.c`、lab JSON | **两次实机达成**：iPhone 弹出 `s3bridge`，用户接受；`ask=200` |
+| S5 Upload | 接受后同连接同 TransferID `POST /Upload`（x-dvzip、chunked、ODC CPIO + stored dvzip） | espDrop `airdrop_upload.c`、lab JSON | **两次实机达成**：`upload=200`，用户收到 69 B `hello.png` |
+| S6 验证/扩展 | 文件到达并确认；进一步支持真实大文件流式、取消/拒绝/重试、多接收端 | espDrop host-relay 53 KB JPEG | **仅最小单文件通过**：固定 69 B `hello.png`、单次尝试、无流式/重试/多 peer；不将实验通过写作通用实现 |
 
 ## 7. 下一步建议
 
-1. **不要继续改 mDNS TXT/flags**：当前 flags/端口/Discover 三字段与参考一致；先把精力放在 TLS/HTTP 闭环。
-2. **Receiver 方向**：以 luftlift 为行为规范，按 `/Ask`→`/Upload` 顺序扩展 `airdrop_protocol`：先 `/Ask` 200，再 `Expect: 100-continue`、dvzip/CPIO 解码；每步保留主机测试。
-3. **Sender 方向**：以 espDrop 为同平台参考，独立实现 `airdrop_sender` 状态机：先做纯 C 报文构造（`/Discover`、`/Ask`、`/Upload`、TransferID）与主机测试，再接 mDNS 浏览/选择、TLS 客户端与 AWDL 发送。Sender 方向不应复用 Receiver 的 TLS 服务端/端口监听角色。
-4. **共享层**：binary plist 编解码、chunked、dvzip/ODC CPIO、HTTP 头部/响应解析可做成独立模块，供 Receiver 与 Sender 共用；方向特定的 TLS 角色、连接拓扑与 UI 状态分开。
-5. **补一个最小真实抓包对照**：若条件允许，用 opendrop-rs/opendrop-patch 在 Linux 上接收一次 iPhone 文件，保存 `/Ask` 与 `/Upload` 原始 body，作为 Receiver 字节级 fixture；同时可用 espDrop lab JSON 的字段/长度作为 Sender fixture。当前本地已克隆源码但未运行 Rust/Linux 实机验证。
-6. **许可合规**：这些参考均为 GPL；继续采用“阅读行为规范 + 独立 C 实现”，如要复用代码需先确认许可证策略。
+1. **Receiver 首要任务是打通下载/转发（R6/M5–M7）**：E13–E15 已走通匿名接收协议与单文件 raw 持久化；下一步在明确是否保留完整文件暂存后，为 E15 raw storage 提供有界读取/HTTP 下载（或改回不落盘直通），经 USB CDC-NCM 让 Windows Edge/Chrome 流式保存，校验长度/SHA-256，覆盖中断、取消、重试并完成三次复验。同时保留稳定性复测，记录发现/握手的偶发失败。
+2. **Receiver 文件管理与边界**：当前仅单主文件/64 KiB encoded body/raw 起始槽位，无文件系统/目录/列表/多文件；AppleDouble sidecar 被忽略不保存。后续补多文件与名称/目录管理、超过 64 KiB 的真实大文件有界流式上传、边界/错误状态清理、并发/超时/重试及稳定性。Apple 身份、Contacts Only、用户同意与 TransferID 绑定仍属未实现边界，不伪造 Apple 身份。
+3. **Sender 分支下一步**：以已两次通过的 69 B 单文件路径为回归基线，补拒绝/取消、超时重试、多接收端/BLE 提前停止、真实大文件流式输入与自适应压缩。它是有价值的双向能力实证，但不应挤占 Receiver USB/浏览器转发主线的优先级，也不应与 Receiver 的 `/Ask`、`/Upload` 实机状态混记。
+4. **共享层**：binary plist 编解码、chunked、dvzip/ODC CPIO、HTTP 状态/头部解析可继续供双向复用（例如 Receiver 的 `/Upload` 解码与 Sender 的 CPIO/ stored dvzip 已各自覆盖）；方向特定的 TLS 角色、连接拓扑与 UI 状态保持分开。
+5. **真实样本与字节级 fixture**：E14e run46 已在本地受控捕获并保存 5894 B 真实 DVZIP 样本（`logs/upload_capture/`，被 gitignore），Python zlib 与目标端流式路径均已用其验证；E15 设备端增量输出与离线结果一致。后续可为更大文件、多文件及边界/错误样本继续采集真实 iPhone→ESP32 数据，并保留 E15 Upload 成功串口日志。
+6. **许可合规**：参考项目为 GPL；继续采用“阅读行为规范 + 独立 C 实现”，如要复用代码需先确认许可证政策。现有固件未复制 GPL 源码。
+7. **文档同步**：本文件为研究与差距对照视角；最新实机状态以 [实验日志](experiment-log.md)、[验证矩阵](awdl-validation.md) 和仓库顶层 [README](../README.md)、[PROJECT_PLAN](../PROJECT_PLAN.md) 为准。

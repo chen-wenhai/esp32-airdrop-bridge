@@ -1,0 +1,21 @@
+# E11: E10 plus one TLS write for HTTP 200 head+body.
+# Same unified sequence allocator, split initial flight, same-window-only
+# post-flight TX, forced P-256, CPU 240 MHz, PERF optimization, deferred HTTP
+# summary logging and 1 ms request polling as E10.
+# Additional switch: concatenate HTTP head and body into one tls_write_all
+# submission so the small Discover/Ask response is carried as one protected
+# record instead of two separately ACKed air frames.
+CONFIG_BRIDGE_AIRDROP_TLS_TRACE=y
+CONFIG_BRIDGE_AIRDROP_HANDSHAKE_QUIET_LOGS=y
+CONFIG_BRIDGE_AIRDROP_QUIET_HTTP_RESPONSE=y
+CONFIG_BRIDGE_AIRDROP_TLS_SHORT_REQUEST_POLL=y
+CONFIG_BRIDGE_AIRDROP_HTTP_SINGLE_RECORD_WRITE=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT=y
+CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT=y
+CONFIG_BRIDGE_AIRDROP_TLS_FORCE_P256=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_MBEDTLS_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_FREERTOS_HZ=1000

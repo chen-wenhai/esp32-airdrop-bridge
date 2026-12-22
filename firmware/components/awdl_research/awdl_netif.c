@@ -1,4 +1,5 @@
 #include "awdl_netif.h"
+#include "awdl_txseq.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -79,6 +80,9 @@ static uint16_t net_awdl_sequence = 0x4000;
 #endif
 #if CONFIG_BRIDGE_AIRDROP_NETIF_TX_GATED
 static volatile uint32_t tx_window_until_ms;
+#endif
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT
+static volatile uint64_t same_window_until_us;
 #endif
 static bool have_last_neighbor;
 static uint8_t last_neighbor_ip[16];
@@ -259,18 +263,51 @@ static void rx_task(void *argument)
     }
 }
 
+static size_t build_wireless_frame(uint8_t *raw, size_t capacity, const uint8_t self_mac[6],
+                                   const net_frame_t *frame, uint16_t *wifi_sequence,
+                                   uint16_t *awdl_sequence)
+{
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    // Diagnostic control: all senders draw from one lock-protected sequence
+    // space. Legacy per-task/per-path counters are intentionally not advanced.
+    uint16_t wifi = 0;
+    uint16_t awdl = 0;
+    awdl_txseq_next_pair(&wifi, &awdl);
+    (void)wifi_sequence;
+    (void)awdl_sequence;
+    const size_t raw_length = awdl_build_data_from_ethernet(
+        raw, capacity, self_mac, wifi, awdl, frame->bytes, frame->length);
+#else
+    const size_t raw_length = awdl_build_data_from_ethernet(
+        raw, capacity, self_mac, *wifi_sequence, *awdl_sequence,
+        frame->bytes, frame->length);
+#endif
+    if (raw_length == 0) {
+        return 0;
+    }
+#if !CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    ++(*wifi_sequence);
+    ++(*awdl_sequence);
+#endif
+    return raw_length;
+}
+
 static bool submit_frame(const net_frame_t *frame, const uint8_t self_mac[6],
                          uint16_t *wifi_sequence, uint16_t *awdl_sequence)
 {
-    const size_t raw_length = awdl_build_data_from_ethernet(
-        radio_raw_scratch, sizeof(radio_raw_scratch), self_mac, *wifi_sequence,
-        *awdl_sequence, frame->bytes, frame->length);
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    awdl_txseq_lock();
+#endif
+    const size_t raw_length = build_wireless_frame(
+        radio_raw_scratch, sizeof(radio_raw_scratch), self_mac, frame,
+        wifi_sequence, awdl_sequence);
     if (raw_length == 0) {
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+        awdl_txseq_unlock();
+#endif
         ++stats.tx_build_failed;
         return false;
     }
-    ++(*wifi_sequence);
-    ++(*awdl_sequence);
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
     awdl_tls_trace_tcp_t trace_tcp;
     const bool trace_tcp_ok = awdl_tls_trace_parse_ethernet(frame->bytes, frame->length,
@@ -289,6 +326,9 @@ static bool submit_frame(const net_frame_t *frame, const uint8_t self_mac[6],
                                        (uint64_t)esp_timer_get_time(), (int)result,
                                        CONFIG_BRIDGE_AIRDROP_PORT);
     }
+#endif
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    awdl_txseq_unlock();
 #endif
     if (result == ESP_OK) {
         ++stats.tx_radio_ok;
@@ -414,21 +454,39 @@ static bool fast_post_flight_transmit(const net_frame_t *frame, uint64_t trace_t
     if ((info.flags & 0x02) != 0 || is_server_flight_handshake(info.handshake_type)) {
         return false;
     }
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT
+    // The usable peer window may already be over while crypto is still
+    // computing. In that case return false so driver_transmit puts the frame
+    // on the normal BATCH queue for the next synchronized window.
+    if (trace_time_us >= same_window_until_us) {
+        return false;
+    }
+#endif
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    awdl_txseq_lock();
+#endif
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT
+    if ((uint64_t)esp_timer_get_time() >= same_window_until_us) {
+        awdl_txseq_unlock();
+        return false;
+    }
+#endif
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
     awdl_tls_trace_observe_tx_enqueue(frame->bytes, frame->length, trace_time_us,
                                       CONFIG_BRIDGE_AIRDROP_PORT, 0);
 #else
     (void)trace_time_us;
 #endif
-    const size_t raw_length = awdl_build_data_from_ethernet(
-        fast_radio_raw_scratch, sizeof(fast_radio_raw_scratch), own_mac, fast_wifi_sequence,
-        fast_awdl_sequence, frame->bytes, frame->length);
+    const size_t raw_length = build_wireless_frame(
+        fast_radio_raw_scratch, sizeof(fast_radio_raw_scratch), own_mac, frame,
+        &fast_wifi_sequence, &fast_awdl_sequence);
     if (raw_length == 0) {
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+        awdl_txseq_unlock();
+#endif
         ++stats.tx_build_failed;
         return true;
     }
-    ++fast_wifi_sequence;
-    ++fast_awdl_sequence;
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
     awdl_tls_trace_tcp_t trace_tcp;
     const bool trace_tcp_ok = awdl_tls_trace_parse_ethernet(frame->bytes, frame->length,
@@ -448,6 +506,9 @@ static bool fast_post_flight_transmit(const net_frame_t *frame, uint64_t trace_t
                                        CONFIG_BRIDGE_AIRDROP_PORT);
     }
 #endif
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    awdl_txseq_unlock();
+#endif
     if (result == ESP_OK) {
         ++stats.tx_radio_ok;
     } else {
@@ -461,6 +522,13 @@ static bool fast_post_flight_transmit(const net_frame_t *frame, uint64_t trace_t
     return true;
 }
 #endif
+#endif
+
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT
+void awdl_netif_set_window_until_us(uint64_t until_us)
+{
+    same_window_until_us = until_us;
+}
 #endif
 
 size_t awdl_netif_flush_tx(const uint8_t self_mac[6], uint16_t *wifi_sequence,

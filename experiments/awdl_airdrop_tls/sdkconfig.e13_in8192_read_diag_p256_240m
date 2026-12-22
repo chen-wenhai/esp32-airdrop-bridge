@@ -1,0 +1,25 @@
+# E13: E12 plus 8 KiB mbedTLS inbound content limit.
+# E12 proved the iPhone send click reaches HTTP: connection 6 decrypted the
+# 99-byte header "POST /Ask HTTP/1.1" with chunked transfer, then the next
+# mbedtls_ssl_read returned -135 (PSA invalid argument / BAD_INPUT_DATA).
+# The /Ask body's second TLS record is larger than the 4096-byte inbound
+# limit used so far (about 4.4 KB of TCP payload after the 128-byte header
+# record), whereas /Discover fit under 4096. Raise only the inbound record
+# limit to 8192 bytes; keep E11/E12 single-record response, polling, quiet
+# HTTP, unified sequence, same-window post-flight, P-256, 240 MHz and PERF.
+CONFIG_BRIDGE_AIRDROP_TLS_TRACE=y
+CONFIG_BRIDGE_AIRDROP_HANDSHAKE_QUIET_LOGS=y
+CONFIG_BRIDGE_AIRDROP_QUIET_HTTP_RESPONSE=y
+CONFIG_BRIDGE_AIRDROP_TLS_SHORT_REQUEST_POLL=y
+CONFIG_BRIDGE_AIRDROP_HTTP_SINGLE_RECORD_WRITE=y
+CONFIG_BRIDGE_AIRDROP_TLS_READ_DIAGNOSTICS=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT=y
+CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT=y
+CONFIG_BRIDGE_AIRDROP_TLS_FORCE_P256=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_MBEDTLS_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_FREERTOS_HZ=1000
+CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=8192

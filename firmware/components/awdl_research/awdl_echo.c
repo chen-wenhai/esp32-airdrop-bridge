@@ -5,6 +5,7 @@
 #include "sdkconfig.h"
 #include "awdl_data.h"
 #include "awdl_link.h"
+#include "awdl_txseq.h"
 #if CONFIG_BRIDGE_AIRDROP_ADVERTISE
 #include "airdrop_advert.h"
 #endif
@@ -112,6 +113,32 @@ static SemaphoreHandle_t advert_mutex;
 static airdrop_mdns_message_t mdns_rx_message;
 static advert_request_t mdns_rx_request;
 
+// With unified TX sequencing enabled every sender reserves numbers from the
+// same allocator. The legacy counters are then left untouched so they cannot
+// diverge from the numbers actually placed on air.
+static uint16_t take_wifi_sequence(uint16_t *legacy_counter)
+{
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    (void)legacy_counter;
+    return awdl_txseq_next_wifi();
+#else
+    return (*legacy_counter)++;
+#endif
+}
+
+static void take_sequence_pair(uint16_t *legacy_wifi, uint16_t *legacy_awdl,
+                               uint16_t *wifi, uint16_t *awdl)
+{
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    (void)legacy_wifi;
+    (void)legacy_awdl;
+    awdl_txseq_next_pair(wifi, awdl);
+#else
+    *wifi = (*legacy_wifi)++;
+    *awdl = (*legacy_awdl)++;
+#endif
+}
+
 static esp_err_t transmit_mdns_datagram(const uint8_t self_mac[6], bool unicast,
                                         const uint8_t target_mac[6], const uint8_t target_ip[16],
                                         uint16_t target_port, const uint8_t *dns, size_t dns_bytes,
@@ -126,16 +153,30 @@ static esp_err_t transmit_mdns_datagram(const uint8_t self_mac[6], bool unicast,
         *frame_length = 0;
         return ESP_ERR_INVALID_SIZE;
     }
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    awdl_txseq_lock();
+#endif
+    uint16_t wifi_sequence_value = 0;
+    uint16_t awdl_sequence_value = 0;
+    take_sequence_pair(wifi_sequence, awdl_sequence, &wifi_sequence_value,
+                       &awdl_sequence_value);
     const size_t length = awdl_build_ipv6_udp_frame(
         advert_frame, sizeof(advert_frame), self_mac, unicast ? target_mac : multicast_mac,
         advert.ipv6, unicast ? target_ip : multicast_ip, AIRDROP_ADVERT_MDNS_PORT,
-        unicast ? target_port : AIRDROP_ADVERT_MDNS_PORT, 255, (*wifi_sequence)++,
-        (*awdl_sequence)++, dns, dns_bytes);
+        unicast ? target_port : AIRDROP_ADVERT_MDNS_PORT, 255, wifi_sequence_value,
+        awdl_sequence_value, dns, dns_bytes);
     *frame_length = length;
     if (length == 0) {
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+        awdl_txseq_unlock();
+#endif
         return ESP_ERR_INVALID_SIZE;
     }
-    return esp_wifi_80211_tx(WIFI_IF_STA, advert_frame, (int)length, false);
+    const esp_err_t result = esp_wifi_80211_tx(WIFI_IF_STA, advert_frame, (int)length, false);
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    awdl_txseq_unlock();
+#endif
+    return result;
 }
 
 static esp_err_t transmit_advertisement(const uint8_t self_mac[6], uint16_t *wifi_sequence,
@@ -848,6 +889,15 @@ static void echo_task(void *argument)
 #endif
         wait_until_us(scheduled);
         const uint64_t actual = now_us();
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT
+        if (awdl_netif_is_started()) {
+            const uint64_t window_len_us =
+                (uint64_t)peer.sync.aw_period_tu * peer.sync.presence_mode * AWDL_TU_US;
+            const uint64_t usable_us = window_len_us > WINDOW_GUARD_US
+                ? window_len_us - WINDOW_GUARD_US : 0;
+            awdl_netif_set_window_until_us(actual + usable_us);
+        }
+#endif
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
         awdl_tls_trace_window_ready(scheduled, actual, trace_window_len_us);
 #endif
@@ -871,21 +921,29 @@ static void echo_task(void *argument)
         }
 #endif
 #if CONFIG_BRIDGE_AIRDROP_ADVERTISE
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+        awdl_txseq_lock();
+#endif
+        const uint16_t mif_wifi_sequence = take_wifi_sequence(&wifi_sequence);
         const awdl_mif_service_t mif_service = {
             .service_id = advert.service_id,
             .host_name = CONFIG_BRIDGE_AIRDROP_HOSTNAME,
             .port = CONFIG_BRIDGE_AIRDROP_PORT,
         };
         const size_t mif_length = awdl_build_mif_frame_service(
-            mif_frame, sizeof(mif_frame), self_mac, &peer, actual, wifi_sequence++,
+            mif_frame, sizeof(mif_frame), self_mac, &peer, actual, mif_wifi_sequence,
             "s3-bridge", &mif_service);
 #else
+        const uint16_t mif_wifi_sequence = take_wifi_sequence(&wifi_sequence);
         const size_t mif_length = awdl_build_mif_frame(mif_frame, sizeof(mif_frame), self_mac,
-                                                       &peer, actual, wifi_sequence++, "s3-bridge");
+                                                       &peer, actual, mif_wifi_sequence, "s3-bridge");
 #endif
         const esp_err_t mif_result = mif_length == 0
             ? ESP_ERR_INVALID_SIZE
             : esp_wifi_80211_tx(WIFI_IF_STA, mif_frame, (int)mif_length, false);
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+        awdl_txseq_unlock();
+#endif
         record_tx(true, false, mif_result);
 
         vTaskDelay(pdMS_TO_TICKS(DATA_GAP_MS));
@@ -934,21 +992,39 @@ static void echo_task(void *argument)
             }
         }
 #endif
+        uint16_t ns_wifi_sequence = 0;
+        uint16_t ns_awdl_sequence = 0;
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+        awdl_txseq_lock();
+#endif
+        take_sequence_pair(&wifi_sequence, &awdl_sequence, &ns_wifi_sequence, &ns_awdl_sequence);
         const size_t ns_length = awdl_build_neighbor_solicitation(
-            ns_frame, sizeof(ns_frame), self_mac, peer.mac, wifi_sequence++, awdl_sequence++);
+            ns_frame, sizeof(ns_frame), self_mac, peer.mac, ns_wifi_sequence, ns_awdl_sequence);
         const esp_err_t ns_result = ns_length == 0
             ? ESP_ERR_INVALID_SIZE
             : esp_wifi_80211_tx(WIFI_IF_STA, ns_frame, (int)ns_length, false);
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+        awdl_txseq_unlock();
+#endif
         record_tx(false, true, ns_result);
 
         vTaskDelay(pdMS_TO_TICKS(DATA_GAP_MS));
         ++echo_sequence;
+        uint16_t echo_wifi_sequence = 0;
+        uint16_t echo_awdl_sequence = 0;
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+        awdl_txseq_lock();
+#endif
+        take_sequence_pair(&wifi_sequence, &awdl_sequence, &echo_wifi_sequence, &echo_awdl_sequence);
         const size_t echo_length = awdl_build_echo_request(
-            echo_frame, sizeof(echo_frame), self_mac, peer.mac, wifi_sequence++, awdl_sequence++,
+            echo_frame, sizeof(echo_frame), self_mac, peer.mac, echo_wifi_sequence, echo_awdl_sequence,
             identifier, echo_sequence);
         const esp_err_t echo_result = echo_length == 0
             ? ESP_ERR_INVALID_SIZE
             : esp_wifi_80211_tx(WIFI_IF_STA, echo_frame, (int)echo_length, false);
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+        awdl_txseq_unlock();
+#endif
         record_tx(false, false, echo_result);
         ++groups;
         portENTER_CRITICAL(&echo_lock);
@@ -1016,6 +1092,12 @@ esp_err_t awdl_echo_start(const awdl_echo_config_t *config, const uint8_t self_m
     echo.initialized = true;
     portEXIT_CRITICAL(&echo_lock);
 
+#if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    // Start the shared allocator at the same zero base as echo_task's legacy
+    // counters. Tasks are created below, so no concurrent reservation yet.
+    awdl_txseq_reset(0, 0);
+    ESP_LOGI(TAG, "AWDL-TXSEQ mode=unified wifi_start=0 awdl_start=0");
+#endif
 #if CONFIG_BRIDGE_AIRDROP_ADVERTISE
     if (advert_mutex == NULL) {
         advert_mutex = xSemaphoreCreateMutex();

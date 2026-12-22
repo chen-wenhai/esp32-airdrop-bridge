@@ -311,10 +311,21 @@ void awdl_tls_trace_window_flush_end(uint64_t time_us, size_t frames)
 void awdl_tls_trace_record_tls_connected(uint64_t time_us)
 {
     TRACE_ENTER();
-    trace_active = false;
     append_simple_event_locked(AWDL_TLS_TRACE_TLS_CONNECTED, time_us, 0);
+#if CONFIG_BRIDGE_AIRDROP_QUIET_HTTP_RESPONSE
+    // Keep recording and suppressing critical-path INFO logs until the HTTP
+    // reply has been submitted and record_tls_result() runs.
+    const bool keep_active = trace_active;
+#else
+    const bool keep_active = false;
+#endif
+    if (!keep_active) {
+        trace_active = false;
+    }
     TRACE_EXIT();
-    set_quiet(false);
+    if (!keep_active) {
+        set_quiet(false);
+    }
 }
 
 void awdl_tls_trace_record_tls_result(uint64_t time_us, int status, bool tls_connected)

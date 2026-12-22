@@ -1,0 +1,17 @@
+# E8: can CCS/Finished be generated fast enough to leave in the SAME usable
+# AWDL window in which ClientKeyExchange arrived?
+# Base: E7 (unified Wi-Fi/AWDL sequence allocator with serialized submit,
+# BATCH + trace + quiet logs + split initial flight + immediate post-flight).
+# Differences: post-flight immediate submit is bounded to the open usable
+# window; Receiver ECDHE restricted to secp256r1; CPU 240 MHz; optimize app
+# and mbedTLS for performance. TLS/HTTP payloads and mDNS unchanged.
+CONFIG_BRIDGE_AIRDROP_TLS_TRACE=y
+CONFIG_BRIDGE_AIRDROP_HANDSHAKE_QUIET_LOGS=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT=y
+CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE=y
+CONFIG_BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT=y
+CONFIG_BRIDGE_AIRDROP_TLS_FORCE_P256=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_MBEDTLS_COMPILER_OPTIMIZATION_PERF=y

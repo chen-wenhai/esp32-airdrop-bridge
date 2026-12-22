@@ -8,12 +8,14 @@
 | `ble_manager` | 初始化 NimBLE、维护普通广播和一个 GATT 连接 | BLE 设备名和只读测试特征 |
 | `wifi_manager` | 根据实验启动 SoftAP 或固定信道被动监听 | AP 地址与连接数，或分类型帧计数 |
 | `http_server` | 读取可选的热点客户端计数，通过流缓冲发送分块测试数据 | `GET /` 状态页、`GET /api/status` JSON、`GET /demo-download` 附件 |
-| `awdl_research` | AWDL 帧解析/组帧、对端时钟与信道窗口调度、mDNS 发现与只读 TCP 观测；`awdl_netif` 把 lwIP IPv6/TCP 帧接入同步 AWDL 收发 | 链路证据、发现日志，或实验性 IPv6/TCP 连接 |
-| `airdrop_protocol` | M4-B 实验：8771 TCP/TLS 1.2 监听、自签实验证书、匿名 `/Discover` 请求解析与 binary plist 响应；不含 `/Ask`、`/Upload` 或文件写入 | TLS 会话日志、解密后的 HTTP 请求与匿名发现响应 |
+| `awdl_research` | AWDL 帧解析/组帧、对端时钟与信道窗口调度、mDNS 发现/应答与只读 TCP 观测；`awdl_netif` 把 lwIP IPv6/TCP 帧接入同步 AWDL 收发，可把入站源 IPv6/MAC 写入 ND6 邻居缓存；可选 BLE Continuity 唤醒广播 | 链路证据、发现日志、实验性 IPv6/TCP 收发 |
+| `airdrop_protocol` | 双向实验协议组件：Receiver 8771 TCP/TLS 1.2 监听（mbedTLS 4.1.1、公开自签实验证书、匿名 `/Discover`、`/Ask` 自动 200、`/Upload` 有界解码；E15 实验开关另提供增量 tinfl→ODC CPIO→哈希验证或 raw `storage` 单文件持久化）；Sender 纯 C 报文/plist/会话驱动、mDNS peer 表、mbedTLS 客户端与最小发送任务 | Receiver TLS/HTTP 与流式解码日志；E15 raw storage 主文件及回读校验日志；Sender `SENDER-*` 日志与单文件发送结果 |
 
 SoftAP 和独立的 [USB 网卡实验](../experiments/usb_ncm/README.md)复用 HTTP 服务。Wi-Fi 被动接收回调仅更新计数，日志由主任务定时输出。两种 Wi-Fi 工作方式通过实验配置互斥。
 
-`awdl_airdrop_tls` 在 `awdl_echo` 上叠加 `awdl_netif` 与 `airdrop_protocol`：lwIP 的 IPv6/TCP 出站帧经 `awdl_build_data_from_ethernet` 封入 AWDL，由发送调度在同步 channel-6 窗口提交（默认 BATCH 批量发送，可选 IMMEDIATE/GATED）；入站 TCP 帧经独立 ESP-NETIF 交给 lwIP。2026-12-18 较早实验固件已到达 TLS 1.2 会话并解出 iPhone `POST /Discover` 请求；用户此前在较早 M4-B 实验固件变体上仅间歇观察到原生 UI 显示 `s3bridge`（第二轮无新 TLS/HTTP；最终轮为提前 200/RST 的旧版），第三轮（新实例）、最终轮之后以及当前默认 BATCH `0xd7c70` 有效复验（run11）与 IMMEDIATE `0xd7c80` 对照（run13）均未完成 TLS/未显示 UI；GATED 尚无本轮匹配重测。**当前 HEAD 最终固件未通过 M4-C/H3 验收**；完整 Discover 响应闭环、Apple 身份验证、`/Ask`、`/Upload` 与文件接收尚未通过，详见 [M4-B 实验说明](../experiments/awdl_airdrop_tls/README.md)。
+`awdl_airdrop_tls` 在 `awdl_echo` 上叠加 `awdl_netif` 与 `airdrop_protocol`：lwIP 的 IPv6/TCP 出站帧经 `awdl_build_data_from_ethernet` 封入 AWDL，由发送调度在同步 channel-6 窗口提交（BATCH 批量、IMMEDIATE 独立任务立即发送、GATED 同步窗口内 250 ms 门控立即发送；BATCH 可开实验性初始 flight 分窗）；入站 TCP 帧经独立 ESP-NETIF 交给 lwIP。**最新 Receiver 基线（2026-12-22，E15）**：E7 用 `awdl_txseq` 统一 Wi-Fi/AWDL 序号并串行分配+提交；E8 增加同窗门控 fast path、强制 P-256、CPU 240 MHz/PERF 后多次完成完整 Discover 200；E9–E11 延长 quiet、1 ms poll、单条 286 B TLS 响应记录后获 iPhone 完整 TCP ACK；E13 将 `MBEDTLS_SSL_IN_CONTENT_LEN` 提到 8192 B，随后 E13 观测与 E14–E15 实机完整读取真实 `/Ask`（wire4419→decoded4406，plist valid=1）并回 200；E14–E15 在独立新连接收到真实 `/Upload`（`application/x-dvzip`、chunked），以低层增量 `tinfl`（32 KiB 字典环）→增量 ODC CPIO parser→sink 流式处理。`BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE` 实验路径（默认 `n`）只接受一个安全 basename 常规主文件，忽略 AppleDouble `._*` sidecar，按声明大小擦除 raw `storage` 分区起始槽位、分块写入并计算 SHA-256，回读 Flash 哈希/长度一致后才发送 Upload 200；不挂载文件系统、无整文件堆副本。独立 esptool 读回 65,536 B 主文件 SHA-256 与源一致，用户确认 iPhone“发送成功”；串口窗口未保留 Upload 成功行。仍为匿名自签实验 profile，Apple 身份验证未实现，发现/握手偶发失败；当前仅 64 KiB body/单主文件 raw 实验，无文件系统/多文件/列表/读取下载接口，未接 USB CDC-NCM/Windows 浏览器，E15 全文暂存与原定“不保存完整文件”约束的取舍待定。详见 [时序实验](m4b-tls-timing-experiment.md) 与 [实验日志](experiment-log.md)。
+
+`awdl_airdrop_sender` 在同一接收固件能力之上启用 `CONFIG_BRIDGE_AIRDROP_SENDER`（默认 n）、`CONFIG_BRIDGE_BLE_AIRDROP`（20 s）、NimBLE 与软件共存。`awdl_echo` 在每个同步窗口发送匿名公告后，按 `airdrop_sender_next_query()` 的发现阶梯发 mDNS 查询（QU=1 PTR，再按缺失项追问 SRV/TXT/AAAA，收齐完整 peer 后停止）；`airdrop_sender_task` 轮询 `airdrop_sender_peer` 表选择唯一完整 iPhone Receiver，绑定本机 AWDL 链路本地地址并以 `scope_id` 连接其 SRV 端口（实测 8770），经 `airdrop_sender_tls` 做 TLS 1.2 客户端握手（Everyone 匿名实验 profile，不校验证书/不发客户端证书），由 `airdrop_sender_session` 在同一连接执行 `/Ask`→`/Upload` 发送内置 69 B `hello.png`，单次尝试后退出。2026-12-21 两次实机成功（`logs/sender_live_7_bind.log`、`logs/sender_live_8_final.log`），用户确认原生接收提示并收到文件；仅单文件实验边界。成功日志与 1,138,288 B 镜像保留，但当前 COM5 已为 E15 storage Receiver 镜像，Sender 不在板卡，恢复需另行确认烧录。详见 [Sender 实验](../experiments/awdl_airdrop_sender/README.md)。
 
 ## 目标数据路径
 
@@ -24,10 +26,10 @@ iPhone 原生 AirDrop → AWDL → AirDrop 接收 → 有界数据流 → HTTP �
 | 后续组件 | 接口边界 |
 | --- | --- |
 | [awdl_research](../firmware/components/awdl_research/README.md) | 验证驱动、信道同步和邻居链路，输出可用于后续实验的链路证据 |
-| [airdrop_protocol](../firmware/components/airdrop_protocol/README.md) | 在现有 M4-B 实验 TLS/匿名 Discover 入口之上，后续处理 `/Ask` 同意、`/Upload` 与归档增量解析，并将有界数据块交给流模块 |
+| [airdrop_protocol](../firmware/components/airdrop_protocol/README.md) | 现有组件已实现 Receiver 自签 TLS/Discover、自动 `/Ask` 200 与 `/Upload` 兼容路径：默认固定有界解码仅记录元数据；E15 实验性增量 tinfl→ODC CPIO 流式路径可哈希验证或写 raw `storage` 单文件并回读校验，以及 Sender 会话/传输/单文件任务。下一步把 raw 存储/流式解码数据经有界读取接入 `stream_manager` 与 USB CDC-NCM 浏览器下载 |
 | USB 网卡 | 在 S3 的原生 USB OTG 口通过 TinyUSB 提供 CDC-NCM，接入 ESP-NETIF，并报告链路与 IP 状态 |
 
-USB 链路使用点对点 IPv4 网络。原型优先通过 DHCP 为 Windows 分配地址，USB 接口无需默认网关和互联网转发。HTTP 服务复用现有状态页和流式下载接口，链路状态由当前接收端网络接口提供。USB 模式关闭 SoftAP，设备侧 Wi-Fi 用于 AWDL，BLE 仍与 Wi-Fi 共享射频。原型先验证 Windows 11 的系统驱动，再测下载负载下的 AWDL 响应和 RAM。浏览器上传可复用 USB 上的 HTTP 链路，后续反向传输仍需实现 AirDrop 发送端。 [ESP32-S3 USB Device 文档](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-reference/peripherals/usb_device.html) · [Windows 内置 USB 类驱动](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/supported-usb-classes)
+USB 链路使用点对点 IPv4 网络。原型优先通过 DHCP 为 Windows 分配地址，USB 接口无需默认网关和互联网转发。HTTP 服务复用现有状态页和流式下载接口，链路状态由当前接收端网络接口提供。USB 模式关闭 SoftAP，设备侧 Wi-Fi 用于 AWDL，BLE 仍与 Wi-Fi 共享射频。M3 已实测 Windows 11 系统驱动、DHCP 与 Chrome 保存 64 KiB 模拟附件，并在 USB 下载与 AWDL Echo 并行三轮中保持下载完整和对端响应。**截至 2026-12-22**：Receiver 的匿名单文件 Wire/解码/raw storage 持久化已由 E15 验证，但 raw 存储尚未提供浏览器可读的下载接口，也未接入 USB HTTP/浏览器流式保存；USB 网卡与 E15 接收的并行及 M5–M7 仍待完成。E15 暂存完整文件偏离原定“不保存完整文件/仅 RAM”约束，最终取舍待定。浏览器上传可复用 USB 上的 HTTP 链路，AirDrop Sender 端已在无 USB 的独立实验中实现并单文件通过，但尚未与 USB/浏览器链路集成。 [ESP32-S3 USB Device 文档](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-reference/peripherals/usb_device.html) · [Windows 内置 USB 类驱动](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/supported-usb-classes)
 
 [stream_manager](../firmware/components/stream_manager/README.md) 已提供独立的单路缓冲核心，支持固定 RAM、FIFO、背压、长度校验和取消。接入 AirDrop 接收与 HTTP 下载时，由会话控制方管理上下游连接、串行化缓冲操作并通知等待方。
 

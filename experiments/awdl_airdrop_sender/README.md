@@ -71,4 +71,4 @@ Pop-Location
 - 仅验证 **Everyone（10 分钟）** 匿名实验 profile；BLE 唤醒是 iPhone 在 AWDL 发布接收端的必要条件，iPhone 必须解锁亮屏。Contacts Only、Apple 身份验证/证书校验均未实现。
 - TLS 客户端不验证对端证书、不发送客户端证书；自签实验证书/身份公开，不可用于生产。
 - 仅单文件（内置 69 B `hello.png`，CPIO 512 B 缓冲）、单次尝试；无流式大文件、无重试、无多接收端选择、无用户拒绝后的状态处理；等待 peer 上限 180 s，超时需复位。
-- 与 Receiver 实验共用同一固件镜像：Receiver 的 TLS 监听、`/Ask` 200、`/Upload` 解码路径仍存在并默认接受，但 Receiver 方向尚未完成实机 HTTP/文件转发验证。
+- 本 Sender 成功镜像（1,138,288 B）构建早于 Receiver E13–E15 的入站上限、`/Ask` 校验与流式存储扩展；其共享源码当时包含 Receiver TLS 监听/自动应答，但**不是** E15 storage 镜像。2026-12-22 当前 COM5 已为 E15 storage Receiver 镜像，Sender 成功镜像与日志保留但不在板卡；Sender 通过不代表 Receiver、Apple 身份或 USB 浏览器转发完成。Receiver `/Upload` 实机与单文件 raw 落盘证据见 [实验日志](../../docs/experiment-log.md) 与 [awdl_airdrop_tls](../awdl_airdrop_tls/README.md)。
