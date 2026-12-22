@@ -56,7 +56,7 @@ idf.py -C experiments/usb_ncm -B $build -DSDKCONFIG="$build\sdkconfig" `
   "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.usb_airdrop_storage.defaults" build
 ```
 
-**当前已烧录的实机镜像**：内存优化组合固件 **984,864 B**，sha256 `82b9edda9743bd05dcb8978890d40432e66a9e71a71a6cd82bc2d88c0fc5c8e8`（app version `11c68c4-dirty`），经 CH343 UART **COM4** 烧录哈希校验。TinyUSB 接管原生 USB 口后 `COM5`（USB Serial/JTAG）消失；Windows 11 枚举 `Espressif Systems USB net`（以太网 4，MAC `FA-5B-1B-92-0E-7B`）并取得 `192.168.73.2/24`，网关 `192.168.73.1`。普通 USB NCM 单项镜像仍以 4 MiB Flash header 构建（403,888 B），也会注册下载 provider 但不含 AirDrop Receiver。
+**当前已烧录的实机镜像**：R6首次端到端成功时使用内存优化组合固件 **984,864 B**（sha256 `82b9edda…c5c8e8`，app `11c68c4-dirty`）；其后稳定性第一轮先烧录随机实例候选981,040 B，再经用户确认关闭随机实例，当前COM4板卡为 **固定实例候选 981,024 B**，sha256 `2eee96df751f6a2ba56efda4a4633a6fc00b8e5cea4c66efb3495fe62628ac96`（app `7350110-dirty`，服务实例`f85b1b920e78`，trace关闭）。两者均经CH343 UART **COM4** 烧录哈希校验。TinyUSB接管原生USB后`COM5`消失；Windows 11枚举`Espressif Systems USB net`（以太网4，MAC `FA-5B-1B-92-0E-7B`）并取得`192.168.73.2/24`、网关`192.168.73.1`。普通USB NCM单项镜像仍以4 MiB Flash header构建（403,888 B），也注册下载provider但不含AirDrop Receiver。
 
 ### 文件从接收到下载的路径（已实机验证）
 
@@ -81,11 +81,11 @@ idf.py -C experiments/usb_ncm -B $build -DSDKCONFIG="$build\sdkconfig" `
 - **真实 Chrome**：run57 Chrome 159.0.8154.113 无头引擎打开状态页，AirDrop文件面板可见、文件名/大小/摘要正确；实际点击下载链接保存 `s3-bridge-demo.bin` 65,536 B、SHA-256一致，设备端 `STORAGE-DOWNLOAD result=ok`。
 - **取消/重试**：run58 curl限速后超时只收8,192 B，重试完整下载哈希一致；但设备端两次都记录下载ok（第一次已把完整64 KiB交给传输缓冲），因此不证明服务端能感知应用层取消。M6/M7仍需可靠取消/断线测试、三次连续端到端及最终验收。
 
-**重要边界**：当前板卡为该组合镜像，原生 USB 枚举为 USB NCM，调试/烧录 UART 为 COM4；旧 E15 原始数据无目录记录，已被 R6 实机上传覆盖为合法数据+目录。当前只暴露最近一次完整校验的单个主文件，无文件系统、多文件、列表、删除、Range 续传或下载锁；下载与新上传并行时，新上传先使目录失效并可能让旧下载不完整结束。非 ASCII 文件名字节在 HTTP 附件名中会替换为 `_`，内容不受影响。E15/R6整文件暂存与原定约束的取舍仍待决定。
+**重要边界**：R6首次成功镜像与当前固定实例稳定性候选均为同一种USB NCM+AirDrop Receiver组合固件，原生USB枚举为USB NCM，调试/烧录UART为COM4；旧E15原始数据无目录记录，已被R6实机上传覆盖为合法数据+目录。当前只暴露最近一次完整校验的单个主文件，无文件系统、多文件、列表、删除、Range续传或下载锁；下载与新上传并行时，新上传先使目录失效并可能让旧下载不完整结束。非ASCII文件名字节在HTTP附件名中会替换为`_`，内容不受影响。E15/R6整文件暂存与原定约束的取舍仍待决定。
 
-### 稳定性第一轮候选（2026-12-22，仅主机测试/交叉编译，未烧录）
+### 稳定性第一轮实机对照（2026-12-22）
 
-针对 run54 的失败与长耗时，源码已准备以下第一轮低风险改动，等待明确烧录确认后验证：
+针对 run54 的失败与长耗时，第一轮改动已完成并烧录做冷启动对照：
 
 1. **纯 ACK 同窗快发修复**：旧 `parse_tls_frame_info()` 最小帧长80 B排除了74 B纯TCP ACK。现抽出纯 C `awdl_tcp_meta.c/.h`，最小帧长74 B，仅TCP payload≥6 B且以 `0x16 0x03` 开头时解析TLS handshake type；`fast_post_flight_transmit()` 与BATCH server-flight判断共用该实现。`tests/test_awdl_tcp_meta.c` 覆盖74 B ACK/SYN、TLS handshake、非TLS短payload、截断和畸形头。
 2. **死连接快速回收**：`TLS_HANDSHAKE_TIMEOUT_MS` 45 s→8 s，`TLS_REQUEST_TIMEOUT_MS` 20 s→8 s；响应20 s与Upload body30 s不变。1000 Hz配置下握手 `WANT_READ/WANT_WRITE` 轮询由10 ms改为1 tick；100 Hz默认仍用10 ms tick。listener仍单连接顺序处理。
@@ -94,12 +94,22 @@ idf.py -C experiments/usb_ncm -B $build -DSDKCONFIG="$build\sdkconfig" `
 构建命令同上但使用独立干净目录（避免旧生成 `sdkconfig` 仍开启trace）：
 
 ```powershell
-$build = "$PWD\firmware\build\esp32s3\usb_ncm_r6_round1"
+$build = "$PWD\firmware\build\esp32s3\usb_ncm_r6_round1_fixed"
 idf.py -C experiments/usb_ncm -B $build -DSDKCONFIG="$build\sdkconfig" `
   "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.usb_airdrop_storage.defaults" build
 ```
 
-已编译候选 `s3_bridge_usb_ncm.bin` **981,040 B**，sha256 `1feb86c6a93081f223c5775985338b3a21818b79cdf240a46b021daf504c809e`；sdkconfig确认 `# CONFIG_BRIDGE_AIRDROP_TLS_TRACE is not set`、`CONFIG_BRIDGE_AIRDROP_TLS_SHORT_REQUEST_POLL=y`、`CONFIG_FREERTOS_HZ=1000`、TinyUSB NTB仍为2×2048 B。SPIFFS/分区/storage格式未改。主机 `ctest` 18/18；主 E15 与独立 USB NCM 也重建通过。**未烧录，当前COM4板卡仍是上一已验证984,864 B优化镜像；第一轮预期收益需冷启动3轮实测，不能提前宣称失败率下降。** 证书仍RSA-2048、全局 fast/hold状态隔离、ECDSA证书、随机service_id/BLE对照未在本轮改动。
+**随机实例候选（`usb_ncm_r6_round1`，981,040 B，sha256 `1feb86c6…504c809e`）**：实机第1轮首mDNS应答16.82 s、于71.46 s完成一次Discover200但无Ask/Upload，用户120 s内未见UI；第2轮设备随机实例变为`12e0a7622c17`，iPhone全程10次查询上一轮旧实例`e74d6e68aca2`、从未查询新实例，20条TLS结果18失败、无Discover200。**确认随机实例轮换会与iPhone缓存冲突，不能用于连续冷启动对照。**
+
+**固定实例候选（当前板卡）**：经用户确认将`sdkconfig.usb_airdrop_storage.defaults`的`CONFIG_BRIDGE_AIRDROP_RANDOM_SERVICE_ID`关闭，固定实例`f85b1b920e78`；新构建`usb_ncm_r6_round1_fixed`为 **981,024 B**，sha256 `2eee96df751f6a2ba56efda4a4633a6fc00b8e5cea4c66efb3495fe62628ac96`，APP `7350110-dirty`，sdkconfig确认随机实例未设置、TLS_TRACE未设置、短轮询开启、FREERTOS_HZ=1000、TinyUSB NTB 2×2048 B。主机`ctest`18/18；主E15与独立USB NCM重建通过。
+
+| 固定实例冷启动120 s | 首mDNS应答 | Discover 200 | TLS_UP/失败 | Ask / Upload | 用户界面 |
+| --- | ---: | ---: | --- | --- | --- |
+| round1 `r6_s1_fixed_round1.log` | 29.972 s | 无 | TLS_UP 2次，随后HTTP `-80 received=0`；全轮3条结果 | 无 | 120 s内未看到 |
+| round2 `r6_s1_fixed_round2.log` | 12.769 s | 62.152 s、71.655 s | TLS_UP 5次；2次Discover成功、3次HTTP `-80`；另有`-80`×3、`-26624`×3 | 无Ask | 约60–120 s看到，尝试发送失败/等待 |
+| round3 `r6_s1_fixed_round3.log` | 15.300 s | 30.073 s | TLS_UP 4次；Discover/Ask/Upload三连接均成功 | Ask四级48.913 s；Upload完成58.895 s | 约30–60 s看到，发送成功 |
+
+**fixed-r3成功细节**：启动heap158,284/min156,344/largest114,688 B；connection3于30.0728 s Discover200；connection4于48.913 s `/Ask`四级（header99、wire4419→4406、plist valid=1、200 body111）；connection5于57.272 s `AIRDROP-UPLOAD-WORKSPACE mode=compact body_limit=24576 dict=32768 free=132576 largest=77824`，58.338 s Upload `wire=5880→body5867`，58.895 s `STORAGE-FILE result=ok ... bytes=65536 sha256=f0a3…d7033 readback=ok`、`STORAGE-META result=ok offset=0x1ff000`、`AIRDROP-UPLOAD-STORAGE-OK files=2 bytes=65765`、`tls=1 status=0`。运行期最低heap66,244 B、最小largest81,920 B，无panic/看门狗/ALLOC-FAIL，日志中无TLS-TRACE输出。随后`/api/airdrop` available同摘要，curl下载65,536 B约0.209 s、哈希一致，`r6_s1_fixed_round3_download.log`记录`STORAGE-DOWNLOAD result=ok`。**固定实例三轮：UI可见2/3、Discover2002/3、完整发送1/3；可靠性未解决。** 成功轮比旧run54更快且运行期最低heap提高，但样本、缓存与重试历史不同，不能严格因果归因；失败轮仍有TLS建立后不发HTTP/握手失败。证书仍RSA-2048，端口隔离/ECDSA/BLE后续再做，M6/M7未通过。
 
 ### 后续硬件验证重点
 

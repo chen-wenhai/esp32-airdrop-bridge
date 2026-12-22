@@ -20,7 +20,10 @@ CONFIG_BRIDGE_AWDL_ECHO_GROUPS=0
 CONFIG_BRIDGE_AIRDROP_ADVERTISE=y
 CONFIG_BRIDGE_AIRDROP_HOSTNAME="s3bridge"
 CONFIG_BRIDGE_AIRDROP_PORT=8771
-CONFIG_BRIDGE_AIRDROP_RANDOM_SERVICE_ID=y
+# Keep the advertised instance stable across cold boots for repeated-trial
+# control: a rotating instance left the iPhone querying the previous boot's
+# service while the responder only answered the new one.
+# CONFIG_BRIDGE_AIRDROP_RANDOM_SERVICE_ID is not set
 CONFIG_BRIDGE_AIRDROP_NETIF=y
 CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH=y
 CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT=y

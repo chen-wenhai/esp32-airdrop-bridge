@@ -1,5 +1,20 @@
 # 变更记录
 
+## 2026-12-22 · R6 稳定性第一轮实机冷启动对照：固定实例 1/3 完整成功，可靠性未解决
+
+- **随机实例候选烧录**：用户确认后经COM4烧录 `usb_ncm_r6_round1` 镜像981,040 B（sha256 `1feb86c6…504c809e`，APP `7350110`，trace关闭、随机实例开启），esptool校验。第1轮冷启动：advertiser `e74d6e68aca2`，首mDNS应答16.82 s，conn6 TLS后 `HTTP-READ-ERR -80 received=99`，conn8于71.463 s完成 `/Discover`200，无Ask/Upload；用户120 s内未看到UI。第2轮重启后advertiser变更为`12e0a7622c17`，iPhone仍持续查询上一轮旧实例`e74d6e68aca2`（日志10次实例查询全为旧名，未查询新名），未完成Discover；20条TLS结果18失败。**由此确认随机实例每次重启轮换会与iPhone mDNS缓存冲突，不能用于连续冷启动稳定性对照。**
+- **改为固定实例（仅配置改动）**：经用户确认选择“固定实例后重烧并重做三轮”，`sdkconfig.usb_airdrop_storage.defaults` 关闭 `CONFIG_BRIDGE_AIRDROP_RANDOM_SERVICE_ID`；新建 `firmware/build/esp32s3/usb_ncm_r6_round1_fixed`，固定实例 `f85b1b920e78`。固定实例候选 `s3_bridge_usb_ncm.bin` **981,024 B**，sha256 `2eee96df751f6a2ba56efda4a4633a6fc00b8e5cea4c66efb3495fe62628ac96`，APP `7350110-dirty`，经COM4烧录校验；仍启用第一轮代码的 trace关闭、短轮询、紧凑工作区等配置。
+- **固定实例三轮120 s冷启动结果（同一iPhone/位置，用户观察界面）**：
+
+| 轮次 | 用户界面/发送 | 首mDNS应答 | Discover 200 | TLS_UP / 结果 | Ask/Upload | 日志 |
+| --- | --- | ---: | ---: | --- | --- | --- |
+| fixed-r1 | 120 s内没看到 | 29.972 s | 无 | 2次TLS_UP均随后HTTP `-80 received=0`；共3条结果 | 无 | `logs/r6_s1_fixed_round1.log` |
+| fixed-r2 | 约60–120 s看到；尝试发送但失败/等待 | 12.769 s | 62.152 s、71.655 s 两次 | TLS_UP 5次；2次完成Discover，另3次HTTP `-80`；失败`-80`3条、`-26624`3条 | 无Ask；无Upload | `logs/r6_s1_fixed_round2.log` |
+| fixed-r3 | 约30–60 s看到；发送成功 | 15.300 s | 30.073 s | TLS_UP 4次；Discover/Ask/Upload三连接均成功 | Ask四级48.913 s；Upload完成58.895 s | `logs/r6_s1_fixed_round3.log` |
+
+- **fixed-r3成功细节**：connection3于30.0728 s `/Discover`200；connection4于48.913 s完成 `/Ask`四级（header99、wire4419→decoded4406、plist valid=1、response111 B200）；connection5于57.2722 s日志 `AIRDROP-UPLOAD-WORKSPACE mode=compact body_limit=24576 dict=32768 free=132576 largest=77824`，58.3378 s `AIRDROP-UPLOAD-BODY wire=5880 body=5867`，随后 `STORAGE-FILE result=ok name="s3-bridge-demo.bin" bytes=65536 sha256=f0a3…d7033 readback=ok`、`STORAGE-META result=ok ... offset=0x1ff000`、`AIRDROP-UPLOAD-STORAGE-OK files=2 bytes=65765`、`tls=1 status=0`。该轮启动heap158,284/min156,344/largest114,688 B；运行期heap最低66,244 B、最大连续块最低81,920 B，无panic/看门狗/ALLOC-FAIL/TLS-TRACE输出。随后 `/api/airdrop` 返回available同摘要，curl下载65,536 B用时约0.209 s、SHA-256一致；`logs/r6_s1_fixed_round3_download.log`记录 `STORAGE-DOWNLOAD result=ok`。
+- **判定**：固定实例三轮中 **界面看到2/3、至少一次Discover200 2/3、完整发送成功1/3**；随机实例两轮因缓存混杂不计入固定实例成功率。第一轮代码把成功轮的发现/上传路径耗时显著缩短（对比旧优化镜像run54：Discover200 182.13 s→30.07 s，Upload完成215.24 s→58.89 s），且关闭trace后启动空闲堆150,504→158,296 B、上传期最低59,220→66,244 B；但样本仅一轮成功且存在缓存/连接顺序差异，**不能作严格因果归因，也明确没有解决可靠性/UI时延**。失败轮中已TLS建立却无HTTP或握手失败仍出现，说明只做ACK长度/超时/trace不足；下一步应基于fixed-r1/r2日志定位失败握手与连接接受顺序，再做端口状态隔离、ECDSA证书等单变量，并研究iPhone mDNS缓存/固定vs随机ID策略。当前板卡为该固定实例候选981,024 B，不再自称“净改善已证实”；M6/M7最终验收仍未通过。
+
 ## 2026-12-22 · R6 稳定性第一轮（代码/主机测试/三配置交叉编译完成，未烧录）
 
 - **确认的证据**：对照 `m4b_run54_r6_memfix_upload.log`，connection1 在 `AIRDROP-TLS-CONNECTED` 后约20.29 s以 `status=-26624` 结束，connection4/5分别在前一连接释放约47.2 s、45.3 s后才超时（与45 s握手超时一致）；每条连接关闭后的160行 `TLS-TRACE` 串口输出实测占用约0.2–2.2 s（conn10 2.225 s、conn5 2.117 s、conn1 1.642 s）。原 `parse_tls_frame_info()` 要求 `frame->length >= 80`，而 Ethernet14+IPv6 40+TCP20的纯 ACK 正好74 B，确实被排除；报告中的 `conn7/8` 在窗口尚有余量时仍未能即时发送纯 ACK 与该门限吻合。
