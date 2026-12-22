@@ -187,7 +187,7 @@ run22 失败连接 2 的对照：
 ### 当前状态（截至 E6 结束时；仅作历史，最新状态见第 10 节）
 
 - 截至 E6 结束时默认/E1/E2/E5 最终版/E6 均零警告构建，当时主机测试 9/9 通过；后续 Receiver `/Ask`、`/Upload` 与 Sender 模块扩展后宿主测试为 **15/15 通过**。当时默认 `awdl_airdrop_tls` 镜像 888,560 B，Sender 实验镜像 1,138,288 B。
-- **板卡状态更新（历史）**：E6 结束曾恢复默认 `awdl_airdrop_tls`（`mode=batch`）；随后 Sender 实验在 COM5 两次端到端成功后，当时板卡保留最终 `awdl_airdrop_sender` 实验镜像，不再是默认 Receiver 镜像，也不是 E5/E6 变体。此后 Receiver E7–E15 继续推进；2026-12-22 当前 COM5 为 E15 storage 镜像，见第 10 节。
+- **板卡状态更新（历史）**：E6 结束曾恢复默认 `awdl_airdrop_tls`（`mode=batch`）；随后 Sender 实验在 COM5 两次端到端成功后，当时板卡保留最终 `awdl_airdrop_sender` 实验镜像，不再是默认 Receiver 镜像，也不是 E5/E6 变体。此后 Receiver E7–E15 继续推进；后续实验镜像依次覆盖板卡，2026-12-22 当前为 R6 内存优化 USB NCM + AirDrop Receiver 组合镜像（984,864 B，原生USB为NCM、调试UART COM4），见第10节与 USB NCM 实验说明。
 - 尚未执行 E3（2 ms 零 tick 延迟修复）与 E4（GATED 忙等/抢占）。当前证据表明：稳定 `/Discover` 的剩余关键是**降低 ClientKeyExchange 后服务端 CCS/Finished 到下一次有效发送的等待**；同时应补一个统一 Wi-Fi/AWDL 序号分配的对照，排除 IMMEDIATE/GATED/E6 与 BATCH 之间除发送时机外的序号空间差异。Sender 方向通过不改变本实验 Receiver 的阴性/不稳定结论。
 
 ### 采集/分析限制
@@ -221,5 +221,5 @@ run22 失败连接 2 的对照：
 
 - **E13 修复已由实机确认**：E13 首轮无有效 Ask 样本只是历史。E13 观测构建起（run34 等有效轮次）已连续达到 `ASK_HEADER_RECEIVED`（99 B）→`ASK_BODY_COMPLETE`（wire4419→decoded4406）→`ASK_PLIST_DECODED valid=1`→`ASK_RESPONSE_SENT status=200`；E14/E15 继续完整走通，并观察到 iPhone 在独立新连接发起 `POST /Upload`。`MBEDTLS_SSL_IN_CONTENT_LEN=4096→8192` 的候选根因已确认有效，不再是待验证项。
 - **E14–E15 后续进展**：E14 收完真实 `/Upload`（`application/x-dvzip`、chunked，body 5894 B 等），E14e run46 捕获完整真实样本并证明问题在旧固定解码缓冲输出容量不足。E15 改用低层增量 `tinfl_decompress`（32 KiB 字典环）→增量 ODC CPIO parser→sink；`BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE` 实验路径将单个主文件流式写入 raw `storage` 分区，忽略 AppleDouble sidecar，写时与回读 SHA-256 一致且长度匹配后才回 Upload 200。run47 设备端哈希与离线 Python 一致；run49 用户确认 iPhone 显示“发送成功”，但串口窗口未保留 Upload 成功行；随后 esptool 独立读回物理 Flash `0x200000` 起 65,536 B，SHA-256 `f0a3a4299328c597af0b56eaec469cd984b24aea6b5af3cfaa321e63e76d7033` 与源主文件一致。
-- **当前板卡与边界（2026-12-22）**：COM5 保留 E15 storage Receiver 实验镜像 `awdl_airdrop_tls_e15_storage`（902,480 B，sha256 `653A04C36E5B03EE58E2A8001D2538ADFE02D2C6FF8B96F90F52203E1A480A1E`）；Sender 成功镜像与日志保留但不在板卡。E15 仍为匿名自签实验 profile，Apple 身份验证未实现，发现/握手偶发失败；仅 64 KiB body 上限、单个常规主文件、raw 分区起始槽位，无文件系统/多文件/列表/读取下载接口，未接 USB CDC-NCM/Windows 浏览器，M4 未按原最终标准完整通过、M5–M7 未打通。整文件暂存 raw Flash 与原定“不保存完整文件/仅 RAM”约束的偏离待确认。
+- **当前板卡与边界（2026-12-22，R6 实机后更新）**：板卡现为 R6 内存优化 USB NCM + AirDrop Receiver 组合镜像 `s3_bridge_usb_ncm.bin`（984,864 B，sha256 `82b9edda9743bd05dcb8978890d40432e66a9e71a71a6cd82bc2d88c0fc5c8e8`，app version `11c68c4-dirty`）；原生USB为TinyUSB NCM，COM5不再存在，CH343调试UART为COM4。Sender、E15 storage等镜像与日志保留但不在板卡。R6单文件端到端已实机首轮完成并保留完整Discover/Ask/Upload/STORAGE/Download日志、Chrome下载与重启复读哈希一致；仍为匿名自签profile，Apple身份未实现，发现/TLS需多次重试；活跃期内存不足使encoded body上限从64 KiB回退24 KiB，单文件/单轮、无文件系统/多文件/续传/下载锁，可靠取消与三次连续复验未完成，M4未按原最终标准完整通过、M5–M7未完成最终验收。整文件暂存raw Flash与原定约束的偏离待确认。详见 [实验日志](experiment-log.md) 与 [USB NCM 实机说明](../experiments/usb_ncm/README.md)。
 - **后续方向**：E1–E13 的时序取证与历史阴性结论保持有效，本文件不再把 E13 当作待验证基线。Receiver 主线转为 E15 raw storage 的有界读取/HTTP 下载与 USB CDC-NCM 浏览器保存（含取消/重试/三次复验），同时决定是否保留完整文件暂存，再推进文件系统/多文件/大文件、并发重试与稳定性；详见 [实验日志](experiment-log.md)。

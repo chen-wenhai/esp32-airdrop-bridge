@@ -2,7 +2,7 @@
 ## 项目计划书与技术研究路线
 
 **项目代号：** S3-AirDrop-Bridge\
-**文档版本：** V1.5\
+**文档版本：** V1.6\
 **制定日期：** 2026年12月9日\
 **更新日期：** 2026年12月22日\
 **项目性质：** 开源协议研究 / 嵌入式无线通信实验 / 原型开发\
@@ -50,7 +50,7 @@ Apple 设备之间可以通过系统自带的 AirDrop 进行文件传输，而 W
 
 **iPhone 原生 AirDrop → ESP32-S3 → USB CDC-NCM 网卡 → Windows 浏览器（HTTP）**
 
-> **2026-12-22 最新进度**：项目为**双向 AirDrop**。Receiver 主目标（iPhone → ESP32 → Windows）截至 E15 已在匿名自签实验 profile 下实机走通单文件链路：发现/自签 TLS → `/Discover` 200 → 完整 `/Ask`（plist 校验）200 → 独立新连接 `/Upload`（chunked `application/x-dvzip`）→ 低层增量 tinfl→ODC CPIO→raw `storage` 分区单文件持久化；独立读回 65,536 B 主文件 SHA-256 与源文件一致，用户 iPhone 显示“发送成功”。**当前仅单文件 64 KiB raw 分区实验，无文件系统/多文件/浏览下载接口，未接 USB CDC-NCM/Windows 浏览器，M4 未按最终标准完整通过、M5–M7 未打通，最终验收未通过；Apple 身份验证未实现。** E15 把完整主文件写入独立 Flash 分区，偏离原定“不保存完整文件/仅 RAM 缓冲”约束，最终取舍待定。Sender 方向仍为 Everyone 匿名实验两次送达 69 B `hello.png` 的独立成果，不替代 Receiver 验收。详见 [实验日志](docs/experiment-log.md) 与 [实机验证矩阵](docs/awdl-validation.md)。
+> **2026-12-22 最新进度**：项目为**双向 AirDrop**。Receiver 主方向已从 E15 的匿名单文件 raw Flash 持久化推进到 R6 首轮端到端实机：USB NCM + AirDrop Receiver 组合固件接收 iPhone 原生发送的 65,536 B 测试文件，完成 `/Discover`、`/Ask`、`/Upload`、紧凑工作区 tinfl/ODC CPIO、raw `storage` 写入/回读与 CRC 目录发布；Windows Chrome159 经 USB HTTP 实际点击下载保存且 SHA-256 与源一致，重启后仍可复读。**当前是无文件系统/多文件的单文件 lab 原型；组合固件在活跃连接期内存紧张，encoded body 上限自动回退为 24 KiB；发现/握手多次重试后才成功且 UI 出现时延不稳定；仅一轮完整成功，可靠取消/重试和三次连续验收未完成，M4 未按原最终标准完整通过、M5–M7 未完成最终验收，Apple 身份验证未实现。** E15/R6 把完整主文件写入独立 Flash 分区，偏离原定“不保存完整文件/仅 RAM 缓冲”约束，最终取舍待定。Sender 方向保持两次匿名单文件实机送达的独立成果，不替代 Receiver 验收。详见 [实验日志](docs/experiment-log.md)、[实机验证矩阵](docs/awdl-validation.md) 与 [变更记录](CHANGELOG.md)。
 
 # 二、项目目标与硬性约束
 
@@ -147,7 +147,7 @@ iPhone 与 ESP32-S3 之间使用 AWDL 承载 AirDrop。ESP32-S3 与 Windows 之�
 
 注意：AirDrop 不是简单的 BLE 文件传输协议。BLE 在部分设备发现和唤醒流程中发挥作用，AWDL 则承担 Apple 设备之间的 Wi-Fi 点对点通信。两者需要分别研究。
 
-> **当前补充（2026-12-22）**：Wi-Fi SoftAP、BLE 与 AWDL 基线均已上板验证；Windows USB CDC-NCM 网卡与流式附件下载、AWDL+USB 并行已通过（M3）。Receiver 已在匿名自签实验 profile 下由 E15 实机走通自签 TLS 1.2 → chunked `/Discover` 200 → 完整 `/Ask` 200 → 独立新连接真实 `/Upload` → 增量 tinfl/ODC CPIO → raw `storage` 单文件持久化与独立回读校验；但仅单文件 64 KiB 实验，无文件系统/读取下载接口/USB 浏览器转发，Apple 身份验证未实现，发现/握手仍偶发失败，E15 全文暂存偏离原定“不保存完整文件/仅 RAM”约束且取舍待定。Sender 方向另实现 BLE 唤醒、mDNS 接收端发现、AWDL mbedTLS 客户端与 `/Ask`→`/Upload`，已完成两次单文件实机送达；该分支不代表 Receiver 最终验收或 Apple 身份通过。详见 [实验日志](docs/experiment-log.md) 与 [实机验证矩阵](docs/awdl-validation.md)。
+> **当前补充（2026-12-22）**：Wi-Fi SoftAP、BLE 与 AWDL 基线均已上板验证；Windows USB CDC-NCM 网卡与流式附件下载、AWDL+USB 并行已通过（M3）。Receiver 在 E15 匿名单文件持久化基础上，R6 已把 USB CDC-NCM/HTTP 与 AirDrop Receiver 组合同板实机：iPhone 原生发送65,536 B经紧凑工作区 tinfl/ODC CPIO写 raw `storage`、回读并发布CRC目录，`/api/airdrop` 可查，Chrome159实际点击下载并由设备端校验输出，重启后仍可下载同哈希文件。当前仅匿名实验profile、单文件首轮成功，活跃期内存紧张时encoded body上限降为24 KiB，无文件系统/多文件/续传，多次TLS重试后才成功；可靠取消检测、三次连续和最终验收未完成，Apple身份/Contacts Only未实现，整文件暂存与原定约束的取舍仍待定。Sender方向两次单文件实机送达为独立成果。详见实验日志、验证矩阵与变更记录。
 
 # 四、硬件选型
 
@@ -385,7 +385,7 @@ iPhone 通过原生 AirDrop 向 ESP32-S3 发送文件，ESP32 能够完成接收
 
 成功标准：
 
-Windows 浏览器经 USB 网卡实时接收并保存文件。USB CDC-NCM 单项与并行下载已在 M3 实机通过（Chrome 保存 64 KiB 模拟附件、哈希匹配、物理拔插恢复）；Receiver 已在 E15 把真实 iPhone 单文件流式写入 raw Flash，但尚未提供文件读取/下载接口，也未接 USB CDC-NCM/浏览器流式保存，M5–M7 仍待完成。
+Windows 浏览器经 USB 网卡实时接收并保存文件。USB CDC-NCM 单项与并行下载已在 M3 实机通过（Chrome 保存 64 KiB 模拟附件、哈希匹配、物理拔插恢复）；E15 已把真实 iPhone 单文件流式写入 raw Flash，R6 组合固件已通过 USB NCM HTTP 在 Chrome159 实际下载保存，设备端重算哈希一致且重启后可复读。但内存紧凑上限24 KiB、仅单文件/一轮成功，可靠取消与三次连续复验未完成，M5–M7 最终验收仍待完成。
 
 浏览器必须提前打开并准备接收，避免依赖 Windows 额外后台程序。
 
@@ -567,9 +567,9 @@ https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/coexist
 **截至 2026-12-22 的实机状态（以最新日志为准）：**
 
 - **M0–M3 通过**：ESP32-S3-DevKitC-1 烧录/串口与 BLE、SoftAP、BLE/Wi-Fi 共存基线已完成；M2.1 被动接收、M2.2 发送调用零失败、M2.3 三轮匹配 IPv6 Echo Reply（20/19/18）通过；M3 USB CDC-NCM 单项（Chrome 保存 64 KiB 模拟附件、SHA-256 匹配、物理拔插恢复）与 AWDL 并行三轮通过（USB 空载 16/15/19 个、下载并行 18/14/18 个匹配回复，每轮 4 次下载完整，下载前/中/后均有回复）。
-- **M4 Receiver：匿名实验单文件链路已走通，未按原最终标准完整通过**：M4-A/H1 已实机确认发现与 TCP 尝试；E8–E13 解决 AWDL 窗口/响应时序并使 `MBEDTLS_SSL_IN_CONTENT_LEN=8192` 生效，多次完成自签 TLS 1.2、chunked `/Discover` 200、完整 `/Ask`（wire4419→decoded4406，plist valid）200；E14–E15 在独立新连接收完真实 `/Upload`（`application/x-dvzip`、chunked），目标端增量 tinfl→ODC CPIO→raw storage 落盘单文件，独立读回 65,536 B SHA-256 与源文件一致，用户确认 iPhone 显示“发送成功”。仍为匿名自签实验 profile，Apple 身份验证未实现，发现/握手仍有偶发失败；仅有 64 KiB 单主文件、raw 分区起始槽位，无文件系统/多文件/列表/下载接口，未接 USB 浏览器转发。E15 的完整文件落盘偏离原“不保存完整文件”约束，最终取舍待定。
-- **Sender 方向实验实机通过**：2026-12-21 在 iOS 26.x iPhone（解锁亮屏、控制中心 AirDrop 接收面板选“所有人（10 分钟）”、分享表单关闭）上两次收到内置 69 B `hello.png`。流程为 Apple Continuity BLE 唤醒广播 → iPhone 在 AWDL 上以 mDNS 发布接收端（端口 8770、`flags=111611`）→ Sender 发现阶梯收齐 PTR/SRV/TXT/AAAA 并绑定本机 AWDL 地址连接 IPv6 TCP → mbedTLS TLS 1.2 → 同一连接 `POST /Ask` 200 → `POST /Upload` 200；最终轮 `logs/sender_live_8_final.log` 在 12.10 s 报 `SENDER-RESULT ok=1 ask=200 upload=200`，用户确认 `s3bridge` 原生提示并收到文件。**边界**：Everyone 匿名实验 profile、单个小文件、单次尝试、无重试/大文件流式/多接收端选择，TLS 客户端不校验证书，Contacts Only/Apple 身份未验证；最终 Sender 镜像 1,138,288 B 与成功日志均保留，但当前 COM5 已是 E15 storage Receiver 镜像，Sender 不在板卡上。该结果属于 Sender 方向，不代表 Receiver 的 M4、M5–M7 或 Apple 身份验证通过。
-- **下一步**：优先为 E15 raw storage 中已校验的文件增加有界读取/下载接口（或经确认改回不落盘直通），通过 USB CDC-NCM 的 HTTP 附件下载在 Windows Edge/Chrome 流式保存并核对长度/SHA-256，补中断/取消/重试与三次复验以推进 M6–M7；同时明确 E15 全文暂存与原定“不保存完整文件”约束的取舍。之后再补文件系统/多文件/目录管理、超过 64 KiB 的真实大文件流式与接收稳定性（发现/握手偶发失败、并发/重试）；Apple 身份、Contacts Only 属未实现边界。Sender 方向可继续补拒绝/取消、重试、多接收端与大文件流式。完整证据与边界见 [实验日志](docs/experiment-log.md)、[实机验证矩阵](docs/awdl-validation.md) 与 [TLS 时序实验](docs/m4b-tls-timing-experiment.md)。
+- **M4 Receiver：匿名实验单文件链路已走通至 R6 实机首轮，未按原最终标准完整通过**：M4-A/H1 已实机确认发现与 TCP 尝试；E8–E13 解决 AWDL 窗口/响应时序并使 `MBEDTLS_SSL_IN_CONTENT_LEN=8192` 生效，多次完成自签 TLS 1.2、chunked `/Discover` 200、完整 `/Ask`（wire4419→decoded4406，plist valid）200；E14–E15 在独立新连接收完真实 `/Upload`（`application/x-dvzip`、chunked），目标端增量 tinfl→ODC CPIO→raw storage 落盘单文件并回读验证。R6 组合固件进一步完成一次完整实机端到端：iPhone用户确认 `s3bridge` 出现、发送成功；串口记录紧凑工作区(24 KiB body+32 KiB字典)、Upload wire5906→body5893、回读及目录发布、`AIRDROP-UPLOAD-STORAGE-OK`、tls=1 status=0；USB NCM `/api/airdrop` 可查询，curl与Chrome159实际点击下载保存65,536 B且SHA-256一致，RTS重启后仍可下载同哈希，设备日志STORAGE-DOWNLOAD ok。仍为匿名自签实验profile，Apple身份验证未实现；发现/握手多次重试后才成功、UI出现时间不稳定；组合固件活跃期内存紧张，encoded body紧凑上限24 KiB，仅最近单文件无文件系统/多文件/续传/下载锁，仅一轮成功且可靠取消/服务端截断与三次连续复验未完成。E15/R6完整文件落盘偏离原“不保存完整文件/仅RAM”约束，最终取舍待定。
+- **Sender 方向实验实机通过**：2026-12-21 在 iOS 26.x iPhone（解锁亮屏、控制中心 AirDrop 接收面板选“所有人（10 分钟）”、分享表单关闭）上两次收到内置 69 B `hello.png`。流程为 Apple Continuity BLE 唤醒广播 → iPhone 在 AWDL 上以 mDNS 发布接收端（端口 8770、`flags=111611`）→ Sender 发现阶梯收齐 PTR/SRV/TXT/AAAA 并绑定本机 AWDL 地址连接 IPv6 TCP → mbedTLS TLS 1.2 → 同一连接 `POST /Ask` 200 → `POST /Upload` 200；最终轮 `logs/sender_live_8_final.log` 在 12.10 s 报 `SENDER-RESULT ok=1 ask=200 upload=200`，用户确认 `s3bridge` 原生提示并收到文件。**边界**：Everyone 匿名实验 profile、单个小文件、单次尝试、无重试/大文件流式/多接收端选择，TLS 客户端不校验证书，Contacts Only/Apple 身份未验证；最终 Sender 镜像 1,138,288 B 与成功日志均保留，但当前板卡是 R6 USB NCM + AirDrop Receiver 组合镜像（原生USB为NCM、调试UART为COM4），Sender不在板卡上。该结果属于 Sender 方向，不代表 Receiver 的 M4、M5–M7 或 Apple 身份验证通过。
+- **下一步**：R6 首轮已完成 raw storage 有界读取/HTTP 下载与 Chrome USB 保存的哈希闭环；后续优先补三次连续端到端、可靠的下载取消/断线检测与重试（当前 64 KiB 可被传输缓冲全部吸收，服务端日志不能单独证明应用取消），并把组合固件紧凑 encoded body 上限从24 KiB恢复到≥64 KiB并支持更大真实文件（需进一步释放/利用内部RAM、PSRAM或真正边收边解压），同时明确整文件暂存与原定“不保存完整文件/仅RAM”约束的取舍。之后再补文件系统/多文件/目录管理、发现/握手稳定性（本轮多次重试后才成功、界面出现时间不稳定）、下载锁/并发重试；Apple 身份、Contacts Only 属未实现边界。Sender 方向可继续补拒绝/取消、重试、多接收端与大文件流式。完整证据与边界见 [实验日志](docs/experiment-log.md)、[实机验证矩阵](docs/awdl-validation.md) 与 [TLS 时序实验](docs/m4b-tls-timing-experiment.md)。
 
 每次实验记录：
 
@@ -670,11 +670,11 @@ https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/coexist
 | Windows 主链路 | ESP32-S3 原生 USB CDC-NCM 网卡 |
 | 项目范围 | 双向 AirDrop：Receiver（iPhone → ESP32 → Windows）为最终主目标；Sender（ESP32 → iPhone）为实验分支 |
 | 已完成实机里程碑 | M0–M3（无线基线、AWDL+USB 并行）、Sender 单文件端到端实验（Everyone 匿名 profile，两次送达 69 B `hello.png`）、Receiver E15 匿名单文件链路：Discover→Ask→Upload→增量解压/CPIO→raw Flash 持久化与独立回读校验一致 |
-| 当前 Receiver 状态 | E15：匿名单文件链路实机走通至 raw Flash 持久化（独立读回 65,536 B 主文件 SHA-256 `f0a3a429…e76d7033` 与源一致；用户确认 iPhone“发送成功”，但串口窗口未保留 Upload 成功行）。当前仅单主文件、64 KiB body 上限、raw storage 起始槽位；无文件系统/多文件/列表/下载接口，USB CDC-NCM→Windows 浏览器流式保存（M5–M7）未完成；Apple 身份验证未实现；发现/握手仍偶发失败，最终验收未通过 |
-| 当前板卡镜像 | COM5 保留 **E15 storage Receiver 实验镜像** `awdl_airdrop_tls_e15_storage`（902,480 B，sha256 `653A04C36E5B03EE58E2A8001D2538ADFE02D2C6FF8B96F90F52203E1A480A1E`），经用户同意烧录并校验；Sender 成功镜像 1,138,288 B 与日志保留但不在板卡，恢复需另行确认烧录 |
-| 最重要的技术难点（Receiver） | 先把 E15 raw storage 中已校验的单文件接入有界读取/HTTP 下载并经 USB CDC-NCM 保存到 Windows 浏览器（含取消/重试/三次完整性复验），同时确认是否保留完整文件暂存或改回纯流式直通；之后再补文件系统/多文件/目录管理、超过 64 KiB 的流式上传与发现/握手稳定性。Apple 身份/Contacts Only 仍属未实现边界 |
+| 当前 Receiver 状态 | **R6 单文件端到端实机首轮通过（2026-12-22）**：iPhone 原生 AirDrop 成功发送 65,536 B `s3-bridge-demo.bin`，串口完整记录 compact 工作区→Upload body5906→tinfl/ODC CPIO→raw storage/回读哈希→目录记录发布/Upload200；`/api/airdrop` 报告文件，USB HTTP `/airdrop-download` 经 curl 和真实 Chrome 159 无头点击均保存65,536 B且源/保存 SHA-256 一致，重启后仍可下载一致。仍存在：组合固件 encoded body 紧凑上限24 KiB、发现/握手多次失败后才成功、界面出现时间不稳定、仅单文件/最近目录无文件系统/多文件/续传/下载锁；M6取消/三次连续复验与M7最终验收未通过，Apple身份未实现 |
+| 当前板卡镜像 | **R6 内存优化 USB NCM + AirDrop Receiver 组合镜像** `s3_bridge_usb_ncm.bin`（984,864 B，sha256 `82b9edda9743bd05dcb8978890d40432e66a9e71a71a6cd82bc2d88c0fc5c8e8`，app version `11c68c4-dirty`），经用户同意由 CH343 UART COM4 烧录并校验；原生 USB 口为 TinyUSB NCM，COM5 不再存在；UART 日志走 COM4。Sender 成功镜像与日志保留但不在板卡 |
+| 最重要的技术难点（Receiver） | 把仅一轮成功的 R6 链路做到可重复与可靠：三次连续上传/下载/哈希、可靠的取消/断线检测与重试（64 KiB 可被传输缓冲全部吸收，服务端日志不能单独证明客户端取消）；恢复/扩大 encoded body 上限并支持大文件（内部RAM释放/PSRAM/边收边解压）；补文件系统/多文件/目录/列表与下载并发锁；改善发现/握手稳定性与 iOS UI 出现时延。Apple身份/Contacts Only仍属未实现边界；整文件暂存与原定约束的取舍待定 |
 
-> **2026-12-22 R6 代码准备（未烧录、未实机验证）**：已在工作区实现 raw `storage` 尾部 4 KiB 的 CRC 保护目录记录、开始新上传即失效旧目录、finish 写入并回读元数据、1024 B 有界回读且重算 SHA-256 的下载流；共享 HTTP 服务增加 `/api/airdrop` 与 `/airdrop-download`、状态页显示可用文件；`experiments/usb_ncm` 增加 `CONFIG_USB_NCM_AIRDROP_RECEIVER` 组合配置与 `sdkconfig.usb_airdrop_storage.defaults`。ESP-IDF v6.1.1 下组合映像 995,792 B、主 E15 配置新映像 903,824 B、独立 USB NCM 403,888 B 均编译通过；主机 ctest 17/17。**未烧录 COM5，当前板卡仍为 E15 storage 实机镜像；旧 E15 数据无目录记录，需用新固件重新接收后才可由原型下载。** 组合固件内部 DRAM 静态占用较 E15 新映像增加约 20 KiB，启动堆/最大连续块、USB+Wi-Fi 并发、浏览器保存/中断/重试/掉线均待实机验证；仍只支持单文件，上传/下载并发未加锁，M5–M7 未通过。
+> **2026-12-22 R6 实机结果**：见 [实验日志](docs/experiment-log.md) run51–run58 与 [变更记录](CHANGELOG.md)。首版组合镜像995,792 B可启动与枚举USB NCM，但最大连续块不足以容纳原96 KiB工作区；内存优化后的984,864 B镜像（TinyUSB NTB缩小、STREAM_STORAGE路径在 largest<98,304时回退24 KiB encoded body+32 KiB字典=57,344 B）启动heap150,504 B/min148,808 B/largest106,496 B，上传时heap最低59,220 B且无失败。完整串口证据已取得：Discover/Ask四级、Upload `wire=5906→body=5893`、STORAGE-FILE回读ok、STORAGE-META ok、Upload200及tls=1 status=0；用户确认iPhone发送成功。下载经设备日志、curl、Chrome159无头实际点击、RTS重启后复读均验证65,536 B和SHA-256一致。**仍只完成一轮成功，紧凑body上限24 KiB且多次TLS重试后才成功；curl限速中断只证明客户端重试，不证明服务端感知取消；M4/M5–M7最终验收未通过。**
 
 ## 项目定位
 

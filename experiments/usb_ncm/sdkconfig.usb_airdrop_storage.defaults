@@ -3,6 +3,13 @@
 # timing/transport flags and raw storage persistence.
 CONFIG_USB_NCM_AIRDROP_RECEIVER=y
 CONFIG_TINYUSB_NET_MODE_NCM=y
+# Keep the NCM ring at two 2048-byte NTB buffers per direction: enough for
+# one Ethernet frame per buffer while freeing ~11 KiB of internal heap for
+# the AWDL/TLS receiver workspace in this RAM-constrained combination.
+CONFIG_TINYUSB_NCM_OUT_NTB_BUFFS_COUNT=2
+CONFIG_TINYUSB_NCM_IN_NTB_BUFFS_COUNT=2
+CONFIG_TINYUSB_NCM_OUT_NTB_BUFF_MAX_SIZE=2048
+CONFIG_TINYUSB_NCM_IN_NTB_BUFF_MAX_SIZE=2048
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y

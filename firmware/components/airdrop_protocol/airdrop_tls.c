@@ -49,6 +49,7 @@ enum {
     TLS_RESPONSE_TIMEOUT_MS = 20000,
     TLS_UPLOAD_TIMEOUT_MS = 30000,
     TLS_UPLOAD_MAX_BODY_BYTES = 65536,
+    TLS_UPLOAD_COMPACT_BODY_BYTES = 24576,
     TLS_UPLOAD_MAX_CPIO_BYTES = 65536,
     TLS_MAX_CONNECTIONS = 64,
     TLS_DECODED_BODY_BYTES = 8192,
@@ -492,11 +493,27 @@ static int serve_upload(size_t header_bytes, size_t received, bool chunked, size
         }
         ESP_LOGI(TAG, "AIRDROP-UPLOAD-CONTINUE sent=1");
     }
-    const size_t body_request_bytes =
+    size_t body_capacity = TLS_UPLOAD_MAX_BODY_BYTES;
 #if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_VERIFY || CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE
-        TLS_UPLOAD_MAX_BODY_BYTES + TLS_STREAM_DICT_BYTES;
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE
+    // USB + Wi-Fi combined builds can leave less contiguous internal RAM than
+    // the full 64 KiB body + 32 KiB dictionary workspace. Fall back to a
+    // smaller encoded-body window instead of failing every upload allocation.
+    const size_t full_workspace = TLS_UPLOAD_MAX_BODY_BYTES + TLS_STREAM_DICT_BYTES;
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) <
+        full_workspace) {
+        body_capacity = TLS_UPLOAD_COMPACT_BODY_BYTES;
+        ESP_LOGW(TAG,
+                 "AIRDROP-UPLOAD-WORKSPACE mode=compact body_limit=%u dict=%u free=%u largest=%u",
+                 (unsigned)body_capacity, (unsigned)TLS_STREAM_DICT_BYTES,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL |
+                                                            MALLOC_CAP_8BIT));
+    }
+#endif
+    const size_t body_request_bytes = body_capacity + TLS_STREAM_DICT_BYTES;
 #else
-        TLS_UPLOAD_MAX_BODY_BYTES;
+    const size_t body_request_bytes = body_capacity;
 #endif
     uint8_t *body = malloc(body_request_bytes);
     if (!body) {
@@ -516,14 +533,14 @@ static int serve_upload(size_t header_bytes, size_t received, bool chunked, size
     const uint8_t *initial = request_buffer + header_bytes;
     if (chunked) {
         if (!upload_chunk_feed(&chunk_state, initial, wire_bytes, body,
-                               TLS_UPLOAD_MAX_BODY_BYTES, &body_bytes)) {
+                               body_capacity, &body_bytes)) {
             free(body);
             (void)send_upload_status(400, "Bad Request", &status);
             return -2;
         }
         complete = chunk_state.phase == UPLOAD_CHUNK_DONE;
     } else {
-        if (content_length > TLS_UPLOAD_MAX_BODY_BYTES) {
+        if (content_length > body_capacity) {
             free(body);
             (void)send_upload_status(413, "Payload Too Large", &status);
             return -2;
@@ -540,7 +557,7 @@ static int serve_upload(size_t header_bytes, size_t received, bool chunked, size
             wire_bytes += (size_t)status;
             if (chunked) {
                 if (!upload_chunk_feed(&chunk_state, rx, (size_t)status, body,
-                                       TLS_UPLOAD_MAX_BODY_BYTES, &body_bytes)) {
+                                       body_capacity, &body_bytes)) {
                     free(body);
                     (void)send_upload_status(413, "Payload Too Large", &status);
                     return -2;
@@ -551,7 +568,7 @@ static int serve_upload(size_t header_bytes, size_t received, bool chunked, size
                 if (body_bytes + take > content_length) {
                     take = content_length - body_bytes;
                 }
-                if (body_bytes + take > TLS_UPLOAD_MAX_BODY_BYTES) {
+                if (body_bytes + take > body_capacity) {
                     free(body);
                     (void)send_upload_status(413, "Payload Too Large", &status);
                     return -2;
@@ -638,7 +655,7 @@ static int serve_upload(size_t header_bytes, size_t received, bool chunked, size
             (airdrop_storage_sink_t *)malloc(sizeof(*storage));
         airdrop_cpio_stream_t *stream_state =
             (airdrop_cpio_stream_t *)malloc(sizeof(*stream_state));
-        uint8_t *stream_dict = body + TLS_UPLOAD_MAX_BODY_BYTES;
+        uint8_t *stream_dict = body + body_capacity;
         int upload_result = -2;
         if (storage == NULL || stream_state == NULL) {
             ESP_LOGE(TAG, "AIRDROP-UPLOAD-STORAGE result=alloc_failed");
@@ -688,7 +705,7 @@ static int serve_upload(size_t header_bytes, size_t received, bool chunked, size
                          "application/x-dvzip")) {
         airdrop_cpio_stream_t *stream_state =
             (airdrop_cpio_stream_t *)malloc(sizeof(*stream_state));
-        uint8_t *stream_dict = body + TLS_UPLOAD_MAX_BODY_BYTES;
+        uint8_t *stream_dict = body + body_capacity;
         if (stream_state == NULL) {
             ESP_LOGW(TAG, "AIRDROP-UPLOAD-STREAM-RESULT result=alloc_failed stage=cpio_state");
         } else {
