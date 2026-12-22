@@ -145,6 +145,10 @@ config BRIDGE_AIRDROP_QUIET_FRAME_LOGS
     bool "Suppress synchronous per-frame AWDL TCP TX/RX UART logs"
     default n
 
+config BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE
+    bool "Submit server post-flight CCS and encrypted Finished immediately outside window"
+    default n
+
 config BRIDGE_AIRDROP_ASK_STAGE_LOGS
     bool "Log staged /Ask receive and response milestones"
     default n

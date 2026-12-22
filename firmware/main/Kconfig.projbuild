@@ -267,6 +267,25 @@ config BRIDGE_AIRDROP_QUIET_FRAME_LOGS
         UART time spent inside the transmit/receive and TLS handshake path
         without changing frames, sockets, certificates or timing constants.
 
+config BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE
+    bool "R6: submit post-flight server CCS and encrypted Finished immediately outside window"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF_TX_BATCH && \
+               BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT && \
+               BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT && \
+               BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    help
+        Single-variable timing experiment on the unified-TX-sequence R6 path.
+        After a server SKE/SHD flight has been transmitted, allow only the
+        handshake CCS (six-byte type-0x14 record) and the immediately
+        following encrypted Finished (TLS 1.2 AES-GCM outer type-0x16 record,
+        bounded 40..64 bytes) to bypass same_window_until_us and be submitted
+        to the radio immediately. Ordinary pure ACKs, HTTP responses and all
+        other traffic keep the existing synchronized-window rules. Emits one
+        AWDL-NETIF-FINAL-TX info line after the Finished submission even when
+        per-frame logs are otherwise quiet, to verify whether the final flight
+        took the immediate path outside the window.
+
 config BRIDGE_AIRDROP_ASK_STAGE_LOGS
     bool "E13 observability: log Ask header/body/plist/response stages after reply submission"
     default n

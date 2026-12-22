@@ -5,6 +5,8 @@
 > **候选准备（同日，烧录前记录）**：`CONFIG_BRIDGE_AIRDROP_QUIET_FRAME_LOGS` 已实现，R6静默候选981,600 B（sha256 `59d5285f…f24cf2`，`firmware/build/esp32s3/usb_ncm_r6_quiet`），仅移除逐帧TX/TX-FAST/TCP-RX同步日志；编译时板卡为诊断候选982,592 B，随后经确认烧录静默候选，结果见下条。
 >
 > **静默候选三轮实机（同日）**：用户确认后已烧录981,600 B/APP `5fbf1e7`，固定实例三轮120 s冷启动用户均未见UI、Ask/Upload均0、无异常；逐帧TX/TX-FAST/TCP-RX均0条。r1出3次Discover200、r2出4次、r3为0；三轮TLS结果16/19/24，失败摘要13/15/24，均保留`tx=6/1433`含`14:6,16:45`及应用层部分HTTP数据后-80/超时的形态。**不能把前两轮Discover200当作稳定修复；静默未解决UI/Ask。下一步建议在统一序号基础上单独试验最终服务器CCS/Finished立即提交（限定握手post-flight记录），历史E6独立序号失败需重测；ECDSA/并发仍分开。** 当前板卡已是静默候选981,600 B。
+>
+> **最终flight即时提交候选（同日，编译后未烧录）**：`CONFIG_BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE` 已实现并构建982,080 B（sha256 `abcdd47f…a3baa3`，`firmware/build/esp32s3/usb_ncm_r6_finalimm`，叠加静默基线）。仅允许post-flight CCS(0x14,6 B)与紧随的加密Finished(0x16,0x0303,40..64 B)越过窗口限制立即提交，普通ACK/HTTP等不变；Finished后打印`AWDL-NETIF-FINAL-TX outside_window=0|1`。ctest18/18+三配置构建通过；当前板卡仍为静默981,600 B，待确认烧录。若无效回退静默基线，不混并发/ECDSA。
 
 ## 1. 目标与已知事实
 

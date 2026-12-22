@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-22 · R6 最终服务器 CCS/Finished 即时空口提交单变量候选（代码/测试/构建完成，未烧录）
+
+- **改动**：新增默认关闭 `CONFIG_BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE`（主/实验Kconfig；依赖BATCH、IMMEDIATE_AFTER_FLIGHT、SAME_WINDOW_POST_FLIGHT与UNIFIED_SEQUENCE），R6 `sdkconfig.usb_airdrop_storage.defaults` 启用，叠加在已烧录的逐帧日志静默基线上。仅当服务器初始 SKE/SHD 已发出并处于post-flight阶段时，允许**六字节 CCS（TLS content type 0x14）**及随后**加密 Finished（outer type 0x16、TLS 1.2 AES-GCM，TCP payload 40..64 B；本轮实测记录45 B）**越过 `same_window_until_us` 立即用统一TX序号锁提交；普通纯ACK、HTTP响应、ServerHello/Certificate/SKE/SHD、应用数据仍走原同步窗口规则。CCS 后状态只允许紧接的 Finished 候选，Finished 成功提交后清除；新 ServerHello/初始化重置状态。每轮仅在 Finished 成功提交后输出一行 `AWDL-NETIF-FINAL-TX eth=.. raw=.. tcp_dst=.. outside_window=0|1 seq=..`，不插在CCS与Finished之间。
+- **解析/测试**：`awdl_tcp_meta_t` 增加 record type/version/payload length；纯C `awdl_tcp_classify_post_flight()` 状态分类只认CCS(0x14,6 B)和CCS后的Finished(0x16,0x0303,40..64 B)，避免把密文首字节偶然等于ServerKeyExchange类型的Finished误当未加密flight，也避免把96 B明文ServerHello当Finished。`test_awdl_tcp_meta` 增加CCS、加密Finished（密文首字节故意0x0c）、明文ServerHello96、application_data与状态重置边界。
+- **验证（未烧录）**：主机 `ctest` **18/18**；主E15与独立USB NCM在选项默认关闭时重建通过。R6候选 `firmware/build/esp32s3/usb_ncm_r6_finalimm/s3_bridge_usb_ncm.bin` **982,080 B**，sha256 `abcdd47f7ff1b86ca66be56259709efb8f96d05fa905d7d1c28d6a1b4ea3baa3`；sdkconfig确认 `FINAL_FLIGHT_IMMEDIATE=y`、`QUIET_FRAME_LOGS=y`、`FAILURE_SUMMARY=y`、随机实例未设、TLS_TRACE未设、UNIFIED_SEQUENCE/SAME_WINDOW/IMMEDIATE_AFTER_FLIGHT均开；新增两个状态标志各1 B `.bss`，诊断仍88 B、session1916 B。**当前板卡仍为已烧录静默候选981,600 B（sha256 59d5285f…f24cf2）；即时提交候选待用户再次确认后烧录COM4。**
+- **实验边界**：历史E6在非统一序号下立即发送未获客户端有效ACK，本轮已统一序号并严格限定记录/阶段后重测；窗口外空口是否被iPhone接收仍未知，不能预先宣称有效。若无效或导致ACK/HTTP回退应回退到静默基线；不混入并发、ECDSA或端口隔离。
+
 ## 2026-12-22 · R6 逐帧日志静默候选三轮实机对照：Discover200 在2/3轮出现，但 UI/Ask 仍0/3
 
 - **烧录/控制**：用户回复继续确认后经COM4烧录静默候选981,600 B（sha256 `59d5285f8fd75a354953547d4318a7697e5001a61453dfaabd35340061f24cf2`，APP `5fbf1e7`），esptool校验；固定实例`f85b1b920e78`，failure summary开，TLS_TRACE关，QUIET_FRAME_LOGS开。三轮RTS/POWERON冷启动各120 s（`logs/r6_quiet_round1/2/3_cold.log`），用户三轮均反馈未看到`s3bridge`、未发送；无panic/看门狗/ALLOC-FAIL。每轮`AWDL-NETIF-TX`、`AWDL-NETIF-TX-FAST`、`AWDL-TCP-RX`日志均0条（诊断基线同轮分别194/11/167条）；Echo/Advert各120/130/130与mDNS日志保留。

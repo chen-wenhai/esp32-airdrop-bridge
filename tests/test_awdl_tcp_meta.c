@@ -15,12 +15,12 @@ enum {
     FRAME_BYTES = 14 + 40 + 20,
 };
 
-static void build_frame(uint8_t frame[FRAME_BYTES + 16], size_t *length,
+static void build_frame(uint8_t frame[FRAME_BYTES + 1024], size_t *length,
                         uint16_t tcp_payload_len, const uint8_t *payload,
                         size_t payload_len, uint8_t tcp_flags,
                         uint16_t src_port, uint16_t dst_port)
 {
-    memset(frame, 0, FRAME_BYTES + 16);
+    memset(frame, 0, FRAME_BYTES + 1024);
     /* Ethernet: dst/src arbitrary, ethertype IPv6. */
     frame[12] = 0x86;
     frame[13] = 0xdd;
@@ -48,8 +48,8 @@ static void build_frame(uint8_t frame[FRAME_BYTES + 16], size_t *length,
 
 int main(void)
 {
-    uint8_t frame[FRAME_BYTES + 16];
-    uint8_t payload[16] = {0};
+    uint8_t frame[FRAME_BYTES + 1024];
+    uint8_t payload[1024] = {0};
     size_t length = 0;
     awdl_tcp_meta_t meta;
     memset(&meta, 0xA5, sizeof(meta));
@@ -64,6 +64,8 @@ int main(void)
     CHECK(meta.seq == 0x12345678U);
     CHECK(meta.flags == 0x10);
     CHECK(meta.handshake_type == 0);
+    CHECK(meta.record_type == 0);
+    CHECK(meta.tcp_payload_length == 0);
 
     // SYN has no payload as well; handshake classification remains zero.
     build_frame(frame, &length, 20, NULL, 0, 0x02, 8771, 50000);
@@ -96,6 +98,58 @@ int main(void)
     build_frame(frame, &length, 20 + 6, payload, 6, 0x18, 8771, 50003);
     CHECK(awdl_tcp_parse_frame(frame, length, &meta));
     CHECK(meta.handshake_type == 0);
+
+    // Post-flight CCS is exactly a six-byte type-0x14 record; it is the only
+    // record allowed before the encrypted Finished candidate.
+    const uint8_t ccs_payload[6] = {0x14, 0x03, 0x03, 0x00, 0x01, 0x01};
+    build_frame(frame, &length, 20 + 6, ccs_payload, 6, 0x18, 8771, 50010);
+    CHECK(awdl_tcp_parse_frame(frame, length, &meta));
+    CHECK(meta.record_type == 0x14);
+    CHECK(meta.record_version_major == 0x03 && meta.record_version_minor == 0x03);
+    CHECK(meta.tcp_payload_length == 6);
+    CHECK(meta.handshake_type == 0);
+    CHECK(awdl_tcp_classify_post_flight(&meta, false, false) == AWDL_POST_FLIGHT_CCS);
+    CHECK(awdl_tcp_classify_post_flight(&meta, true, false) == AWDL_POST_FLIGHT_NONE);
+    CHECK(awdl_tcp_classify_post_flight(&meta, false, true) == AWDL_POST_FLIGHT_NONE);
+    CHECK(awdl_tcp_classify_post_flight(NULL, false, false) == AWDL_POST_FLIGHT_NONE);
+
+    // After CCS, an encrypted Finished record has outer type 0x16 and a
+    // nonzero payload. Its first ciphertext byte can numerically equal a
+    // plaintext server-flight handshake type, so classification must use the
+    // CCS phase rather than trust handshake_type for this encrypted record.
+    memset(payload, 0, sizeof(payload));
+    payload[0] = 0x16;
+    payload[1] = 0x03;
+    payload[2] = 0x03;
+    payload[4] = 40;
+    payload[5] = 0x0c; // ciphertext byte, not a real ServerKeyExchange
+    build_frame(frame, &length, 20 + 45, payload, 45, 0x18, 8771, 50011);
+    CHECK(awdl_tcp_parse_frame(frame, length, &meta));
+    CHECK(meta.record_type == 0x16);
+    CHECK(meta.record_version_major == 0x03 && meta.record_version_minor == 0x03);
+    CHECK(meta.tcp_payload_length == 45);
+    CHECK(meta.handshake_type == 0x0c);
+    CHECK(awdl_tcp_classify_post_flight(&meta, false, false) == AWDL_POST_FLIGHT_NONE);
+    CHECK(awdl_tcp_classify_post_flight(&meta, true, false) == AWDL_POST_FLIGHT_FINISHED);
+    CHECK(awdl_tcp_classify_post_flight(&meta, true, true) == AWDL_POST_FLIGHT_NONE);
+
+    // Even with ccs_seen set, plaintext server-flight records outside the
+    // encrypted Finished size range and application data are not classified
+    // as final-flight candidates.
+    payload[0] = 0x16;
+    payload[1] = 0x03;
+    payload[2] = 0x03;
+    payload[5] = 0x0c;
+    build_frame(frame, &length, 20 + 96, payload, 96, 0x18, 8771, 50012);
+    CHECK(awdl_tcp_parse_frame(frame, length, &meta));
+    CHECK(meta.record_type == 0x16 && meta.tcp_payload_length == 96);
+    CHECK(awdl_tcp_classify_post_flight(&meta, true, false) == AWDL_POST_FLIGHT_NONE);
+    payload[0] = 0x17;
+    build_frame(frame, &length, 20 + 45, payload, 45, 0x18, 8771, 50013);
+    CHECK(awdl_tcp_parse_frame(frame, length, &meta));
+    CHECK(meta.record_type == 0x17 && meta.tcp_payload_length == 45);
+    CHECK(awdl_tcp_classify_post_flight(&meta, true, false) == AWDL_POST_FLIGHT_NONE);
+    CHECK(awdl_tcp_classify_post_flight(&meta, false, false) == AWDL_POST_FLIGHT_NONE);
 
     // Malformed/truncated frames are rejected without reading past bounds.
     build_frame(frame, &length, 20, NULL, 0, 0x10, 8771, 50004);

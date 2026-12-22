@@ -99,6 +99,10 @@ static uint8_t radio_raw_scratch[AWDL_DATA_FRAME_MAX];
 
 #if CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT
 static volatile bool fast_post_flight_active;
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE
+static volatile bool final_flight_ccs_seen;
+static volatile bool final_flight_finished_seen;
+#endif
 static uint16_t fast_wifi_sequence = 0x6000;
 static uint16_t fast_awdl_sequence = 0x7000;
 static uint8_t fast_radio_raw_scratch[AWDL_DATA_FRAME_MAX];
@@ -401,17 +405,33 @@ static bool fast_post_flight_transmit(const net_frame_t *frame, uint64_t trace_t
         info.src_port != CONFIG_BRIDGE_AIRDROP_PORT) {
         return false;
     }
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE
+    const awdl_post_flight_record_t final_record =
+        awdl_tcp_classify_post_flight(&info, final_flight_ccs_seen,
+                                      final_flight_finished_seen);
+    const bool immediate_final = final_record != AWDL_POST_FLIGHT_NONE;
+    const bool encrypted_finished_candidate =
+        final_record == AWDL_POST_FLIGHT_FINISHED;
+    const bool final_outside_window = trace_time_us >= same_window_until_us;
+#else
+    const bool encrypted_finished_candidate = false;
+#endif
     // SYN/SYN-ACK and the unencrypted server flight stay on the synchronized
     // BATCH path. Everything after the initial SKE/SHD is eligible.
     if ((info.flags & 0x02) != 0 ||
-        awdl_tcp_is_server_flight_handshake(info.handshake_type)) {
+        (awdl_tcp_is_server_flight_handshake(info.handshake_type) &&
+         !encrypted_finished_candidate)) {
         return false;
     }
 #if CONFIG_BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT
     // The usable peer window may already be over while crypto is still
     // computing. In that case return false so driver_transmit puts the frame
     // on the normal BATCH queue for the next synchronized window.
-    if (trace_time_us >= same_window_until_us) {
+    if (
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE
+        !immediate_final &&
+#endif
+        trace_time_us >= same_window_until_us) {
         return false;
     }
 #endif
@@ -419,7 +439,11 @@ static bool fast_post_flight_transmit(const net_frame_t *frame, uint64_t trace_t
     awdl_txseq_lock();
 #endif
 #if CONFIG_BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT
-    if ((uint64_t)esp_timer_get_time() >= same_window_until_us) {
+    if (
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE
+        !immediate_final &&
+#endif
+        (uint64_t)esp_timer_get_time() >= same_window_until_us) {
         awdl_txseq_unlock();
         return false;
     }
@@ -467,6 +491,19 @@ static bool fast_post_flight_transmit(const net_frame_t *frame, uint64_t trace_t
     } else {
         ++stats.tx_radio_failed;
     }
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE
+    if (result == ESP_OK && final_record == AWDL_POST_FLIGHT_CCS) {
+        final_flight_ccs_seen = true;
+    } else if (result == ESP_OK && final_record == AWDL_POST_FLIGHT_FINISHED) {
+        final_flight_finished_seen = true;
+        // Emit only after Finished has been submitted: a log between CCS and
+        // Finished could itself consume several milliseconds of the window.
+        ESP_LOGI(TAG, "AWDL-NETIF-FINAL-TX eth=%u raw=%u tcp_dst=%u outside_window=%u seq=%u",
+                 (unsigned)frame->length, (unsigned)raw_length,
+                 (unsigned)info.dst_port, final_outside_window ? 1u : 0u,
+                 (unsigned)info.seq);
+    }
+#endif
 #if !CONFIG_BRIDGE_AIRDROP_QUIET_FRAME_LOGS
     ESP_LOGI(TAG, "AWDL-NETIF-TX-FAST eth=%u raw=%u tcp_src=%u tcp_dst=%u flags=0x%02x "
                   "driver=%s ok=%lu failed=%lu",
@@ -539,8 +576,16 @@ size_t awdl_netif_flush_tx(const uint8_t self_mac[6], uint16_t *wifi_sequence,
         if (server_flight && !retransmission) {
             if (info.handshake_type == 0x02) {
                 fast_post_flight_active = false;
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE
+                final_flight_ccs_seen = false;
+                final_flight_finished_seen = false;
+#endif
             } else if (info.handshake_type == 0x0c || info.handshake_type == 0x0e) {
                 fast_post_flight_active = true;
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE
+                final_flight_ccs_seen = false;
+                final_flight_finished_seen = false;
+#endif
             }
         }
 #endif
@@ -625,6 +670,10 @@ esp_err_t awdl_netif_start(const uint8_t self_mac[6])
     flight_hold_until_us = 0;
 #if CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT
     fast_post_flight_active = false;
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE
+    final_flight_ccs_seen = false;
+    final_flight_finished_seen = false;
+#endif
     fast_wifi_sequence = 0x6000;
     fast_awdl_sequence = 0x7000;
 #endif
