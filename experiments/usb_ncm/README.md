@@ -56,7 +56,7 @@ idf.py -C experiments/usb_ncm -B $build -DSDKCONFIG="$build\sdkconfig" `
   "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.usb_airdrop_storage.defaults" build
 ```
 
-**当前已烧录的实机镜像**：R6首次端到端成功时使用内存优化组合固件 **984,864 B**（sha256 `82b9edda…c5c8e8`，app `11c68c4-dirty`）；其后稳定性第一轮先烧录随机实例候选981,040 B，再经用户确认关闭随机实例，当前COM4板卡为 **固定实例候选 981,024 B**，sha256 `2eee96df751f6a2ba56efda4a4633a6fc00b8e5cea4c66efb3495fe62628ac96`（app `7350110-dirty`，服务实例`f85b1b920e78`，trace关闭）。两者均经CH343 UART **COM4** 烧录哈希校验。TinyUSB接管原生USB后`COM5`消失；Windows 11枚举`Espressif Systems USB net`（以太网4，MAC `FA-5B-1B-92-0E-7B`）并取得`192.168.73.2/24`、网关`192.168.73.1`。普通USB NCM单项镜像仍以4 MiB Flash header构建（403,888 B），也注册下载provider但不含AirDrop Receiver。
+**当前已烧录的实机镜像**：R6首次端到端成功时使用内存优化组合固件 **984,864 B**（sha256 `82b9edda…c5c8e8`）；其后稳定性第一轮固定实例候选981,024 B（sha256 `2eee96df…62628ac96`）完成三轮对照；经用户确认当前COM4板卡已烧录 **握手失败摘要诊断候选 982,592 B**，sha256 `3b320bed7cd93676b8763e2636a4a035ece95f3f79dc72ec6e3007c5e1dc03e6`（启动APP `3689a28`，服务实例`f85b1b920e78`，trace关闭、failure summary开启）。镜像均经CH343 UART **COM4** 烧录哈希校验。TinyUSB接管原生USB后`COM5`消失；Windows 11枚举`Espressif Systems USB net`（以太网4，MAC `FA-5B-1B-92-0E-7B`）并取得`192.168.73.2/24`、网关`192.168.73.1`。普通USB NCM单项镜像仍以4 MiB Flash header构建（403,888 B），也注册下载provider但不含AirDrop Receiver。
 
 ### 文件从接收到下载的路径（已实机验证）
 
@@ -101,7 +101,7 @@ idf.py -C experiments/usb_ncm -B $build -DSDKCONFIG="$build\sdkconfig" `
 
 **随机实例候选（`usb_ncm_r6_round1`，981,040 B，sha256 `1feb86c6…504c809e`）**：实机第1轮首mDNS应答16.82 s、于71.46 s完成一次Discover200但无Ask/Upload，用户120 s内未见UI；第2轮设备随机实例变为`12e0a7622c17`，iPhone全程10次查询上一轮旧实例`e74d6e68aca2`、从未查询新实例，20条TLS结果18失败、无Discover200。**确认随机实例轮换会与iPhone缓存冲突，不能用于连续冷启动对照。**
 
-**固定实例候选（当前板卡）**：经用户确认将`sdkconfig.usb_airdrop_storage.defaults`的`CONFIG_BRIDGE_AIRDROP_RANDOM_SERVICE_ID`关闭，固定实例`f85b1b920e78`；新构建`usb_ncm_r6_round1_fixed`为 **981,024 B**，sha256 `2eee96df751f6a2ba56efda4a4633a6fc00b8e5cea4c66efb3495fe62628ac96`，APP `7350110-dirty`，sdkconfig确认随机实例未设置、TLS_TRACE未设置、短轮询开启、FREERTOS_HZ=1000、TinyUSB NTB 2×2048 B。主机`ctest`18/18；主E15与独立USB NCM重建通过。
+**固定实例候选（完成三轮对照的前一板卡镜像）**：经用户确认将`sdkconfig.usb_airdrop_storage.defaults`的`CONFIG_BRIDGE_AIRDROP_RANDOM_SERVICE_ID`关闭，固定实例`f85b1b920e78`；新构建`usb_ncm_r6_round1_fixed`为 **981,024 B**，sha256 `2eee96df751f6a2ba56efda4a4633a6fc00b8e5cea4c66efb3495fe62628ac96`，APP `7350110-dirty`，sdkconfig确认随机实例未设置、TLS_TRACE未设置、短轮询开启、FREERTOS_HZ=1000、TinyUSB NTB 2×2048 B。主机`ctest`18/18；主E15与独立USB NCM重建通过；其后已被诊断候选覆盖，见下节。
 
 | 固定实例冷启动120 s | 首mDNS应答 | Discover 200 | TLS_UP/失败 | Ask / Upload | 用户界面 |
 | --- | ---: | ---: | --- | --- | --- |
@@ -111,11 +111,14 @@ idf.py -C experiments/usb_ncm -B $build -DSDKCONFIG="$build\sdkconfig" `
 
 **fixed-r3成功细节**：启动heap158,284/min156,344/largest114,688 B；connection3于30.0728 s Discover200；connection4于48.913 s `/Ask`四级（header99、wire4419→4406、plist valid=1、200 body111）；connection5于57.272 s `AIRDROP-UPLOAD-WORKSPACE mode=compact body_limit=24576 dict=32768 free=132576 largest=77824`，58.338 s Upload `wire=5880→body5867`，58.895 s `STORAGE-FILE result=ok ... bytes=65536 sha256=f0a3…d7033 readback=ok`、`STORAGE-META result=ok offset=0x1ff000`、`AIRDROP-UPLOAD-STORAGE-OK files=2 bytes=65765`、`tls=1 status=0`。运行期最低heap66,244 B、最小largest81,920 B，无panic/看门狗/ALLOC-FAIL，日志中无TLS-TRACE输出。随后`/api/airdrop` available同摘要，curl下载65,536 B约0.209 s、哈希一致，`r6_s1_fixed_round3_download.log`记录`STORAGE-DOWNLOAD result=ok`。**固定实例三轮：UI可见2/3、Discover2002/3、完整发送1/3；可靠性未解决。** 成功轮比旧run54更快且运行期最低heap提高，但样本、缓存与重试历史不同，不能严格因果归因；失败轮仍有TLS建立后不发HTTP/握手失败。证书仍RSA-2048，端口隔离/ECDSA/BLE后续再做，M6/M7未通过。
 
-### 握手失败摘要诊断候选（2026-12-22，仅测试/构建，未烧录）
+### 握手失败摘要诊断实机首轮（2026-12-22，已烧录）
 
 逐连接复核显示：r1有服务器最后80/119 B出帧直到下一窗口才发送、同刻HTTP `-80 received=0`；r2旧连接无ClientHello占用到超时，新port53099的ClientHello已在43.194 s到达却到47.415 s旧连接释放后才获服务器响应（延迟约4.22 s）；r3成功轮同样有重传/跨窗。为不重开会阻塞UART的全量trace，新增默认关闭的 `CONFIG_BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY`，本组合defaults启用它：静态 `tls_failure_diag` 88 B `.bss`，只记阶段、耗时、收发调用/字节数、最近收发时刻、最近4个BIO记录类型和长度；仅在失败时输出一行 `AIRDROP-TLS-FAIL-SUMMARY ... stage=... last_tx=... last_rx=...`。`last_tx`可区分底层记录类型（例如handshake/CCS/alert），但一次调用不保证等于一条完整记录。
 
-诊断候选 `firmware/build/esp32s3/usb_ncm_r6_diag/s3_bridge_usb_ncm.bin` **982,592 B**，sha256 `3b320bed7cd93676b8763e2636a4a035ece95f3f79dc72ec6e3007c5e1dc03e6`，固定实例`f85b1b920e78`、随机实例关闭、TLS_TRACE关闭、FAILURE_SUMMARY开启；主机`ctest`18/18、主E15/独立USB NCM重建通过。**未烧录，当前COM4板卡仍为981,024 B固定实例候选。** 下一步先只烧录该诊断候选收集失败行，不叠加ECDSA/并发代码。非阻塞/并发方案对比（2槽协作状态机、worker tasks、抢占、ECDSA、端口隔离）及内存/风险详见 [R6握手失败诊断与并发评估](../../docs/r6-handshake-concurrency-evaluation.md)。
+诊断候选 `firmware/build/esp32s3/usb_ncm_r6_diag/s3_bridge_usb_ncm.bin` **982,592 B**，sha256 `3b320bed7cd93676b8763e2636a4a035ece95f3f79dc72ec6e3007c5e1dc03e6`，固定实例`f85b1b920e78`、随机实例关闭、TLS_TRACE关闭、FAILURE_SUMMARY开启；主机`ctest`18/18、主E15/独立USB NCM重建通过。**已经用户确认烧录COM4，为当前板卡镜像。** 首轮120 s冷启动 `r6_diag_round1_cold.log` 无panic/分配失败，用户未看到UI；18次TLS结果全失败，无Discover200：
+  - **7条TLS_UP后HTTP等待失败**：全部`tx=6/1433 rx=9/1622`，`last_tx=16:338,16:9,14:6,16:45`，服务器已生成ServerHello96+Certificate939+SKE338+SHD9+CCS6+Finished45；`http_ms`843/924/4095/926/846/1961/2012，`rx_age≈http_ms`显示握手后无HTTP数据。实际AWDL eth80/119 B最终flight在`TLS_UP`后约 **911–1008 ms** 才发出（下一周期），多个连接与客户端RST同轮。port51401：mbedTLS最后BIO提交后eth80/119 B直到17491.6 s才发出，同刻RST/HTTP -80。
+  - **握手阶段11条失败**：7条`tx=4/1382`（96+939+338+9）后无客户端有效CKE/Finished，2条`tx=2/1035`（96+939），2条`tx=rx=0`（其中一条满8.025 s后`-26624`，另一条约3.1 s -80）。
+  - 接收侧BIO记录按TCP/分片边界记录，`last_rx`内`01/06/44`等不是TLS类型；发送侧六次调用与完整flight对应清晰。**证据把首要瓶颈指向最终服务器flight跨下一AWDL周期与iPhone约1 s超时竞争；早期首flight失败与单会话无数据占位仍并存。** 下一轮优先单变量减少关键路径同步逐帧UART日志，保留失败摘要；并发/ECDSA/端口隔离分开验证。评估更新见 [R6握手失败诊断与并发评估](../../docs/r6-handshake-concurrency-evaluation.md)，M6/M7未通过。
 
 ### 后续硬件验证重点
 

@@ -1,11 +1,21 @@
 # 变更记录
 
+## 2026-12-22 · R6 诊断候选实机首轮：服务器最终 flight 跨窗与 iPhone 超时边界直接可见
+
+- **烧录/条件**：用户确认后经COM4烧录诊断候选982,592 B（sha256 `3b320bed…5e1dc03e6`，固定实例`f85b1b920e78`、TLS_TRACE关闭、FAILURE_SUMMARY开启），esptool校验。日志 `logs/r6_diag_round1_cold.log`，RTS冷启动120 s，用户反馈未看到`s3bridge`；无panic/看门狗/分配失败，但记录 **18次TLS结果全部失败**（7次TLS_UP后`-80`，10次握手`-80`、1次握手`-26624`），无Discover200/Ask/Upload。
+- **失败摘要（18条完整）**：
+  - **7条TLS_UP后HTTP等待失败**：全部 `tx=6/1433 rx=9/1622`，`last_tx=16:338,16:9,14:6,16:45`——mbedTLS实际已发送ServerHello96+Certificate939+ServerKeyExchange338+ServerHelloDone9+CCS6+Finished45。最后一条`last_rx`均为客户端CKE/Finished尾段且`rx_age_ms≈http_ms`，握手完成后直到关闭再无HTTP字节；HTTP等待843/924/4095/926/846/1961/2012 ms后`-80`。AWDL实际出帧定位：7条连接的服务器CCS/Finished（eth80/119 B）首次实际发出均在`TLS_UP`后约 **911–1008 ms**，多个连接（conn1/2/15/16）与客户端RST（flags0x14）同一轮到达；例port51401客户端126 B flight日志16459.4 s后mbedTLS完成，BIO已送CCS/Finished，但eth80/119 B到17491.6 s才经AWDL发出，同刻RST并HTTP `-80 received=0`。**证明问题不是未生成Finished，而是生成后在lwIP等待下一个AWDL窗口，空口到达落在iPhone等待/重传边界。**
+  - **7条握手停在服务器首4帧**（conn3/5/6/7/8/10/13）：`tx=4/1382`=96+939+338+9，`last_tx`无CCS/Finished；客户端仅发ClientHello总量1496 B（分段日志`16:5,01:1395,06:96`等），未发有效CKE/Finished。**2条仅发前2帧**（conn12/14：`tx=2/1035`=96+939，538/530 ms后`-80`）。**2条BIO完全无收发**（conn9 `tx=rx=0`约3.1 s后`-80`；conn11 `tx=rx=0`满8025 ms后`-26624`），说明单线程会话被无ClientHello连接占用/尚未把数据交给mbedTLS，队头阻塞仍存在。
+  - BIO边界记录类型为调用首字节/返回长度：发送调用边界较清晰（6次对应完整TLS flight）；接收可能按TCP到达分段，`01/06/44`等不是TLS content-type，Rx记录数组只作分片字节证据，不能把每项当完整TLS记录。已保留该限制。
+- **归因更新**：实证主链路为①服务器最终CCS/Finished提交后错过当前约65.5 ms可用AWDL窗口，只能下一周期（约0.91–1.01 s后）发送，与iPhone约1s超时/RST赛跑；②单连接死等仍会阻塞后续握手；③早期服务器4帧亦可能客户端未回CKE（2帧即失败等）。未能证明ECDSA签名耗时/全局fast-hold是当前首要根因，证书仍RSA-2048未改。关闭trace后日志仍逐帧输出`AWDL-NETIF-TX`与`AWDL-TCP-RX`（一次握手多行、115200 baud同步UART），这是可测的候选延迟放大源，但不能仅凭时间相关性作唯一因果结论。
+- **下一步建议（未实施）**：先用单变量实验降低握手关键路径上的同步UART逐帧日志（保留失败摘要与必要里程碑），观察BIO到eth80/119实际空口延迟是否缩短、能否在`same_window_until_us`内走上快路径；若仍跨窗，再在**统一序号**前提下评估最终flight立即发送或提前后续窗口，并与并发握手队列分开实验。ECDSA/端口隔离仍排后。**当前板卡已为诊断候选982,592 B；M6/M7仍未通过。**
+
 ## 2026-12-22 · R6 握手失败低开销摘要与非阻塞/并发方案评估（代码/测试/构建完成，未烧录）
 
 - **失败摘要诊断选项**：新增默认关闭的 `CONFIG_BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY`（主固件与`experiments/usb_ncm`独立Kconfig副本均定义），在`airdrop_tls.c`用每连接少量静态计数器记录阶段、时间、tx/rx调用与字节数、最后收发时刻及最近4次底层TLS记录首字节/长度；不设trace ring、不在尝试过程中输出。仅当握手失败或最终status非0时，在既有`AIRDROP-TLS-RESULT`后输出一行`AIRDROP-TLS-FAIL-SUMMARY ... stage=handshake|http_wait|upload|done ... last_tx=... last_rx=...`。`sdkconfig.usb_airdrop_storage.defaults` 已启用该项用于下一候选；`BRIDGE_AIRDROP_TLS_TRACE` 仍关闭，未改HTTP/storage/证书算法或并发模型。
 - **内存/开销**：ELF符号 `tls_failure_diag` 大小 **0x58=88 B `.bss`**；诊断候选比固定实例候选增加约1.57 KB代码/只读数据，无新增堆分配。记录类型是mbedTLS net BIO边界的首字节（如16 handshake、14 CCS、15 alert、17 application_data）及该次调用返回字节数，不直接当作解密明文或单条完整记录。
 - **并发方案评估**：新增 [R6 握手失败诊断与非阻塞/并发方案评估](docs/r6-handshake-concurrency-evaluation.md)，对照缩短超时、有界2槽单任务非阻塞状态机、双worker任务、监听队列抢占、ECDSA证书与端口隔离。当前日志证据优先指向单连接阻塞与跨窗/重传；推荐先仅烧录诊断候选确认客户端/服务器最后记录和停止点，再按证据实现2槽协作握手（共享只读cert/config可行性、运行时堆/I/O缓冲与最低66 KB余量须实测），之后才单变量ECDSA/端口隔离；不将并发或ECDSA写成已实现。
-- **验证（未烧录）**：主机 `ctest` **18/18**；诊断候选 `firmware/build/esp32s3/usb_ncm_r6_diag/s3_bridge_usb_ncm.bin` **982,592 B**，sha256 `3b320bed7cd93676b8763e2636a4a035ece95f3f79dc72ec6e3007c5e1dc03e6`，固定实例`f85b1b920e78`、随机实例关闭、TLS_TRACE关闭、TLS_FAILURE_SUMMARY开启；主E15重建904,096 B（sha256 `6cbe653237b535a1f1606460d5871ae34c17dd5d44e0d7b050582c981b5874ab`）、独立USB NCM 403,888 B（sha256 `4fab0e15a9b27f0f11b0781bdea4d3fed63ec9be8e688b21ac3f23ab17d1c2f7`）通过。**当前板卡仍是固定实例候选981,024 B（sha256 2eee96df…62628ac96），尚未烧录诊断候选；需用户再次确认后实机验证。**
+- **验证（编译后状态，随后已烧录）**：主机 `ctest` **18/18**；诊断候选 `firmware/build/esp32s3/usb_ncm_r6_diag/s3_bridge_usb_ncm.bin` **982,592 B**，sha256 `3b320bed7cd93676b8763e2636a4a035ece95f3f79dc72ec6e3007c5e1dc03e6`，固定实例`f85b1b920e78`、随机实例关闭、TLS_TRACE关闭、TLS_FAILURE_SUMMARY开启；主E15重建904,096 B（sha256 `6cbe653237b535a1f1606460d5871ae34c17dd5d44e0d7b050582c981b5874ab`）、独立USB NCM 403,888 B（sha256 `4fab0e15a9b27f0f11b0781bdea4d3fed63ec9be8e688b21ac3f23ab17d1c2f7`）通过。该条记录编译后状态时板卡仍为固定实例981,024 B；随后用户已确认烧录诊断候选，当前板卡与首轮结果见顶部。
 
 ## 2026-12-22 · R6 稳定性第一轮实机冷启动对照：固定实例 1/3 完整成功，可靠性未解决
 
@@ -20,7 +30,7 @@
 | fixed-r3 | 约30–60 s看到；发送成功 | 15.300 s | 30.073 s | TLS_UP 4次；Discover/Ask/Upload三连接均成功 | Ask四级48.913 s；Upload完成58.895 s | `logs/r6_s1_fixed_round3.log` |
 
 - **fixed-r3成功细节**：connection3于30.0728 s `/Discover`200；connection4于48.913 s完成 `/Ask`四级（header99、wire4419→decoded4406、plist valid=1、response111 B200）；connection5于57.2722 s日志 `AIRDROP-UPLOAD-WORKSPACE mode=compact body_limit=24576 dict=32768 free=132576 largest=77824`，58.3378 s `AIRDROP-UPLOAD-BODY wire=5880 body=5867`，随后 `STORAGE-FILE result=ok name="s3-bridge-demo.bin" bytes=65536 sha256=f0a3…d7033 readback=ok`、`STORAGE-META result=ok ... offset=0x1ff000`、`AIRDROP-UPLOAD-STORAGE-OK files=2 bytes=65765`、`tls=1 status=0`。该轮启动heap158,284/min156,344/largest114,688 B；运行期heap最低66,244 B、最大连续块最低81,920 B，无panic/看门狗/ALLOC-FAIL/TLS-TRACE输出。随后 `/api/airdrop` 返回available同摘要，curl下载65,536 B用时约0.209 s、SHA-256一致；`logs/r6_s1_fixed_round3_download.log`记录 `STORAGE-DOWNLOAD result=ok`。
-- **判定**：固定实例三轮中 **界面看到2/3、至少一次Discover200 2/3、完整发送成功1/3**；随机实例两轮因缓存混杂不计入固定实例成功率。第一轮代码把成功轮的发现/上传路径耗时显著缩短（对比旧优化镜像run54：Discover200 182.13 s→30.07 s，Upload完成215.24 s→58.89 s），且关闭trace后启动空闲堆150,504→158,296 B、上传期最低59,220→66,244 B；但样本仅一轮成功且存在缓存/连接顺序差异，**不能作严格因果归因，也明确没有解决可靠性/UI时延**。失败轮中已TLS建立却无HTTP或握手失败仍出现，说明只做ACK长度/超时/trace不足；下一步应基于fixed-r1/r2日志定位失败握手与连接接受顺序，再做端口状态隔离、ECDSA证书等单变量，并研究iPhone mDNS缓存/固定vs随机ID策略。当前板卡为该固定实例候选981,024 B，不再自称“净改善已证实”；M6/M7最终验收仍未通过。
+- **判定**：固定实例三轮中 **界面看到2/3、至少一次Discover200 2/3、完整发送成功1/3**；随机实例两轮因缓存混杂不计入固定实例成功率。第一轮代码把成功轮的发现/上传路径耗时显著缩短（对比旧优化镜像run54：Discover200 182.13 s→30.07 s，Upload完成215.24 s→58.89 s），且关闭trace后启动空闲堆150,504→158,296 B、上传期最低59,220→66,244 B；但样本仅一轮成功且存在缓存/连接顺序差异，**不能作严格因果归因，也明确没有解决可靠性/UI时延**。失败轮中已TLS建立却无HTTP或握手失败仍出现，说明只做ACK长度/超时/trace不足；下一步应基于fixed-r1/r2日志定位失败握手与连接接受顺序，再做端口状态隔离、ECDSA证书等单变量，并研究iPhone mDNS缓存/固定vs随机ID策略。该轮结束时板卡为该固定实例候选981,024 B（随后已换烧录诊断候选，见顶部），不再自称“净改善已证实”；M6/M7最终验收仍未通过。
 
 ## 2026-12-22 · R6 稳定性第一轮（代码/主机测试/三配置交叉编译完成，未烧录）
 

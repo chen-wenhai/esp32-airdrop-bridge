@@ -431,6 +431,17 @@
 - **归因判断**：①已证实随机实例轮换与iPhone旧缓存不一致会破坏连续试验，固定实例为必要控制；②r2的4.22 s延迟直接来自单连接顺序`accept→handle_connection`等待无响应旧连接，缩短超时只缓解；③多轮连接失败与服务器flight跨窗/重传后客户端不继续请求相符，RSA-2048签名与分窗策略仍可能是关键因素，但本轮trace关闭不能把某个具体帧/签名耗时确定为唯一根因；④全局`fast_post_flight_active`/`flight_hold_until_us`串扰尚无直接单变量证据，不能优先归因。第一轮改动可能降低单次等待与串口阻塞，但没有解决连接排队与跨窗握手可靠性。
 - **下一步建议（未实施）**：优先解决单连接队头阻塞（至少允许新ClientHello及时进入握手，如双会话/非阻塞多路状态机；或给出不牺牲成功率的短时快速淘汰策略并实测）；同时增加默认低开销、仅失败时输出的握手里程碑计数（不打印160行trace），以便确认r1最后80/119 B帧性质与Finished/ACK丢失点。ECDSA-P256实验证书可作为之后单变量，与端口隔离/排队策略分开验证；A5/BLE/随机实例继续隔离。上述优先级依据此批日志，仍待下一轮实验确认。
 
+## 2026-12-22 · R6 失败摘要诊断候选首轮（`r6_diag_round1_cold.log`，120 s，全失败）
+
+- **镜像/环境**：用户确认后COM4烧录 `firmware/build/esp32s3/usb_ncm_r6_diag/s3_bridge_usb_ncm.bin` 982,592 B，sha256 `3b320bed7cd93676b8763e2636a4a035ece95f3f79dc72ec6e3007c5e1dc03e6`，启动日志APP `3689a28`，固定实例`f85b1b920e78`、TLS_TRACE关闭、FAILURE_SUMMARY开启。RTS/POWERON冷启动120 s，用户未见`s3bridge`；无panic/看门狗/ALLOC-FAIL；mDNS应答有、18条TLS结果全部失败，无Discover200/Ask/Upload。
+- **7条 `TLS_UP` 后失败**（conn1/2/4/15/16/17/18，port51401/51402/51404/51417..51420）：摘要均 `stage=http_wait tls=1 status=-80 tx=6/1433 rx=9/1622`，`last_tx=16:338,16:9,14:6,16:45`，`last_rx`末段合计约51 B（分段/分片读取）。`http_ms`分别843/924/4095/926/846/1961/2012，`rx_age_ms`≈`http_ms+6`表示握手后无HTTP请求数据。服务器确实生成并BIO发出完整握手（96+939+338+9+6+45=1433 B）；实际AWDL `eth=80/119` 服务器CCS/Finished在`TLS_UP`后约923.9/1008.3/911.0/1003.6/926.9/938.9/942.9 ms才首次发出（下一周期），conn1/2/15/16等与客户端RST同轮；conn4首轮最终flight后客户端RST较晚但复传与错误同轮。port51401具体：客户端CKE/Finished126 B日志16459.4 s；mbedTLS完成/最后TX提交时`tx_age≈http_ms`；AWDL最后出帧17491.6 s（eth80+119），同刻接收RST flags0x14、HTTP `-80 received=0`、close_notify=-80。**证实最终flight在lwIP等下一窗口，与iPhone超时/RST临界竞争；不是服务器未产生Finished。**
+- **11条握手失败**：
+  - conn3/5/6/7/8/10/13：`tx=4/1382`=96+939+338+9，`rx=2~3 calls/1496 B`，最后tx无CCS/Finished；客户端只送到ClientHello总量（例如接收分段`16:5,01:1395,06:96`），未送有效CKE/flight。阶段handshake，状态全-80，持续约3.1–5.2 s。
+  - conn12/14：`tx=2/1035`=96+939，`rx=2~3/1496`，约538/530 ms后-80；服务器只发ServerHello+Certificate即失败。
+  - conn9：`tx=0/0 rx=0/0`，dur3.168 s后-80；conn11：`tx=0/0 rx=0/0`，dur8.025 s后-26624（握手超时）。两条均未让mbedTLS收发任何字节，说明新连接等待旧会话/无ClientHello占位。
+- **摘要边界**：`last_tx`六次明确对应完整握手及CCS/Finished类型/长度；`last_rx`按mbedTLS net BIO每次recv返回首字节与长度记录，TCP/record可拆成`16:5,01:1395,06:96`等，其中`01/06/44/ba…`是分片体内字节，不是TLS content-type。不能逐项当完整记录；TX边界更可靠。
+- **判断**：此轮无成功样本；主要直接证据是最终服务器flight跨AWDL周期的空口延迟与客户端超时竞争，其次单线程队头阻塞。RSA签名耗时/全局fast-hold串扰/证书算法未被本轮证明；115200同步逐帧日志（AWDL-NETIF-TX/ AWDL-TCP-RX等）可能放大关键路径延迟，应作为下一单变量候选；ECDSA与并发不能混在同一次先测。M6/M7仍未通过。
+
 ## 记录模板
 
 | 项目 | 记录 |

@@ -2,7 +2,7 @@
 
 目标：在 ESP32-S3 自有 AWDL 链路上为 iPhone Sender 的连接尝试提供 TCP 监听、TLS 1.2 自签实验会话，并逐层验证 `/Discover`、`/Ask`、`/Upload` 与文件接收。**本实验不使用、不伪造 Apple 身份、Apple 证书或 Apple 验证记录。** 截至 2026-12-22，匿名自签实验 profile 下的 E15 已实机走通单文件接收至 raw Flash 持久化与回读校验；**随后 R6 在同一板卡进一步完成 USB CDC-NCM/HTTP 与 Receiver 组合，实机完成一次 iPhone 上传→目录发布→Chrome 下载保存→重启复读闭环**（见 [USB NCM 实机说明](../usb_ncm/README.md)）。仍无文件系统/多文件/续传/下载锁，组合固件紧凑 encoded body 上限24 KiB，仅单轮成功，可靠取消/三次连续与最终验收未通过。
 
-> **当前板卡（2026-12-22，R6稳定性对照后）**：板卡当前为 **R6 稳定性第一轮固定实例候选** `usb_ncm_r6_round1_fixed`（981,024 B，sha256 `2eee96df…62628ac96`，固定实例`f85b1b920e78`，trace关闭、握手/请求超时8 s、纯ACK快路74 B）；此前R6内存优化首成功镜像984,864 B不再在板卡。原生USB为TinyUSB NCM，COM5不再存在，调试串口COM4。E15 storage（902,480 B）与Sender成功日志/镜像保留但不在板卡，恢复需另行确认。E1–E15/R6实验产物与日志保留；固定候选三轮冷启动仅1/3完整成功，UI/TLS稳定性未解决，M6/M7仍未通过。
+> **当前板卡（2026-12-22，R6诊断后）**：板卡当前为 **R6 握手失败摘要诊断候选** `firmware/build/esp32s3/usb_ncm_r6_diag/s3_bridge_usb_ncm.bin`（982,592 B，sha256 `3b320bed…5e1dc03e6`，固定实例`f85b1b920e78`、trace关闭、failure summary开启、握手/请求超时8 s、纯ACK快路74 B）。固定实例候选981,024 B与R6内存优化首成功镜像984,864 B不再在板卡。原生USB为TinyUSB NCM，COM5不再存在，调试串口COM4。E15 storage与Sender成功日志/镜像保留但不在板卡，恢复需另行确认。固定候选三轮冷启动仅1/3完整成功；诊断首轮18次TLS全失败，确认最终服务器CCS/Finished在TLS_UP后约0.9–1.0 s才实际发出并与RST同轮，另有多条握手停在首4帧/零收发，M6/M7仍未通过。
 
 ## 最新状态（E8–E15，截至 2026-12-22；优先于下文较早记录）
 

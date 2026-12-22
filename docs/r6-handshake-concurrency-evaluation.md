@@ -1,5 +1,7 @@
 # R6 握手失败诊断与非阻塞/并发方案评估（2026-12-22）
 
+> **实机更新（2026-12-22，首轮诊断候选）**：诊断候选982,592 B已经用户确认烧录，固定实例120 s冷启动全失败（`r6_diag_round1_cold.log`）：18次TLS结果，7次 `TLS_UP` 后HTTP失败、10次握手-80、1次握手-26624。7次TLS_UP的摘要均为 `tx=6/1433`，最后两帧 `14:6` CCS与`16:45` Finished，但AWDL实际eth80/119 B出帧在 `TLS_UP` 后约 **911–1008 ms** 才发生（下一周期），并与客户端RST同轮；握手后才收不到HTTP。另7次只有前4帧1382 B无后续客户端CKE/Finished，2次只前2帧1035 B，2次BIO完全无收发（含8 s `-26624`）。**因此下一步首要单变量改为减少关键路径上的同步UART逐帧日志并验证最终flight能否同一窗口快发；并发队头阻塞与ECDSA仍分开。** 证据细节见 [CHANGELOG](../CHANGELOG.md) 与 [实验日志](experiment-log.md)。
+
 ## 1. 目标与已知事实
 
 固定实例稳定性候选三轮 120 s 冷启动只有 1/3 完整发送成功。逐连接复核见 [实验日志](experiment-log.md) 的“固定实例失败轮逐连接复核”：
@@ -25,7 +27,7 @@ AIRDROP-TLS-FAIL-SUMMARY conn=.. port=.. tls=.. status=.. stage=handshake|http_w
 ```
 
 - `last_tx/last_rx` 的 type 是 mbedTLS net BIO 边界的底层记录首字节（如 `16` handshake、`14` ChangeCipherSpec、`15` alert、`17` application_data），length 是本次 net send/recv 返回字节数；不保证一次调用恰好等于单条记录，不能据此直接读出明文。
-- 诊断候选 `firmware/build/esp32s3/usb_ncm_r6_diag/s3_bridge_usb_ncm.bin` **982,592 B**，sha256 `3b320bed7cd93676b8763e2636a4a035ece95f3f79dc72ec6e3007c5e1dc03e6`，固定实例`f85b1b920e78`、随机实例关闭、trace关闭、failure summary开启；主机 `ctest`18/18，三配置交叉编译通过。**未烧录。**
+- 诊断候选 `firmware/build/esp32s3/usb_ncm_r6_diag/s3_bridge_usb_ncm.bin` **982,592 B**，sha256 `3b320bed7cd93676b8763e2636a4a035ece95f3f79dc72ec6e3007c5e1dc03e6`，固定实例`f85b1b920e78`、随机实例关闭、trace关闭、failure summary开启；主机 `ctest`18/18，三配置交叉编译通过。**随后经确认烧录；首轮失败摘要见顶部实机更新。**
 - 下一次实机应先只烧录该诊断候选（不叠加ECDSA/并发代码），记录失败连接的最后记录序列，重点确认：
   1. `r1`类型中 `TLS_UP` 后最后 `last_tx` 是否包含 `14/16` 服务器 CCS/Finished，及之后是否出现 `15` alert；
   2. 握手失败时客户端最后 `last_rx` 是 ClientHello、ClientKeyExchange/Finished 还是 alert；
@@ -57,6 +59,6 @@ AIRDROP-TLS-FAIL-SUMMARY conn=.. port=.. tls=.. status=.. stage=handshake|http_w
 
 ## 5. 当前状态
 
-- 板卡仍是固定实例候选981,024 B（无失败摘要、无ECDSA、无线程并发），已完成三轮但可靠性未解决。
-- 诊断候选982,592 B已编译、未烧录；需要用户再次明确确认后才能在COM4验证。
-- 本文为方案评估，不表示并发/ECDSA已实现或通过。M6/M7最终验收仍未通过。
+- 当前板卡为用户确认后烧录的诊断候选982,592 B（sha256 `3b320bed…5e1dc03e6`，固定实例、失败摘要开启）；首轮120 s全失败，摘要确认主要瓶颈为服务器最终flight跨下一AWDL周期与iPhone约1 s超时竞争，另有握手停在首4帧及无收发占位等形态。
+- 下一轮优先单变量：降低关键路径同步UART逐帧日志（保留失败摘要和少量阶段日志），并测最终CCS/Finished提交到空口发出的延迟是否缩短、能否在可用窗口内由fast path发出。若仍跨窗，再在统一序号前提下评估最终flight立即发送/窗口调度；有界2槽或单槽抢占解决队头阻塞，ECDSA作为单独变量后续再做。
+- 本文为方案评估/诊断后更新，不代表并发或ECDSA已实现或通过；M6/M7最终验收仍未通过。
