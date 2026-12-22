@@ -2,7 +2,9 @@
 
 > **实机更新（2026-12-22，首轮诊断候选）**：诊断候选982,592 B已经用户确认烧录，固定实例120 s冷启动全失败（`r6_diag_round1_cold.log`）：18次TLS结果，7次 `TLS_UP` 后HTTP失败、10次握手-80、1次握手-26624。7次TLS_UP的摘要均为 `tx=6/1433`，最后两帧 `14:6` CCS与`16:45` Finished，但AWDL实际eth80/119 B出帧在 `TLS_UP` 后约 **911–1008 ms** 才发生（下一周期），并与客户端RST同轮；握手后才收不到HTTP。另7次只有前4帧1382 B无后续客户端CKE/Finished，2次只前2帧1035 B，2次BIO完全无收发（含8 s `-26624`）。**因此下一步首要单变量改为减少关键路径上的同步UART逐帧日志并验证最终flight能否同一窗口快发；并发队头阻塞与ECDSA仍分开。** 证据细节见 [CHANGELOG](../CHANGELOG.md) 与 [实验日志](experiment-log.md)。
 >
-> **候选准备（同日，未烧录）**：`CONFIG_BRIDGE_AIRDROP_QUIET_FRAME_LOGS` 已实现，R6静默候选981,600 B（sha256 `59d5285f…f24cf2`，`firmware/build/esp32s3/usb_ncm_r6_quiet`），仅移除逐帧TX/TX-FAST/TCP-RX同步日志；当前板卡仍为诊断候选982,592 B，待确认烧录。
+> **候选准备（同日，烧录前记录）**：`CONFIG_BRIDGE_AIRDROP_QUIET_FRAME_LOGS` 已实现，R6静默候选981,600 B（sha256 `59d5285f…f24cf2`，`firmware/build/esp32s3/usb_ncm_r6_quiet`），仅移除逐帧TX/TX-FAST/TCP-RX同步日志；编译时板卡为诊断候选982,592 B，随后经确认烧录静默候选，结果见下条。
+>
+> **静默候选三轮实机（同日）**：用户确认后已烧录981,600 B/APP `5fbf1e7`，固定实例三轮120 s冷启动用户均未见UI、Ask/Upload均0、无异常；逐帧TX/TX-FAST/TCP-RX均0条。r1出3次Discover200、r2出4次、r3为0；三轮TLS结果16/19/24，失败摘要13/15/24，均保留`tx=6/1433`含`14:6,16:45`及应用层部分HTTP数据后-80/超时的形态。**不能把前两轮Discover200当作稳定修复；静默未解决UI/Ask。下一步建议在统一序号基础上单独试验最终服务器CCS/Finished立即提交（限定握手post-flight记录），历史E6独立序号失败需重测；ECDSA/并发仍分开。** 当前板卡已是静默候选981,600 B。
 
 ## 1. 目标与已知事实
 
@@ -61,6 +63,6 @@ AIRDROP-TLS-FAIL-SUMMARY conn=.. port=.. tls=.. status=.. stage=handshake|http_w
 
 ## 5. 当前状态
 
-- 当前板卡为用户确认后烧录的诊断候选982,592 B（sha256 `3b320bed…5e1dc03e6`，固定实例、失败摘要开启）；首轮120 s全失败，摘要确认主要瓶颈为服务器最终flight跨下一AWDL周期与iPhone约1 s超时竞争，另有握手停在首4帧及无收发占位等形态。
-- 下一轮优先单变量：降低关键路径同步UART逐帧日志（保留失败摘要和少量阶段日志），并测最终CCS/Finished提交到空口发出的延迟是否缩短、能否在可用窗口内由fast path发出。若仍跨窗，再在统一序号前提下评估最终flight立即发送/窗口调度；有界2槽或单槽抢占解决队头阻塞，ECDSA作为单独变量后续再做。
+- 当前板卡为用户确认后烧录的静默候选981,600 B（sha256 `59d5285f…f24cf2`，固定实例、失败摘要开启、逐帧日志静默开启）；三轮UI/Ask/Upload均0，Discover200为3/4/0次，r3 24次TLS全失败，确认静默不是稳定修复。
+- 下一轮优先在统一TX序号下单独验证：最终服务器CCS/Finished生成后立即提交空口，即使已过`same_window_until_us`，但仅限握手post-flight记录；需保留窗口内正常路径、不能用历史E6独立序号的阴性结果直接否定。并发握手队列与ECDSA继续分开。
 - 本文为方案评估/诊断后更新，不代表并发或ECDSA已实现或通过；M6/M7最终验收仍未通过。

@@ -1,5 +1,20 @@
 # 变更记录
 
+## 2026-12-22 · R6 逐帧日志静默候选三轮实机对照：Discover200 在2/3轮出现，但 UI/Ask 仍0/3
+
+- **烧录/控制**：用户回复继续确认后经COM4烧录静默候选981,600 B（sha256 `59d5285f8fd75a354953547d4318a7697e5001a61453dfaabd35340061f24cf2`，APP `5fbf1e7`），esptool校验；固定实例`f85b1b920e78`，failure summary开，TLS_TRACE关，QUIET_FRAME_LOGS开。三轮RTS/POWERON冷启动各120 s（`logs/r6_quiet_round1/2/3_cold.log`），用户三轮均反馈未看到`s3bridge`、未发送；无panic/看门狗/ALLOC-FAIL。每轮`AWDL-NETIF-TX`、`AWDL-NETIF-TX-FAST`、`AWDL-TCP-RX`日志均0条（诊断基线同轮分别194/11/167条）；Echo/Advert各120/130/130与mDNS日志保留。
+- **三轮结果**：
+
+| 轮次 | TLS结果 | TLS_UP成功/失败 | Discover200 | 用户 | Ask/Upload |
+| --- | --- | --- | --- | --- | --- |
+| quiet-r1 | 16：tls0 -80×6、-26624×2；tls1 status0×3、-80×4、-26624×1 | 8/5 | 3：86.820、101.510、111.990 s | 未见 | 0 |
+| quiet-r2 | 19：tls0 -80×8、-26624×1；tls1 status0×4、-80×4、-26624×2 | 10/6 | 4：77.385、103.608、114.105、119.322 s | 未见 | 0 |
+| quiet-r3 | 24：tls0 -80×15、-26624×4；tls1 status0=0、-80×5 | 5/5 | 0 | 未见 | 0 |
+
+- **摘要形态**：`AIRDROP-TLS-FAIL-SUMMARY`数量13/15/24；仍大量出现握手`tx=4/1382`后无CKE、`tx=2/1035`、`tx=0/0`（含8 s超时）。`TLS_UP`后HTTP等待失败仍为`tx=6/1433`且最后`last_tx`含`14:6,16:45`，`http_wait`失败时延约0.93–4.13 s或8.011 s超时；部分超时前服务器发送`15:31` alert。**新形态**：r1 conn4/r2 conn9等摘要`last_rx`出现`17:...` application_data，HTTP层记录`AIRDROP-HTTP-READ-ERR received=99 header=99 chunked=1 prefix="POST /Discover HTTP/1.1|User-Agent: AirDrop/1.0|"`后-80；另有部分收到application_data（例如123 B头片段）后`-26624`/`-80`。表示少数连接已走到部分HTTP数据，但Discover请求体未收齐，未进入Ask。
+- **判断**：静默候选使前两轮出现共7次Discover200（诊断基线首轮0次），但第3轮0次且三轮均无Ask/Upload/UI；样本仍小、iPhone重试/缓存状态未完全控制，**不能把Discover增加当作稳定因果修复**。日志静默不是充分修复；主要矛盾仍在最终服务器CCS/Finished的发送时机及随后请求传输窗口。当前板卡为该静默候选981,600 B，继续保留为已测基线；M6/M7未通过。
+- **下一步建议**：在统一TX序号（当前已启用）的R6基线上做单变量实验，仅允许**服务器握手post-flight的CCS/Finished**在生成时立即提交，即使已过`same_window_until_us`；历史E6立即发送失败使用独立序号，需以统一序号重测。必须限定记录/阶段，不能把HTTP应答或普通ACK也无条件移出同步窗口，并保留mDNS/失败摘要以观测iPhone是否ACK及是否进入HTTP。并发队列/ECDSA另列，不混入。候选尚未实现。
+
 ## 2026-12-22 · R6 关键路径逐帧UART日志静默候选（代码/测试/构建完成，未烧录）
 
 - **单变量改动**：新增默认关闭的 `CONFIG_BRIDGE_AIRDROP_QUIET_FRAME_LOGS`（主与USB实验Kconfig），仅条件编译包裹 `AWDL-NETIF-TX`、`AWDL-NETIF-TX-FAST` 和 `AWDL-TCP-RX` 三条逐帧同步 UART Info 日志；对应解析变量仅在日志开启时计算。**保留** `AIRDROP-TLS-FAIL-SUMMARY`、TLS/HTTP结果与里程碑、错误日志、每次窗口的 Echo/Advertisement 以及 mDNS 日志。R6 `sdkconfig.usb_airdrop_storage.defaults` 启用。不改帧内容、收发路径、序号、窗口、超时、证书、队列或存储。

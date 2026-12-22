@@ -442,6 +442,15 @@
 - **摘要边界**：`last_tx`六次明确对应完整握手及CCS/Finished类型/长度；`last_rx`按mbedTLS net BIO每次recv返回首字节与长度记录，TCP/record可拆成`16:5,01:1395,06:96`等，其中`01/06/44/ba…`是分片体内字节，不是TLS content-type。不能逐项当完整记录；TX边界更可靠。
 - **判断**：此轮无成功样本；主要直接证据是最终服务器flight跨AWDL周期的空口延迟与客户端超时竞争，其次单线程队头阻塞。RSA签名耗时/全局fast-hold串扰/证书算法未被本轮证明；115200同步逐帧日志（AWDL-NETIF-TX/ AWDL-TCP-RX等）可能放大关键路径延迟，应作为下一单变量候选；ECDSA与并发不能混在同一次先测。M6/M7仍未通过。
 
+## 2026-12-22 · R6 逐帧日志静默候选三轮冷启动（Discover200 2/3轮出现，UI/Ask 0/3）
+
+- **镜像/条件**：用户确认后COM4烧录 `firmware/build/esp32s3/usb_ncm_r6_quiet/s3_bridge_usb_ncm.bin` 981,600 B，sha256 `59d5285f8fd75a354953547d4318a7697e5001a61453dfaabd35340061f24cf2`，APP `5fbf1e7`；固定实例`f85b1b920e78`、QUIET_FRAME_LOGS开、FAILURE_SUMMARY开、TLS_TRACE关。三轮RTS冷启动120 s：用户均未看到`s3bridge`，未发送；无panic/看门狗/ALLOC-FAIL。启动heap约158,212 B，运行样本min_heap低至125,728 B。
+- **日志开销对照**：静默三轮 `AWDL-NETIF-TX eth=`、`AWDL-NETIF-TX-FAST`、`AWDL-TCP-RX`均为0条（诊断基线194/11/167条）；`AWDL-ECHO-TX`/`AWDL-ADVERT-TX`仍约各120–130条，mDNS应答保留，失败摘要保留。
+- **quiet-round1（`r6_quiet_round1_cold.log`，16条TLS结果）**：tls0 -80×6、-26624×2；tls1 status0×3、-80×4、-26624×1。3次Discover200：86.8201、101.5097、111.9900 s；无Ask/Upload。失败摘要13：握手4帧1382×4、2帧1035×1、0/0×2，TLS_UP后http_wait失败5。conn8 `TLS_UP`后http_wait971 ms、-80、rx8/1622无HTTP；conn4/11/16收到部分HTTP头（`HTTP-READ-ERR received=99 header=99 chunked=1`，前缀`POST /Discover HTTP/1.1|User-Agent: AirDrop/1.0|`）后-80/-26624；conn9 rx12/3150含`17` application_data片段，8 s超时前服务器发送`15:31` alert，`tx=7/1464`。
+- **quiet-round2（`r6_quiet_round2_cold.log`，19条TLS结果）**：tls0 -80×8、-26624×1；tls1 status0×4、-80×4、-26624×2。4次Discover200：77.3849、103.6079、114.1050、119.3224 s；无Ask/Upload。摘要15：握手4帧×5、2帧×1、0/0×1，TLS_UP后http_wait×6；conn3纯握手后0.933 s -80；conn7/10收到99 B Discover头后-80；conn6/12收到application_data片段（例如123 B）后8 s -26624并发出`15:31` alert；conn9收到更多app data后约2 s -80。
+- **quiet-round3（`r6_quiet_round3_cold.log`，24条TLS结果）**：tls0 -80×15、-26624×4；tls1 -80×5、无status0；Discover200=0，无Ask/Upload。摘要24：大量握手4帧/2帧/零收发；5条TLS_UP均在http_wait约0.9–4.1 s失败，其中conn24收到部分app data（`last_rx`含`17`片段）后-80；未见`15` alert在conn24摘要最后4。该轮更像iPhone密集重试/连接排队，UI未出现。
+- **综合**：静默候选前两轮出现7次Discover200，比诊断基线单轮0次多，且出现收到99 B Discover头/部分application_data的更靠后形态；但第三轮完全0次、三轮UI/Ask/Upload均0。`TLS_UP`后失败仍全部显示服务器`tx=6/1433`含`14:6,16:45`而客户端未给完整后续请求。**结论：没有足够证据把日志静默定为稳定改善；不能宣布根因/可靠性解决。** 下一步应在当前统一序号基础上单独验证最终服务器CCS/Finished的即时空口提交（限定握手post-flight记录，历史E6非统一序号失败需重测），不能把HTTP应答/普通ACK一并移出窗口。并发队列/ECDSA继续分开。
+
 ## 记录模板
 
 | 项目 | 记录 |
