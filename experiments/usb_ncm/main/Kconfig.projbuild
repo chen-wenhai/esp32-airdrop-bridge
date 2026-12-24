@@ -240,6 +240,18 @@ config BRIDGE_AIRDROP_QUIET_FRAME_LOGS
     bool "Suppress synchronous per-frame AWDL TCP TX/RX UART logs"
     default n
 
+config BRIDGE_AIRDROP_TLS_PREEMPT_SILENCE_MS
+    int "Active-handshake silence before newest-ClientHello preemption (ms)"
+    depends on BRIDGE_AIRDROP_TLS_SINGLE_ACTIVE_PREEMPT
+    range 500 10000
+    default 1200
+    help
+        A newer readable pending socket preempts the active handshake only
+        after this much select-observed silence on the active socket. ESP32Drop
+        uses 1200 ms; our per-peer AWDL window alignment can require two
+        ~1.05 s cycles between accept and the client's response, so 2500-3000
+        ms is tested as a single-variable candidate.
+
 config BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE
     bool "Submit server post-flight CCS and encrypted Finished immediately outside window"
     default n

@@ -1,5 +1,15 @@
 # 变更记录
 
+## 2026-12-24 · 抢占阈值 A/B：1200→3000ms 单变量三轮，0 抢占、3/3 完整成功；仍偶发首握手2.2s
+
+- **改动**：新增 Kconfig `BRIDGE_AIRDROP_TLS_PREEMPT_SILENCE_MS`（int，范围500–10000，默认1200，依赖SINGLE_ACTIVE_PREEMPT；`firmware/main/Kconfig.projbuild` 与 `experiments/usb_ncm/main/Kconfig.projbuild` 同步），`PREEMPT_ACTIVE_SILENCE_US = CONFIG_BRIDGE_AIRDROP_TLS_PREEMPT_SILENCE_MS * 1000`。新 overlay `experiments/usb_ncm/sdkconfig.usb_r6_psram_opt_preempt3s.defaults` 仅覆写该值3000。候选 `usb_ncm_r6_psram_preempt3s_candidate`：997,904 B，sha256 `64e30a2ae568e1a19303db2cb2d2bca744bee5943bd30754df822045a9c38bd5`；启动日志 `AIRDROP-TLS-SELECT ... preempt_silence_ms=3000 ...`。主机ctest 20/20。
+- **与基线对照**：优化后PSRAM大文件基线（1200ms）单轮 `logs/r6_psram_opt_round1.log` 有1次抢占、3条失败摘要（conn1被抢占/超时、conn2 TLS_UP后无HTTP），到第3条连接才成功，首成功Discover200约在首查询后7.56s；成功主连接accept→200=1.19s。3000ms候选在 `logs/r6_preempt3s_round1.log` / `round2.log` / `round3.log` 三轮75s实机（用户实际操作iPhone，选中发送小文件）中：**PREEMPT=0/0/0，端到端Discover/Ask/Upload/STORAGE全成功3/3，无panic/WDT/ALLOC-FAIL**。
+- **轮次数据**：
+  - r1：`ADOPT=5/TLS_UP=5/HTTP200=4`、失败摘要0。首查询39.196549→首个Discover200 45.484757=**6.288s**（accept42.337960→TLS_UP44.532172=2.194s→首字节45.482704→200 45.484757，accept→200=3.147s）；后续Discover accept46.557982→20048.649815=2.092s，另有快速连接accept63.592957→20063.670655=77.7ms；Ask accept65.427322→20066.472724=1.045s；Upload accept66.608560→响应68.418831=1.810s；`AIRDROP-UPLOAD-WORKSPACE mode=psram body_limit=4194304 largest_internal=55296`；`UPLOAD-STORAGE-OK`；启动heap8,462,828/min8,461,128/largest_internal59,392 B，末次heap8,463,944/min4,122,852/largest57,344 B。
+  - r2：`ADOPT=3/TLS_UP=3/HTTP200=2`、失败摘要0。首查询11.569639→Discover20014.750181=**3.181s**；accept12.625548→TLS_UP13.070078(0.445s)→首字节14.748188(1.678s)→20014.750181，accept→200=2.125s；Ask accept15.990528→20017.044308=1.054s；Upload accept17.828257→响应18.676381=0.848s；`UPLOAD-STORAGE-OK`；启动/末次 largest_internal=59,392 B（upload期间51,200）。
+  - r3：`ADOPT=4/TLS_UP=3/HTTP200=2`、失败摘要1：conn2竞速副连接 `status=-80 handshake_error dur_ms=1553 tx=4/656 rx=2/1496`（非抢占）；主链成功。首查询7.958009→Discover20011.113643=**3.156s**；accept8.999009→TLS_UP10.187614(1.189s)→首字节11.111129(0.924s)→20011.113643，accept→200=2.115s；Ask accept13.252760→20015.317318=2.065s；Upload accept15.570082→响应17.044234=1.474s；`UPLOAD-STORAGE-OK`；启动largest_internal59,392 B，upload期间53,248 B。
+- **结论**：把阈值从1200提高到3000后，三轮均未发生主动抢占误杀，3/3端到端成功，失败摘要仅r3一条副连接-80；该改动低风险保留。**但阈值只能避免错误抢占，不能消除首握手2.19s/HTTP等待0.95s这类窗口对齐时延**（r1首查询→Discover仍6.29s）；成功主连接accept→Discover200仍在1.19–2.12s。当前COM4为该3000ms候选。若继续压首目标时延，下一步应针对窗口对齐（accept在窗口尾/间隙→服务器flight顺延下一窗）或让空闲active等待覆盖两个窗口周期，而不是继续加大阈值。
+
 ## 2026-12-24 · 大文件低影响优化：HTTP/TLS控制缓冲移入PSRAM，内部最大连续块恢复59,392B；大文件仍成功
 
 - **问题量化**：启用PSRAM+TLS 16KiB后内部最大连续块从txdrain基线59,392 B降到43,008 B；16KiB TLS记录本身只在Upload阶段使用，但占用的内部RAM会影响整个固件余量。`request_buffer[16KiB]` 与 `decoded_body[8KiB]` 原本是内部BSS常驻CPU缓冲。

@@ -364,6 +364,15 @@ config BRIDGE_AIRDROP_TLS_SINGLE_ACTIVE_PREEMPT
         Use one active mbedTLS session and preempt handshaking active socket
         when a newer pending ClientHello becomes readable.
 
+config BRIDGE_AIRDROP_TLS_PREEMPT_SILENCE_MS
+    int "Active-handshake silence before newest-ClientHello preemption (ms)"
+    depends on BRIDGE_AIRDROP_TLS_SINGLE_ACTIVE_PREEMPT
+    range 500 10000
+    default 1200
+    help
+        A newer readable pending socket preempts the active handshake only
+        after this much select-observed silence on the active socket.
+
 config BRIDGE_AIRDROP_QUIET_FRAME_LOGS
     bool "R6: suppress synchronous per-frame AWDL TCP TX/RX UART logs"
     default n

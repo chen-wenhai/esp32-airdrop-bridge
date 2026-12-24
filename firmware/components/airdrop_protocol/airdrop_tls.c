@@ -1687,7 +1687,7 @@ static void dual_slot_close(void *context, unsigned slot_index, int conn_id,
  */
 enum {
     PREEMPT_PENDING_MAX = 12,
-    PREEMPT_ACTIVE_SILENCE_US = 1200000,
+    PREEMPT_ACTIVE_SILENCE_US = CONFIG_BRIDGE_AIRDROP_TLS_PREEMPT_SILENCE_MS * 1000,
     PREEMPT_SELECT_TICK_US = 100000,
 };
 typedef struct {

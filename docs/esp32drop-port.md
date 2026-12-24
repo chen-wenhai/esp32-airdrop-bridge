@@ -305,6 +305,20 @@ sha256 `B7CEC91D…D6E9C`，`logs/r6_esp32drop_txdrain_round1.log`）：
 - 当前候选997,904 B / `FB65F1B5…4946`。后续若要继续压早段时延，建议只调抢占阈值
   （1200ms→2500–3000ms）或关闭主动抢占做A/B，不再增加内部RAM占用。
 
+### 4.5 抢占阈值 A/B：1200 → 3000 ms（2026-12-24）
+
+- 新增 Kconfig `BRIDGE_AIRDROP_TLS_PREEMPT_SILENCE_MS`（默认1200），overlay
+  `sdkconfig.usb_r6_psram_opt_preempt3s.defaults` 只改3000；候选
+  `usb_ncm_r6_psram_preempt3s_candidate` 997,904 B / `64E30A2A…8BD5`。
+- 三轮实机 `logs/r6_preempt3s_round1.log` / `round2.log` / `round3.log`：
+  **PREEMPT=0/0/0，Discover/Ask/Upload/STORAGE 3/3成功**，无panic/WDT/ALLOC-FAIL；
+  r1/r2失败摘要0，r3仅1条副连接 `-80`（非抢占）。
+- 首查询→Discover200：**6.288 / 3.181 / 3.156 s**；成功主连接accept→200：
+  3.147 / 2.125 / 2.115 s（r1首连握手2.194s+HTTP等待0.95s）。阈值消除了抢占误杀，
+  但窗口对齐导致的首握手长时延仍存在；首成功Discover不在每轮都≤5s。
+- 运行期内部最大块保持59,392 B，upload期间51,200–55,296 B，PSRAM工作区正常。
+- 结论：保留3000ms候选（当前COM4）；下一瓶颈是窗口对齐/首握手，不是阈值。
+
 ## 5. 实机验证步骤与首轮结果
 
 1. 首轮 `usb_ncm_r6_esp32drop_candidate` 已烧录，启动采集实际看到：

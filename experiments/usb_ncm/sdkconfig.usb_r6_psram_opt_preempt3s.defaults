@@ -1,0 +1,4 @@
+# Single-variable latency trial on the optimized PSRAM large-file candidate:
+# keep all PSRAM/storage/TLS16K settings and only raise the active-handshake
+# silence threshold before newest-ClientHello preemption from 1200 to 3000 ms.
+CONFIG_BRIDGE_AIRDROP_TLS_PREEMPT_SILENCE_MS=3000
