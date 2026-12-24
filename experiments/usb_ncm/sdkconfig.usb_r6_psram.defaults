@@ -1,0 +1,13 @@
+# PSRAM hardware probe + large-file route, layered on the frozen txdrain
+# defaults. Board: ESP32-S3 N16R8-class module with 8 MB embedded octal PSRAM
+# (AP_3v3 per esptool). PSRAM is exposed only via heap_caps_*(MALLOC_CAP_SPIRAM);
+# standard malloc() stays internal so existing internal-RAM paths are unchanged.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_TYPE_AUTO=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_USE_CAPS_ALLOC=y
+# Boot safely without PSRAM if the mode/type probe is wrong; startup logs will
+# show whether 8 MB was actually detected.
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+CONFIG_SPIRAM_MEMTEST=y

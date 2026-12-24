@@ -220,6 +220,12 @@ void app_main(void)
                  (unsigned)esp_get_minimum_free_heap_size(),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL |
                                                             MALLOC_CAP_8BIT));
+#if CONFIG_SPIRAM
+        ESP_LOGI(TAG, "psram total=%u B free=%u B largest=%u B",
+                 (unsigned)heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+#endif
     }
 #endif
 }

@@ -1,5 +1,23 @@
 # 变更记录
 
+## 2026-12-24 · 大文件里程碑：8MB PSRAM 启用、Upload 工作区迁移 PSRAM、12MiB storage；实机接收 1,016,681 B JPG，USB 下载 SHA-256 一致
+
+- **基线冻结**：`302a976d8d1a60ffa12ca8eaabc29526ed784d83` 提交 txdrain 稳定基线及全部文档/实验配置（失败实验默认关闭）。
+- **PSRAM 硬件验证**：新增 overlay `experiments/usb_ncm/sdkconfig.usb_r6_psram.defaults`（`SPIRAM=y`、OCT、80MHz、`SPIRAM_USE_CAPS_ALLOC=y`、IGNORE_NOTFOUND+MEMTEST），构建 `usb_ncm_r6_txdrain_psram_candidate`（先探针996,528 B/EEB8…，后含上传迁移997,264 B/112A5735…）。启动日志 `logs/r6_txdrain_psram_boot10.log`：`octal_psram vendor id 0x0d (AP)`、`density 0x03 (64 Mbit)`、`Found 8MB PSRAM device`、`Speed: 80MHz`、`SPI SRAM memory test OK`、`Adding pool of 8192K`；启动后 `psram total=8,388,608 free=8,385,432 largest=8,257,536 B`。启用PSRAM后内部最大连续块从59,392降到51,200 B，因此 upload 工作区必须离开 internal。
+- **Upload 迁移 PSRAM**：`airdrop_tls.c serve_upload()` 在 `CONFIG_SPIRAM` 下优先 `heap_caps_malloc(4,194,304 + 32,768, MALLOC_CAP_SPIRAM)`，日志 `AIRDROP-UPLOAD-WORKSPACE mode=psram body_limit=4194304 dict=32768`；不足时回退原 internal compact 路径，释放统一用 `heap_caps_free`。`airdrop_storage.c` 的 flash 写入/PSA哈希改用512B内部RAM bounce buffer，避免依赖PSRAM直接SPI DMA语义。PSRAM候选75s实机 `logs/r6_txdrain_psram_round1.log`：3连接全成功、0失败摘要、`mode=psram body_limit=4194304`、`UPLOAD-BODY wire=5907 body=5894`、`STORAGE-FILE ok 65536/f0a3…d7033 readback=ok`、`UPLOAD-STORAGE-OK`；证明PSRAM工作区可用于真实Upload。
+- **扩大storage分区**：新增 `firmware/partitions_16mb_large.csv`：nvs/phy/factory不变，`storage` 从 `0x200000..0x400000`(2MiB) 扩为 `0x200000..0xE00000`(**12MiB**, size0xC00000)，元数据仍在最后4KiB（新偏移0xBFF000）；overlay `sdkconfig.usb_r6_psram_large.defaults` 指用该分区表。`TLS_STREAM_MAX_OUTPUT_BYTES` 从128KiB提高到8MiB（只是策略上限，实际流式写Flash）。
+- **大文件故障定位与修复**：
+  - 首次大文件上传（`logs/r6_txdrain_psram_large_round1.log`）：`AIRDROP-UPLOAD-WORKSPACE mode=psram` 后立刻 `status=-135`（PSA_ERROR_INVALID_ARGUMENT / MBEDTLS_ERR_SSL_BAD_INPUT_DATA）。定位为 `CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=8192` 容不下来自iPhone的16KiB TLS记录；在 `usb_r6_psram_large.defaults` 中恢复 **IN_CONTENT_LEN=16384**（OUT仍4096）。重建候选后大文件读取不再报-135。
+  - 第二次（`round2.log`）：收到约857,538 wire bytes后用尽旧30s上传超时 `status=-26624`；实测链路约28KB/s。将 `TLS_UPLOAD_TIMEOUT_MS` 提高为 **300,000ms**，并增加 `AIRDROP-UPLOAD-TIMEOUT wire/body/phase` 与 `AIRDROP-UPLOAD-READ-ERR` 诊断。
+- **实机大文件完整成功（`logs/r6_txdrain_psram_large_round4.log`，240s采集，当前板卡候选 `usb_ncm_r6_txdrain_psram_large_candidate` 997,584 B sha256 `4773c75cdb538562945b48214c03efc57af04f13093c4cfd15db7cbb1944335c`）**：
+  - `ADOPT=4/TLS_UP=3/HTTP200=2`，主链 Discover200/Ask200/Upload全成功；有1条竞速副连接握手失败 `-29312`，无抢占/panic/WDT/ALLOC-FAIL。
+  - `/Discover` accept12.216962→TLS_UP14.415594→200 15.361792（accept→200 3.1448s）；`/Ask` accept18.484065→20019.759777（1.2757s）。
+  - `/Upload` accept20.630950→TLS_UP20.769745→首字节20.805093；`AIRDROP-UPLOAD-WORKSPACE mode=psram body_limit=4194304 dict=32768`；**`AIRDROP-UPLOAD-BODY content_type="application/x-dvzip" chunked=1 wire=853819 body=853691`**；总Upload accept→响应 **34.136s**。
+  - `STORAGE-INIT label=storage offset=0x200000 size=12582912 sector=4096`；`STORAGE-META invalidated offset=0xBFF000`；**`STORAGE-FILE-START name="IMG_2604.JPG" declared=1016681 erase=1019904`**；**`STORAGE-FILE result=ok name="IMG_2604.JPG" bytes=1016681 sha256=49a1d3ad3b326f1c9f1854d8da3eb28f7ace45ac38a18edd9cca38c548829155 readback=ok`**；`STORAGE-META result=ok ... offset=0xBFF000`；`AIRDROP-UPLOAD-STORAGE-OK files=2 bytes=1018376`。
+  - **USB HTTP 验证**：`GET /api/airdrop` HTTP200 返回 `available=true,name=IMG_2604.JPG,size=1016681,sha256=49a1…9155`；`GET /airdrop-download` HTTP200 下载1,016,681 B（2.41s），SHA-256 `49a1d3ad3b326f1c9f1854d8da3eb28f7ace45ac38a18edd9cca38c548829155` 与设备目录/源一致（临时文件 `.ref/airdrop_large_downloaded.jpg`）。
+  - 内存：启动 `heap=8,471,048`（含PSRAM）/`min_heap=8,467,720`/`largest_internal=43,008 B`；结束 `heap=8,472,520`/`min_heap=4,127,292`（下载后仍如此，曾分配4MB PSRAM工作区）`/largest_internal=43,008 B`，`psram total=8,388,608 largest=8,257,536`，无分配失败。
+- **限制**：PSRAM body上限4MiB（压缩后的DVZIP body）；decoded CPIO策略上限8MiB；raw storage数据容量约12MiB-4KiB；吞吐约28KB/s，1MB照片上传约34s；仍单文件/最近一次目录、无多文件列表/续传/取消；16KiB TLS IN使 idle largest_internal仅约43KB。多文件/更大文件/PSRAM稳定性轮留后续。
+
 ## 2026-12-24 · 基线复测通过；AP/system-seq 单开关实机仍退化并回退 txdrain 稳定版
 
 - **txdrain 基线复测**（同一板卡/候选，75s，日志 `logs/r6_txdrain_baseline_recheck.log`）：`ADOPT=3/TLS_UP=3/HTTP200=2`，无线下失败摘要0、抢占0、ALLOC-FAIL0，无panic/WDT；Discover accept34.611958→TLS_UP35.039302（0.427s）→首字节35.680757→200响应35.682631（accept→200=1.0707s）；Ask accept36.684008→200 37.745289=1.0613s；Upload accept37.933232→响应39.381961=1.4487s；`STORAGE-FILE result=ok 65536/f0a3…d7033 readback=ok`、`AIRDROP-UPLOAD-STORAGE-OK`；启动heap101,056/min99,364/largest59,392，末次min_heap33,368/largest59,392。用户操作对应查询33.572208→Discover200 35.682631=2.1104s（首个12.572s查询为未进入连接的干扰/缓存查询）。**证明环境未漂移，退化来自前两版代码改动。**

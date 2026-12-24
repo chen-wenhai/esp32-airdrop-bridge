@@ -1,0 +1,9 @@
+# 16 MB Flash layout for PSRAM large-file experiments.
+# NVS/PHY/factory offsets are unchanged from partitions.csv; the raw storage
+# slot grows from 2 MiB to 12 MiB (0x200000..0xE00000), using the spare space
+# beyond the old 4 MiB boundary. The last 4 KiB sector holds the catalog.
+# Name, Type, SubType, Offset, Size
+nvs,    data, nvs,     0x9000, 0x6000
+phy,    data, phy,     0xf000, 0x1000
+factory, app, factory, 0x10000, 0x1f0000
+storage, data, spiffs, 0x200000, 0xC00000

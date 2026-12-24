@@ -67,8 +67,15 @@ enum {
     TLS_REQUEST_TIMEOUT_MS = 10000,
 #endif
     TLS_RESPONSE_TIMEOUT_MS = 20000,
-    TLS_UPLOAD_TIMEOUT_MS = 30000,
+    /* A large AirDrop photo over the ~28 KB/s AWDL link needs well over
+     * 30 seconds (observed 857,538 wire bytes before the old cap); keep a
+     * five-minute safety ceiling for PSRAM-backed uploads. */
+    TLS_UPLOAD_TIMEOUT_MS = 300000,
     TLS_UPLOAD_MAX_BODY_BYTES = 65536,
+    /* PSRAM-backed workspace used when 8MB octal PSRAM is available. The
+     * encoded body ceiling is intentionally generous; actual decoded output
+     * is still bounded by TLS_STREAM_MAX_OUTPUT_BYTES and the raw partition. */
+    TLS_UPLOAD_PSRAM_BODY_BYTES = 4 * 1024 * 1024,
     /* Compact workspace must fit one contiguous block: 16,384 + 32,768 =
      * 49,152 B, below the measured 53,248 B largest block during a live TLS
      * upload. The 64 KiB demo body is ~5.9 KiB compressed. */
@@ -97,7 +104,10 @@ static uint8_t decoded_body[TLS_DECODED_BODY_BYTES];
 #if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_VERIFY || CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE
 enum {
     TLS_STREAM_DICT_BYTES = 32768,
-    TLS_STREAM_MAX_OUTPUT_BYTES = 131072,
+    /* Streamed CPIO output goes straight to raw flash, so this is a policy
+     * ceiling rather than a RAM buffer size. 8 MiB fits inside the 12 MiB
+     * large-file storage partition (minus its 4 KiB catalog sector). */
+    TLS_STREAM_MAX_OUTPUT_BYTES = 8 * 1024 * 1024,
 };
 #endif
 #if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_VERIFY
@@ -904,6 +914,31 @@ static int serve_upload(tls_slot_t *slot, size_t header_bytes, size_t received, 
         ESP_LOGI(TAG, "AIRDROP-UPLOAD-CONTINUE sent=1");
     }
     size_t body_capacity = TLS_UPLOAD_MAX_BODY_BYTES;
+    uint8_t *body = NULL;
+#if CONFIG_SPIRAM
+    {
+        const size_t psram_largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+        const size_t psram_request = TLS_UPLOAD_PSRAM_BODY_BYTES + TLS_STREAM_DICT_BYTES;
+        if (psram_largest >= psram_request) {
+            body = (uint8_t *)heap_caps_malloc(psram_request, MALLOC_CAP_SPIRAM);
+        }
+        if (body != NULL) {
+            body_capacity = TLS_UPLOAD_PSRAM_BODY_BYTES;
+            ESP_LOGI(TAG, "AIRDROP-UPLOAD-WORKSPACE mode=psram body_limit=%u dict=%u "
+                          "free_psram=%u largest_psram=%u largest_internal=%u",
+                     (unsigned)body_capacity, (unsigned)TLS_STREAM_DICT_BYTES,
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                     (unsigned)psram_largest,
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL |
+                                                                MALLOC_CAP_8BIT));
+        } else {
+            ESP_LOGW(TAG, "AIRDROP-UPLOAD-WORKSPACE mode=psram-unavailable "
+                          "request=%u largest_psram=%u -> internal fallback",
+                     (unsigned)psram_request, (unsigned)psram_largest);
+        }
+    }
+#endif
+    if (body == NULL) {
 #if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_VERIFY || CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE
 #if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE
     // USB + Wi-Fi combined builds can leave less contiguous internal RAM than
@@ -929,7 +964,7 @@ static int serve_upload(tls_slot_t *slot, size_t header_bytes, size_t received, 
 #else
     const size_t body_request_bytes = body_capacity;
 #endif
-    uint8_t *body = malloc(body_request_bytes);
+    body = malloc(body_request_bytes);
     if (!body) {
         ESP_LOGW(TAG, "AIRDROP-UPLOAD-ALLOC-FAIL what=body requested=%u free=%u largest=%u",
                  (unsigned)body_request_bytes,
@@ -937,6 +972,7 @@ static int serve_upload(tls_slot_t *slot, size_t header_bytes, size_t received, 
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
         (void)send_upload_status(slot, 500, "Internal Server Error", &status);
         return -1;
+    }
     }
     const int64_t deadline_us = esp_timer_get_time() + (int64_t)TLS_UPLOAD_TIMEOUT_MS * 1000;
     upload_chunk_state_t chunk_state = {0};
@@ -948,14 +984,14 @@ static int serve_upload(tls_slot_t *slot, size_t header_bytes, size_t received, 
     if (chunked) {
         if (!upload_chunk_feed(&chunk_state, initial, wire_bytes, body,
                                body_capacity, &body_bytes)) {
-            free(body);
+            heap_caps_free(body);
             (void)send_upload_status(slot, 400, "Bad Request", &status);
             return -2;
         }
         complete = chunk_state.phase == UPLOAD_CHUNK_DONE;
     } else {
         if (content_length > body_capacity) {
-            free(body);
+            heap_caps_free(body);
             (void)send_upload_status(slot, 413, "Payload Too Large", &status);
             return -2;
         }
@@ -972,7 +1008,7 @@ static int serve_upload(tls_slot_t *slot, size_t header_bytes, size_t received, 
             if (chunked) {
                 if (!upload_chunk_feed(&chunk_state, rx, (size_t)status, body,
                                        body_capacity, &body_bytes)) {
-                    free(body);
+                    heap_caps_free(body);
                 (void)send_upload_status(slot, 413, "Payload Too Large", &status);
                     return -2;
                 }
@@ -983,7 +1019,7 @@ static int serve_upload(tls_slot_t *slot, size_t header_bytes, size_t received, 
                     take = content_length - body_bytes;
                 }
                 if (body_bytes + take > body_capacity) {
-                    free(body);
+                    heap_caps_free(body);
                     (void)send_upload_status(slot, 413, "Payload Too Large", &status);
                     return -2;
                 }
@@ -996,12 +1032,19 @@ static int serve_upload(tls_slot_t *slot, size_t header_bytes, size_t received, 
             // yield one tick (short poll) or a 10 ms slice.
             tls_slot_yield(slot);
         } else {
-            free(body);
+            ESP_LOGW(TAG, "AIRDROP-UPLOAD-READ-ERR status=%d wire=%u body=%u "
+                          "phase=%d remaining=%u complete=%u",
+                     status, (unsigned)wire_bytes, (unsigned)body_bytes,
+                     (int)chunk_state.phase, (unsigned)chunk_state.remaining,
+                     complete ? 1u : 0u);
+            heap_caps_free(body);
             return status;
         }
     }
     if (!complete) {
-        free(body);
+        ESP_LOGW(TAG, "AIRDROP-UPLOAD-TIMEOUT wire=%u body=%u chunk_phase=%d",
+                 (unsigned)wire_bytes, (unsigned)body_bytes, (int)chunk_state.phase);
+        heap_caps_free(body);
         (void)send_upload_status(slot, 408, "Request Timeout", &status);
         return MBEDTLS_ERR_SSL_TIMEOUT;
     }
@@ -1106,11 +1149,11 @@ static int serve_upload(tls_slot_t *slot, size_t header_bytes, size_t received, 
         }
         free(storage);
         free(stream_state);
-        free(body);
+        heap_caps_free(body);
         return upload_result;
     }
     (void)send_upload_status(slot, 406, "Not Acceptable", &status);
-    free(body);
+    heap_caps_free(body);
     return -2;
 #endif
 
@@ -1216,7 +1259,7 @@ static int serve_upload(tls_slot_t *slot, size_t header_bytes, size_t received, 
     if (cpio_scratch_allocated) {
         free(cpio_scratch);
     }
-    free(body);
+    heap_caps_free(body);
     return result;
 }
 

@@ -147,12 +147,24 @@ bool airdrop_storage_sink_write(void *context, const char *name,
         return false;
     }
     if (len != 0) {
-        if (esp_partition_write(partition, sink->received, data, len) != ESP_OK ||
-            psa_hash_update(&sink->hash, data, len) != PSA_SUCCESS) {
-            ESP_LOGE(TAG, "STORAGE-FILE-WRITE failed offset=%u len=%u",
-                     (unsigned)sink->received, (unsigned)len);
-            sink->failed = true;
-            return false;
+        /* The upload workspace now lives in PSRAM. Copy each slice through a
+         * small internal-RAM bounce buffer before the flash write and hash
+         * update so neither driver depends on PSRAM DMA/access semantics. */
+        uint8_t scratch[512];
+        size_t offset = 0;
+        while (offset < len) {
+            const size_t chunk = len - offset < sizeof(scratch)
+                                     ? len - offset : sizeof(scratch);
+            memcpy(scratch, data + offset, chunk);
+            if (esp_partition_write(partition, sink->received + offset, scratch, chunk) !=
+                    ESP_OK ||
+                psa_hash_update(&sink->hash, scratch, chunk) != PSA_SUCCESS) {
+                ESP_LOGE(TAG, "STORAGE-FILE-WRITE failed offset=%u len=%u",
+                         (unsigned)(sink->received + offset), (unsigned)chunk);
+                sink->failed = true;
+                return false;
+            }
+            offset += chunk;
         }
     }
     sink->received += len;

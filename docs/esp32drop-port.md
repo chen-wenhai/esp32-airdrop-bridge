@@ -253,6 +253,39 @@ sha256 `B7CEC91D…D6E9C`，`logs/r6_esp32drop_txdrain_round1.log`）：
   `_boot8.log`，STA MAC、TX-DRAIN ready、heap101,056/min97,916/largest59,392 B）。
   可选实验overlay仅保留作分析，不应烧录。
 
+### 4.3 大文件里程碑：PSRAM 上传工作区 + 12 MiB storage（2026-12-24）
+
+- 基线冻结提交 `302a976`。后续 overlay：
+  `sdkconfig.usb_r6_psram.defaults`（SPIRAM Octal 80MHz、CAPS_ALLOC、内存测试）、
+  `sdkconfig.usb_r6_psram_large.defaults`（12MiB storage分区表 +
+  `MBEDTLS_SSL_IN_CONTENT_LEN=16384`）。
+- **硬件**：`octal_psram vendor id 0x0d (AP)`、density64Mbit、`Found 8MB PSRAM device`、
+  `Speed:80MHz`、`SPI SRAM memory test OK`；`psram total=8,388,608 free=8,385,432
+  largest=8,257,536 B`。启用PSRAM后内部最大块从59,392降至51,200 B，因此上传工作区必须
+  放PSRAM；启用16KiB TLS IN后内部最大块43,008 B。
+- **代码改动**：`serve_upload()` 在 `CONFIG_SPIRAM` 下用
+  `heap_caps_malloc(4MiB+32KiB, MALLOC_CAP_SPIRAM)`，失败回退内部compact；释放用
+  `heap_caps_free`。`airdrop_storage.c` flash写/hash使用512B内部RAM bounce buffer。
+  `TLS_STREAM_MAX_OUTPUT_BYTES` 8MiB；`TLS_UPLOAD_TIMEOUT_MS` 300s。
+  `firmware/partitions_16mb_large.csv`：storage `0x200000..0xE00000` 12MiB，
+  元数据偏移0xBFF000。
+- **故障定位**：大文件首次 `status=-135`（PSA_ERROR_INVALID_ARGUMENT /
+  MBEDTLS_ERR_SSL_BAD_INPUT_DATA），因为8KiB TLS IN装不下iPhone的16KiB记录；
+  第二次收857KB后30s超时（约28KB/s）；分别通过IN=16384与300s超时修复。
+- **实机成功**（`logs/r6_txdrain_psram_large_round4.log`，当前板卡
+  `usb_ncm_r6_txdrain_psram_large_candidate` 997,584 B / `4773C75C…335C`）：
+  - `AIRDROP-UPLOAD-WORKSPACE mode=psram body_limit=4194304 dict=32768`；
+  - `UPLOAD-BODY wire=853819 body=853691`；Upload accept→响应34.136s；
+  - `STORAGE-INIT size=12582912`、`STORAGE-FILE-START name="IMG_2604.JPG" declared=1016681`；
+  - `STORAGE-FILE result=ok bytes=1016681 sha256=49a1d3ad…9155 readback=ok`；
+    `STORAGE-META ok offset=0xBFF000`、`UPLOAD-STORAGE-OK files=2 bytes=1018376`；
+  - USB `/api/airdrop` HTTP200 available=true；`/airdrop-download` HTTP200
+    1,016,681 B / 2.41s，SHA-256 `49a1d3ad3b326f1c9f1854d8da3eb28f7ace45ac38a18edd9cca38c548829155` 一致；
+  - 该轮有1条竞速副连接握手失败(-29312)，主链3条连接全成功；无抢占/panic/WDT/ALLOC-FAIL。
+- **限制**：PSRAM encoded body 4MiB、streamed archive 8MiB、storage约12MiB；
+  ~28KB/s；仍单文件/最近一次记录；无多文件列表/续传/取消；需继续用更大/不同真实文件
+  验证并做多轮稳定性。
+
 ## 5. 实机验证步骤与首轮结果
 
 1. 首轮 `usb_ncm_r6_esp32drop_candidate` 已烧录，启动采集实际看到：

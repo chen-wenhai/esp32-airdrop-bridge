@@ -1,0 +1,8 @@
+# Large-file layout on top of usb_r6_esp32drop + usb_r6_psram defaults:
+# grow the raw storage partition to 12 MiB inside the board's 16 MiB Flash.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../firmware/partitions_16mb_large.csv"
+# Larger iPhone uploads send TLS records up to 16 KiB; the compact 8 KiB
+# mbedTLS input buffer caused mbedtls_ssl_read() to return BAD_INPUT_DATA
+# (-135) as soon as the upload body exceeded one small record. Restore the
+# TLS maximum for the single shared SSL context.
+CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=16384
