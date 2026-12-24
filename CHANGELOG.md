@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-24 · 按用户要求移除直接复制的上游核心与强行适配，恢复纯自有稳定主线
+
+- 用户明确不喜欢直接复制ESP32Drop文件及强行适配：已删除 `firmware/components/awdl_research/esp32drop_core/`（15个上游头文件及LICENSE副本）、`awdl_cadence.c/.h`、`sdkconfig.usb_r6_psram_cadence2.defaults`，并撤回 `Kconfig/CMakeLists/awdl_echo/wifi_manager/usb_ncm_main` 中的cadence集成（恢复到cadence之前的自有代码）。不再保留vendored源码或MIF+PSF混喂/混合fallback等强制适配；后续若继续时序优化，将按我们自己的架构独立复刻实现，并先在独立模块/主机测试验证。
+- **主线验证**：用自有稳定overlay链重新完整构建 `usb_ncm_r6_preempt3s_self_candidate`：**997,904 B / sha256 `474643b2a42af2cb0e2a2334f157232aa0b7aeeca12d8bf92c40e2c4fbe5fe3b`**；主机ctest **20/20通过**；无残留上游复制目录。当前COM4板卡仍为已验证的preempt3s大文件候选 `64E30a2a…8BD5`（启动largest_internal59,392B、TX-DRAIN ready，无panic/WDT/ALLOC），未烧录新的清理后重建镜像；两者源码基线等价（清理后重新构建的二进制因构建路径等元数据不同哈希）。
+- 说明：历史提交 `d4e6cf9`/`34e9f8f`/`34e9f8f` 记录中仍保留cadence实验证据用于追溯，但工作树当前已移除这些文件；README/CHANGELOG历史章节仅作实验记录，不是当前主线。
+
 ## 2026-12-24 · 方案二继续调参：MIF+PSF gauge/降低锁定门限的混合cadence四轮A/B未稳定优于preempt3s，已回退板卡
 
 - **调参候选**：在方案二hybrid基础上（旧echo/txdrain引导→核心锁定后接管，MIF+PSF共同喂gauge/PLL，PSRAM原始动作环），再将稀疏环境采集门限 `GA_MINPEAK 24→12`、`AWDL_PLL_LOCK_MIN_N 20→8`；构建 `usb_ncm_r6_cadence2_tx_candidate` **1,016,928 B / sha256 `c84556177498c55a8b7e414ea34aa1ac1242d66558b0074c51ea97f6d07b8c32`**（git中vendored常量已恢复上游24/20，避免未验证调参影响后续）。

@@ -14,9 +14,6 @@
 #if CONFIG_USB_NCM_AIRDROP_RECEIVER
 #include "awdl_netif.h"
 #endif
-#if CONFIG_BRIDGE_AIRDROP_CADENCE_V2
-#include "awdl_cadence.h"
-#endif
 #include "airdrop_storage.h"
 #include "esp_event.h"
 #include "esp_log.h"
@@ -228,9 +225,6 @@ void app_main(void)
                  (unsigned)heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
-#endif
-#if CONFIG_BRIDGE_AIRDROP_CADENCE_V2
-        awdl_cadence_log_status();
 #endif
     }
 #endif

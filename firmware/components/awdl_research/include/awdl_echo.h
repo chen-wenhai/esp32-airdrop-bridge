@@ -38,8 +38,3 @@ void awdl_echo_observe_rx(const uint8_t *frame, size_t length, int rssi, uint64_
 void awdl_echo_notify_tx_ready(void);
 
 void awdl_echo_take_counts(awdl_echo_counts_t *counts);
-
-// Periodic anonymous mDNS announcement, called by the ESP32Drop cadence when
-// its awdl_tick says an announce may ride the MIF we just sent. Returns an
-// error when advertising is disabled or the shared frame buffer is busy.
-esp_err_t awdl_echo_send_announcement(void);

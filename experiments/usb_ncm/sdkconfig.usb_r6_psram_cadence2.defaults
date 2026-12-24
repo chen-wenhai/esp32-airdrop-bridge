@@ -1,5 +1,0 @@
-# ESP32Drop global timing-core port: the vendored gauge/PLL/election/tick now
-# owns MIF cadence (15 ms inside the ch6 mask run) and netif drain windows.
-# The old per-peer echo_task/tx_drain are not started under this option. All
-# PSRAM, storage, TLS and preemption settings remain unchanged.
-CONFIG_BRIDGE_AIRDROP_CADENCE_V2=y

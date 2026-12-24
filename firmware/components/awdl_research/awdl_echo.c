@@ -1,7 +1,4 @@
 #include "awdl_echo.h"
-#if CONFIG_BRIDGE_AIRDROP_CADENCE_V2
-#include "awdl_cadence.h"
-#endif
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -307,42 +304,6 @@ static esp_err_t transmit_advertisement(const uint8_t self_mac[6], uint16_t *wif
     }
     return transmit_mdns_datagram(self_mac, false, NULL, NULL, 0, advert_dns, dns_bytes,
                                   wifi_sequence, awdl_sequence, frame_length);
-}
-
-esp_err_t awdl_echo_send_announcement(void)
-{
-#if CONFIG_BRIDGE_AIRDROP_ADVERTISE && CONFIG_BRIDGE_AIRDROP_CADENCE_V2
-    uint8_t self_mac[6];
-    bool ready = false;
-    portENTER_CRITICAL(&echo_lock);
-    memcpy(self_mac, echo.self_mac, 6);
-    ready = echo.initialized;
-    portEXIT_CRITICAL(&echo_lock);
-    if (!ready || advert_mutex == NULL ||
-        xSemaphoreTake(advert_mutex, portMAX_DELAY) != pdTRUE) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    uint16_t wifi_sequence = 0;
-    uint16_t awdl_sequence = 0;
-    size_t frame_length = 0;
-    size_t dns_length = 0;
-    const esp_err_t result = transmit_advertisement(
-        self_mac, &wifi_sequence, &awdl_sequence, &frame_length, &dns_length);
-    if (result == ESP_OK) {
-        portENTER_CRITICAL(&echo_lock);
-        ++advert.announcements;
-        portEXIT_CRITICAL(&echo_lock);
-    }
-    xSemaphoreGive(advert_mutex);
-    ESP_LOGI(TAG, "AWDL-ADVERT-TX group=cadence dns=%u frame=%u driver=%s "
-                  "host=%s port=%u flags=%u",
-             (unsigned)dns_length, (unsigned)frame_length, esp_err_to_name(result),
-             CONFIG_BRIDGE_AIRDROP_HOSTNAME, (unsigned)CONFIG_BRIDGE_AIRDROP_PORT,
-             (unsigned)AIRDROP_ADVERT_FLAGS_ANONYMOUS);
-    return result;
-#else
-    return ESP_ERR_NOT_SUPPORTED;
-#endif
 }
 
 static esp_err_t transmit_reply(const uint8_t self_mac[6], const advert_request_t *request,
@@ -975,9 +936,6 @@ static uint64_t now_us(void)
 
 void awdl_echo_notify_tx_ready(void)
 {
-#if CONFIG_BRIDGE_AIRDROP_CADENCE_V2
-    awdl_cadence_notify_tx();
-#endif
 #if CONFIG_BRIDGE_AIRDROP_NETIF && CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH && \
     CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
     if (tx_drain_task_handle != NULL) {
@@ -1014,11 +972,6 @@ static void tx_drain_task(void *argument)
         }
         for (;;) {
             const uint64_t now = now_us();
-#if CONFIG_BRIDGE_AIRDROP_CADENCE_V2
-            if (awdl_cadence_ready()) {
-                break;
-            }
-#endif
             if (now + 500ULL >= usable_until_us) {
                 break;
             }
@@ -1215,12 +1168,6 @@ static void echo_task(void *argument)
     uint32_t groups = 0;
 
     for (;;) {
-#if CONFIG_BRIDGE_AIRDROP_CADENCE_V2
-        if (awdl_cadence_ready()) {
-            vTaskDelay(pdMS_TO_TICKS(20));
-            continue;
-        }
-#endif
         awdl_peer_t peer;
         uint8_t self_mac[6];
         uint8_t channel;
@@ -1272,11 +1219,6 @@ static void echo_task(void *argument)
              * instead of burning a window on a stale plan. */
             continue;
         }
-#if CONFIG_BRIDGE_AIRDROP_CADENCE_V2
-        if (awdl_cadence_ready()) {
-            continue;
-        }
-#endif
         const uint64_t actual = now_us();
 #if CONFIG_BRIDGE_AIRDROP_MDNS_WINDOW_GATED
         {
@@ -1541,27 +1483,6 @@ esp_err_t awdl_echo_start(const awdl_echo_config_t *config, const uint8_t self_m
     ESP_LOGI(TAG, "AWDL-MDNS-ASYNC ready=1 depth=%u line=%u priority=1",
              (unsigned)MDNS_DEBUG_QUEUE_DEPTH, (unsigned)MDNS_DEBUG_LINE_MAX);
 #endif
-#endif
-#if CONFIG_BRIDGE_AIRDROP_CADENCE_V2
-    {
-#if CONFIG_BRIDGE_AIRDROP_ADVERTISE
-        const char *cadence_instance = advert.service_id;
-#else
-        char cadence_instance[13];
-        snprintf(cadence_instance, sizeof(cadence_instance),
-                 "%02x%02x%02x%02x%02x%02x", self_mac[0], self_mac[1], self_mac[2],
-                 self_mac[3], self_mac[4], self_mac[5]);
-#endif
-        const esp_err_t cadence_result = awdl_cadence_start(self_mac, cadence_instance);
-        if (cadence_result != ESP_OK) {
-            ESP_LOGE(TAG, "AWDL-CADENCE-V2 start failed: %s",
-                     esp_err_to_name(cadence_result));
-            portENTER_CRITICAL(&echo_lock);
-            echo.initialized = false;
-            portEXIT_CRITICAL(&echo_lock);
-            return cadence_result;
-        }
-    }
 #endif
     if (xTaskCreate(echo_task, "awdl_echo", ECHO_TASK_STACK, NULL, ECHO_TASK_PRIORITY, NULL) != pdPASS) {
         portENTER_CRITICAL(&echo_lock);
