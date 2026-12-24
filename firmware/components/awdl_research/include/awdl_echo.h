@@ -33,4 +33,8 @@ esp_err_t awdl_echo_start(const awdl_echo_config_t *config, const uint8_t self_m
 // its trailing FCS. Must be cheap: MIF parsing and data inspection only.
 void awdl_echo_observe_rx(const uint8_t *frame, size_t length, int rssi, uint64_t observed_us);
 
+// Wake the window-gated netif TX drain task (ESP32Drop cadence-style drain).
+// Called by awdl_netif when lwIP queues a frame; cheap and ISR/task safe.
+void awdl_echo_notify_tx_ready(void);
+
 void awdl_echo_take_counts(awdl_echo_counts_t *counts);

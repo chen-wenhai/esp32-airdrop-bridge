@@ -1,0 +1,8 @@
+# ESP32Drop radio-reliability overlay, layered after usb_r6_esp32drop defaults.
+# TX: hidden AP interface + locally administered MAC + en_sys_seq=true,
+#     TX-done callback requeues failed netif unicast frames (max 7 retries).
+# RX/TCP: feed for_us/sol_node/all_nodes IPv6 (including ICMPv6 NDP/MLD) to
+#     lwIP, refresh ND6 while the peer is active, cap TX link MTU at 1280.
+CONFIG_BRIDGE_AIRDROP_TX_AP_SYSTEM_SEQ=y
+CONFIG_BRIDGE_AIRDROP_TX_DONE_RETRY=y
+CONFIG_BRIDGE_AIRDROP_NETIF_RX_NDP_MTU=y

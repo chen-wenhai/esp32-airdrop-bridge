@@ -1,0 +1,6 @@
+# Single-variable trial on top of the verified txdrain candidate:
+# ONLY forward all peer IPv6 (including ICMPv6 ND/MLD) to lwIP, refresh ND6
+# while the peer is active, and cap TX link MTU/mtu6 at 1280.
+# AP/system-sequence/TX-done retry remain disabled (their combined trial
+# regressed on hardware; see CHANGELOG).
+CONFIG_BRIDGE_AIRDROP_NETIF_RX_NDP_MTU=y

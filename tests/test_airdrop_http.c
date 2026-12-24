@@ -174,6 +174,52 @@ static int test_decode_max_body(void)
     return 0;
 }
 
+static int test_esp32drop_header_first_routes(void)
+{
+    /* The exact 99-byte Discover header shape captured from iPhone: only
+     * headers, no chunked body. ESP32Drop answers from headers alone. */
+    static const char discover_header[] =
+        "POST /Discover HTTP/1.1\r\n"
+        "User-Agent: AirDrop/1.0\r\n"
+        "Connection: close\r\n"
+        "Transfer-Encoding: chunked\r\n\r\n";
+    /* /Ask's real body can be ~129 KiB and is never awaited by upstream. */
+    static const char ask_header[] =
+        "POST /Ask HTTP/1.1\r\n"
+        "User-Agent: AirDrop/1.0\r\n"
+        "Transfer-Encoding: chunked\r\n\r\n";
+    static const char upload_header[] =
+        "POST /Upload HTTP/1.1\r\n"
+        "Content-Length: 10\r\n\r\n";
+    static const char other_header[] = "GET / HTTP/1.1\r\n\r\n";
+
+    const size_t discover_len = sizeof(discover_header) - 1;
+    const size_t ask_len = sizeof(ask_header) - 1;
+    const size_t upload_len = sizeof(upload_header) - 1;
+    CHECK(discover_len == 99);
+    CHECK(airdrop_http_classify_request((const uint8_t *)discover_header, discover_len,
+                                        discover_len) == AIRDROP_HTTP_ROUTE_DISCOVER);
+    CHECK(airdrop_http_responds_before_body(AIRDROP_HTTP_ROUTE_DISCOVER));
+    CHECK(airdrop_http_classify_request((const uint8_t *)ask_header, ask_len, ask_len) ==
+          AIRDROP_HTTP_ROUTE_ASK);
+    CHECK(airdrop_http_responds_before_body(AIRDROP_HTTP_ROUTE_ASK));
+    CHECK(airdrop_http_classify_request((const uint8_t *)upload_header, upload_len,
+                                        upload_len) == AIRDROP_HTTP_ROUTE_UPLOAD);
+    CHECK(!airdrop_http_responds_before_body(AIRDROP_HTTP_ROUTE_UPLOAD));
+    CHECK(airdrop_http_classify_request((const uint8_t *)other_header,
+                                        sizeof(other_header) - 1,
+                                        sizeof(other_header) - 1) == AIRDROP_HTTP_ROUTE_OTHER);
+    CHECK(!airdrop_http_responds_before_body(AIRDROP_HTTP_ROUTE_OTHER));
+    /* Incomplete headers or a header length beyond the received prefix must
+     * not classify as an early-answer route. */
+    CHECK(airdrop_http_classify_request((const uint8_t *)discover_header, discover_len, 0) ==
+          AIRDROP_HTTP_ROUTE_OTHER);
+    CHECK(airdrop_http_classify_request((const uint8_t *)discover_header, discover_len,
+                                        discover_len + 1) == AIRDROP_HTTP_ROUTE_OTHER);
+    CHECK(airdrop_http_classify_request(NULL, 0, 0) == AIRDROP_HTTP_ROUTE_OTHER);
+    return 0;
+}
+
 int main(void)
 {
     static const struct {
@@ -185,6 +231,7 @@ int main(void)
         {"decode_incremental", test_decode_incremental},
         {"decode_errors_and_bounds", test_decode_errors_and_bounds},
         {"decode_max_body", test_decode_max_body},
+        {"esp32drop_header_first_routes", test_esp32drop_header_first_routes},
     };
     size_t failed = 0;
     for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); ++i) {

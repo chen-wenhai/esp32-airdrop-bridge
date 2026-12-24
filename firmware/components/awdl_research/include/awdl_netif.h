@@ -6,9 +6,20 @@
 
 #include "esp_err.h"
 #include "awdl_data.h"
+#include "sdkconfig.h"
 
+/* Upstream ESP32Drop caps our TX link MTU at the IPv6 minimum 1280, giving a
+ * TCP MSS of 1220 and a raw frame of at most 1320 bytes (well below the
+ * driver's silent 1500-byte raw-frame ceiling). Peer RX frames may still be
+ * up to 1500 IPv6 bytes, so the frame storage is sized for RX, not TX. */
+#if CONFIG_BRIDGE_AIRDROP_NETIF_RX_NDP_MTU
+#define AWDL_NETIF_MTU 1280
+#define AWDL_NETIF_RX_MTU 1500
+#else
 #define AWDL_NETIF_MTU 1460
-#define AWDL_NETIF_MAX_ETHERNET_BYTES (14 + AWDL_NETIF_MTU)
+#define AWDL_NETIF_RX_MTU AWDL_NETIF_MTU
+#endif
+#define AWDL_NETIF_MAX_ETHERNET_BYTES (14 + AWDL_NETIF_RX_MTU)
 
 typedef struct {
     uint32_t tx_enqueued;
@@ -23,6 +34,12 @@ typedef struct {
     uint32_t neighbors_added;
     uint32_t neighbors_refreshed;
     uint32_t neighbor_failed;
+    uint32_t tx_done_ok;
+    uint32_t tx_done_failed;
+    uint32_t tx_retry_queued;
+    uint32_t tx_retry_exhausted;
+    uint32_t tx_retry_dropped;
+    uint32_t tx_multicast_dropped;
 } awdl_netif_stats_t;
 
 // Creates a dedicated Ethernet-shaped ESP-NETIF for AWDL and its bounded RX/TX

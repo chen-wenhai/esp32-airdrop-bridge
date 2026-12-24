@@ -505,3 +505,194 @@ size_t awdl_build_mif_frame(uint8_t *frame, size_t capacity,
     return awdl_build_mif_frame_service(frame, capacity, self_mac, peer, now_us,
                                         wifi_sequence, name, NULL);
 }
+
+/*
+ * Byte-for-byte MIF layout ported from ESP32Drop @ 92bdc122
+ * (ESP32Drop/src/awdl/core/awdl_frame.h awdl_build_mif, 0BSD).
+ *
+ * Why this is a separate builder instead of tweaking the historical one:
+ *   - the action frame's service_response TLVs must carry the same
+ *     `flags=1019` TXT as mDNS (PTR TLV len 24, SRV 43, TXT 33);
+ *   - we must advertise as a LEAF (distance_to_master = 1) under the real
+ *     elected root, echoing root metric/counter with weak self_metric 60;
+ *   - phy_tx/target_tx are OUR clock at submission, not the peer's clock;
+ *   - ht_capabilities content is 8 bytes, version is 0x93/0x01.
+ * The historical builder stays untouched for its existing host tests.
+ *
+ * Two deliberate integration differences:
+ *   - SRV port comes from service->port (our listener is configured separately
+ *     from upstream's hard-coded 8770; the new overlay sets it to 8770).
+ *   - seq_ctrl is filled from wifi_sequence for our raw-TX allocator.
+ * The two live timing fields are filled from the peer sync schedule exactly
+ * where upstream's builder writes remaining_aw_length and next_aw_seq.
+ */
+size_t awdl_build_mif_frame_esp32drop(uint8_t *frame, size_t capacity,
+                                      const uint8_t self_mac[6], const awdl_peer_t *peer,
+                                      uint64_t now_us, uint16_t wifi_sequence,
+                                      const awdl_mif_service_t *service)
+{
+    if (!frame || !self_mac || !peer || capacity < AWDL_MIF_FRAME_MAX ||
+        !awdl_peer_usable(peer) || now_us < peer->observed_us) {
+        return 0;
+    }
+    char instance_buf[13];
+    const char *instance = NULL;
+    uint16_t service_port = 8770;
+    if (service) {
+        if (!service_label_valid(service->service_id, 12, 12) || service->port == 0) {
+            return 0;
+        }
+        instance = service->service_id;
+        service_port = service->port;
+    } else {
+        static const char hex[] = "0123456789abcdef";
+        for (unsigned i = 0; i < 6; ++i) {
+            instance_buf[i * 2] = hex[self_mac[i] >> 4];
+            instance_buf[i * 2 + 1] = hex[self_mac[i] & 0x0f];
+        }
+        instance_buf[12] = '\0';
+        instance = instance_buf;
+    }
+    uint8_t master[6];
+    memcpy(master, peer->election_master, sizeof(master));
+    if (!mac_nonzero(master) || memcmp(master, self_mac, 6) == 0) {
+        memcpy(master, peer->mac, sizeof(master));
+    }
+    const uint32_t root_metric = peer->master_metric ? peer->master_metric : METRIC_INITIAL;
+    const uint32_t root_counter = peer->master_counter;
+    const uint32_t tsf_us = (uint32_t)now_us;
+    const uint8_t self_metric = 0x3c;
+
+    uint8_t *b = frame;
+    size_t p = 0;
+    b[p++] = 0xd0; b[p++] = 0x00; b[p++] = 0x00; b[p++] = 0x00;
+    memset(&b[p], 0xff, 6); p += 6;
+    memcpy(&b[p], self_mac, 6); p += 6;
+    memcpy(&b[p], awdl_bssid, 6); p += 6;
+    b[p++] = 0x00; b[p++] = 0x00;
+    const uint8_t *apple_vendor = (const uint8_t *)"\x7f\x00\x17\xf2";
+    memcpy(&b[p], apple_vendor, 4); p += 4;
+    b[p++] = 0x08; b[p++] = 0x10; b[p++] = 0x03; b[p++] = 0x00;
+    put_le32(&b[p], tsf_us); p += 4;
+    put_le32(&b[p], tsf_us); p += 4;
+
+    const size_t sync_off = p;
+    b[p++] = 0x04; b[p++] = 0x49; b[p++] = 0x00;
+    b[p++] = 0x06; b[p++] = 0x00; b[p++] = 0x00; b[p++] = 0x06;
+    b[p++] = 0x00; b[p++] = 0x10; b[p++] = 0x00; b[p++] = 0x6e;
+    b[p++] = 0x00; b[p++] = 0x00; b[p++] = 0x18; b[p++] = 0x10;
+    b[p++] = 0x00; b[p++] = 0x10; b[p++] = 0x00; b[p++] = 0x00;
+    b[p++] = 0x00; b[p++] = 0x03; b[p++] = 0x03; b[p++] = 0x03;
+    b[p++] = 0x03; memcpy(&b[p], master, 6); p += 6; b[p++] = 0x04;
+    b[p++] = 0x00; b[p++] = 0x00; b[p++] = 0x00; b[p++] = 0x00;
+    b[p++] = 0x00; b[p++] = 0x0f; b[p++] = 0x03; b[p++] = 0x00;
+    b[p++] = 0x03; b[p++] = 0xff; b[p++] = 0xff;
+    for (int i = 0; i < 16; ++i) { b[p++] = 0x06; b[p++] = 0x51; }
+    b[p++] = 0x00; b[p++] = 0x00;
+
+    b[p++] = 0x05; b[p++] = 0x15; b[p++] = 0x00;
+    b[p++] = 0x00; b[p++] = 0x00; b[p++] = 0x00; b[p++] = 0x01;
+    b[p++] = 0x00; memcpy(&b[p], master, 6); p += 6;
+    put_le32(&b[p], root_metric); p += 4;
+    b[p++] = self_metric; b[p++] = 0x00; b[p++] = 0x00; b[p++] = 0x00;
+    b[p++] = 0x00; b[p++] = 0x00;
+
+    b[p++] = 0x12; b[p++] = 0x29; b[p++] = 0x00;
+    b[p++] = 0x0f; b[p++] = 0x03; b[p++] = 0x00; b[p++] = 0x03;
+    b[p++] = 0xff; b[p++] = 0xff;
+    for (int i = 0; i < 16; ++i) { b[p++] = 0x06; b[p++] = 0x51; }
+    b[p++] = 0x00; b[p++] = 0x00; b[p++] = 0x00;
+
+    b[p++] = 0x18; b[p++] = 0x28; b[p++] = 0x00;
+    memcpy(&b[p], master, 6); p += 6;
+    memcpy(&b[p], master, 6); p += 6;
+    put_le32(&b[p], root_counter); p += 4;
+    put_le32(&b[p], 1); p += 4;
+    put_le32(&b[p], root_metric); p += 4;
+    put_le32(&b[p], self_metric); p += 4;
+    memset(&b[p], 0, 12); p += 12;
+
+    b[p++] = 0x06; b[p++] = 0x09; b[p++] = 0x00;
+    memset(&b[p], 0, 9); p += 9;
+
+    b[p++] = 0x02; b[p++] = 0x18; b[p++] = 0x00;
+    b[p++] = 0x03; b[p++] = 0x00; b[p++] = 0xc0; b[p++] = 0x07;
+    b[p++] = 0x0c; b[p++] = 0x0f; b[p++] = 0x00;
+    b[p++] = 0x00; b[p++] = 0x00;
+    b[p++] = 0x0c; memcpy(&b[p], instance, 12); p += 12;
+    b[p++] = 0xc0; b[p++] = 0x00;
+
+    b[p++] = 0x02; b[p++] = 0x2b; b[p++] = 0x00;
+    b[p++] = 0x10; b[p++] = 0x00;
+    b[p++] = 0x0c; memcpy(&b[p], instance, 12); p += 12;
+    b[p++] = 0xc0; b[p++] = 0x07;
+    b[p++] = 0x21; b[p++] = 0x15; b[p++] = 0x00;
+    b[p++] = 0x00; b[p++] = 0x00;
+    b[p++] = 0x00; b[p++] = 0x00;
+    b[p++] = 0x00; b[p++] = 0x00;
+    b[p++] = (uint8_t)(service_port >> 8); b[p++] = (uint8_t)(service_port & 0xff);
+    b[p++] = 0x0c; memcpy(&b[p], instance, 12); p += 12;
+    b[p++] = 0xc0; b[p++] = 0x0c;
+
+    b[p++] = 0x02; b[p++] = 0x21; b[p++] = 0x00;
+    b[p++] = 0x10; b[p++] = 0x00;
+    b[p++] = 0x0c; memcpy(&b[p], instance, 12); p += 12;
+    b[p++] = 0xc0; b[p++] = 0x07;
+    b[p++] = 0x10; b[p++] = 0x0b; b[p++] = 0x00;
+    b[p++] = 0x00; b[p++] = 0x00;
+    b[p++] = 0x0a; memcpy(&b[p], "flags=1019", 10); p += 10;
+
+    b[p++] = 0x07; b[p++] = 0x08; b[p++] = 0x00;
+    b[p++] = 0x00; b[p++] = 0x00; b[p++] = 0xce; b[p++] = 0x11;
+    b[p++] = 0x1b; b[p++] = 0xff; b[p++] = 0x00; b[p++] = 0x00;
+
+    const size_t hn = 12;
+    const uint16_t arpa_len = (uint16_t)(1 + 1 + hn + 2);
+    b[p++] = 0x10; b[p++] = arpa_len & 0xff; b[p++] = (arpa_len >> 8) & 0xff;
+    b[p++] = 0x03; b[p++] = (uint8_t)hn;
+    memcpy(&b[p], instance, hn); p += hn;
+    b[p++] = 0xc0; b[p++] = 0x0c;
+
+    b[p++] = 0x0c; b[p++] = 0x0f; b[p++] = 0x00;
+    b[p++] = 0x24; b[p++] = 0x8f; b[p++] = 'X'; b[p++] = '0'; b[p++] = 0x00;
+    b[p++] = 0x01; b[p++] = 0x00;
+    memcpy(&b[p], self_mac, 6); p += 6;
+    b[p++] = 0x00; b[p++] = 0x00;
+
+    b[p++] = 0x15; b[p++] = 0x02; b[p++] = 0x00;
+    b[p++] = 0x93; b[p++] = 0x01;
+    if (p != 401) {
+        return 0;
+    }
+    /* seq_ctrl for our unified raw-TX sequence allocator. */
+    put_le16(&b[22], (uint16_t)((wifi_sequence & 0x0fff) << 4));
+
+    /* Live timing fields from the peer schedule (same offsets upstream uses). */
+    uint64_t reference = 0;
+    if (sync_reference(peer, &reference) && now_us >= reference) {
+        const uint32_t eaw_period_tu =
+            (uint32_t)peer->sync.aw_period_tu * peer->sync.presence_mode;
+        if (eaw_period_tu != 0) {
+            const uint64_t elapsed_tu = (now_us - reference) / AWDL_TU_US;
+            const uint32_t phase_tu = (uint32_t)(elapsed_tu % eaw_period_tu);
+            const uint32_t tx_down_tu = (uint16_t)(eaw_period_tu - phase_tu);
+            const uint32_t elapsed_eaws = (uint32_t)(elapsed_tu / eaw_period_tu);
+            const uint16_t mask = (uint16_t)~(peer->sync.presence_mode - 1U);
+            const uint16_t sequence_base =
+                (uint16_t)(peer->sync.next_aw_sequence & mask);
+            const uint16_t current_aw =
+                (uint16_t)(sequence_base + elapsed_eaws * peer->sync.presence_mode +
+                           phase_tu / peer->sync.aw_period_tu);
+            const uint32_t elapsed_current_eaw = eaw_period_tu - tx_down_tu;
+            const uint16_t remaining =
+                elapsed_current_eaw < peer->sync.aw_period_tu
+                    ? (uint16_t)(peer->sync.aw_period_tu - elapsed_current_eaw)
+                    : 0;
+            b[sync_off + 18] = (uint8_t)(remaining & 0xff);
+            b[sync_off + 19] = (uint8_t)(remaining >> 8);
+            b[sync_off + 32] = (uint8_t)(current_aw & 0xff);
+            b[sync_off + 33] = (uint8_t)(current_aw >> 8);
+        }
+    }
+    return p;
+}

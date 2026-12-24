@@ -53,6 +53,35 @@ static bool value_has_token_case_insensitive(const uint8_t *value, size_t length
     return false;
 }
 
+airdrop_http_route_t airdrop_http_classify_request(const uint8_t *request, size_t length,
+                                                    size_t header_bytes)
+{
+    if (request == NULL || header_bytes == 0 || header_bytes > length) {
+        return AIRDROP_HTTP_ROUTE_OTHER;
+    }
+    static const char discover_prefix[] = "POST /Discover HTTP/1.";
+    static const char ask_prefix[] = "POST /Ask HTTP/1.";
+    static const char upload_prefix[] = "POST /Upload HTTP/1.";
+    if (length >= sizeof(discover_prefix) - 1 &&
+        memcmp(request, discover_prefix, sizeof(discover_prefix) - 1) == 0) {
+        return AIRDROP_HTTP_ROUTE_DISCOVER;
+    }
+    if (length >= sizeof(ask_prefix) - 1 &&
+        memcmp(request, ask_prefix, sizeof(ask_prefix) - 1) == 0) {
+        return AIRDROP_HTTP_ROUTE_ASK;
+    }
+    if (length >= sizeof(upload_prefix) - 1 &&
+        memcmp(request, upload_prefix, sizeof(upload_prefix) - 1) == 0) {
+        return AIRDROP_HTTP_ROUTE_UPLOAD;
+    }
+    return AIRDROP_HTTP_ROUTE_OTHER;
+}
+
+bool airdrop_http_responds_before_body(airdrop_http_route_t route)
+{
+    return route == AIRDROP_HTTP_ROUTE_DISCOVER || route == AIRDROP_HTTP_ROUTE_ASK;
+}
+
 bool airdrop_has_chunked_transfer_encoding(const uint8_t *headers, size_t header_bytes)
 {
     if (headers == NULL || header_bytes == 0) {

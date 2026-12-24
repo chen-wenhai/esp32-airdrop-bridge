@@ -98,3 +98,13 @@ size_t awdl_build_mif_frame_service(uint8_t *frame, size_t capacity,
                                     const uint8_t self_mac[6], const awdl_peer_t *peer,
                                     uint64_t now_us, uint16_t wifi_sequence,
                                     const char *name, const awdl_mif_service_t *service);
+
+// ESP32Drop @ 92bdc122-compatible MIF builder (0BSD port). Emits the validated
+// leaf election, root metric/counter echo, self TSF, ht_capabilities content 8,
+// version 0x93/0x01 and three service_response TLVs whose TXT is flags=1019.
+// Requires capacity >= AWDL_MIF_FRAME_MAX. service->service_id must be the
+// 12-hex instance; service->port is written into the SRV record.
+size_t awdl_build_mif_frame_esp32drop(uint8_t *frame, size_t capacity,
+                                      const uint8_t self_mac[6], const awdl_peer_t *peer,
+                                      uint64_t now_us, uint16_t wifi_sequence,
+                                      const awdl_mif_service_t *service);

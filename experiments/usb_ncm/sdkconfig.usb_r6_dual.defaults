@@ -1,0 +1,5 @@
+# R6 opt-in concurrency candidate: overlay on top of
+# sdkconfig.defaults;sdkconfig.usb_airdrop_storage.defaults.
+# Enables only the bounded two-slot cooperative TLS receiver path. All other
+# timing, discovery, certificate and storage settings stay at the R6 baseline.
+CONFIG_BRIDGE_AIRDROP_TLS_DUAL_SLOT=y

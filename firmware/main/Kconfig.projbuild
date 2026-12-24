@@ -255,6 +255,115 @@ config BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY
         counters and record summaries. Disabled by default except explicit R6
         diagnostic builds.
 
+config BRIDGE_AIRDROP_TLS_DUAL_SLOT
+    bool "R6 opt-in: two-slot cooperative TLS handshake with single HTTP owner"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Experimental theory-driven concurrency candidate. Keeps a shared
+        read-only TLS configuration with two independent mbedTLS contexts so a
+        connection waiting for ClientHello/TLS records does not block another
+        handshake. HTTP and Upload still use the existing single static request
+        buffers and workspace; Upload evicts passive slots before allocation.
+        This only targets head-of-line blocking; it does not change TX window
+        scheduling/certificates and is not yet hardware-validated.
+
+config BRIDGE_AIRDROP_UI_LATENCY_PROBE
+    bool "R6 diagnostic: one-line per-connection UI latency milestones"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF && BRIDGE_AIRDROP_TLS_DUAL_SLOT
+    help
+        Diagnostic-only: keep accept, first RX/TX, handshake-done, HTTP
+        request/response and close timestamps in RAM per TLS slot and print a
+        single compact AIRDROP-UI-LATENCY line when the connection closes.
+        No per-frame/per-window UART output is added. Useful to separate
+        discovery/TLS/Discover latency against the iPhone ~5 s UI budget.
+
+config BRIDGE_AIRDROP_MDNS_LATENCY_PROBE
+    bool "R6 diagnostic: mDNS query-to-reply timing and record summary"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Diagnostic-only: record software RX, enqueue, dequeue and raw TX
+        submit/return timestamps for matching mDNS queries and emit one
+        AWDL-MDNS-PROBE line per reply. Does not change the reply policy or
+        transmission path.
+
+config BRIDGE_AIRDROP_MDNS_ASYNC_LOGS
+    bool "R6 experiment: move mDNS RX-path logs to a low-priority debug task"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF && BRIDGE_AIRDROP_MDNS_LATENCY_PROBE
+    help
+        Single-variable latency experiment: mDNS RX-path log lines are
+        formatted into RAM and posted non-blocking to a separate low-priority
+        diagnostic queue/task. No UART output remains in the RX/query-enqueue
+        hot path; reply construction, responder scheduling, TLS, TCP and
+        dual-slot behavior are unchanged.
+
+config BRIDGE_AIRDROP_MDNS_EXTENDED_RECORDS
+    bool "R6 experiment: ESP32Drop-compatible mDNS records, NSEC and unicast replies"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Advertise the full modern AirDrop record set: _airdrop PTR/SRV/TXT/AAAA,
+        host and instance NSEC, and the two pairing services, with TXT
+        flags=1019. Matching mDNS queries are answered unicast to the querier.
+        Keeps the existing AWDL timing path; intended as a protocol-only step.
+
+config BRIDGE_AIRDROP_TLS_RACING_ACCEPT
+    bool "R6 experiment: hold pending sockets and adopt the newest ClientHello"
+    default n
+    depends on BRIDGE_AIRDROP_TLS_DUAL_SLOT
+    help
+        Accept and hold several TCP sockets before allocating a TLS slot;
+        only a socket with readable ClientHello data is promoted, preferring
+        the newest one. Silent/closed/stale pending sockets do not occupy a
+        TLS slot. Modeled on ESP32Drop/sharingd connection racing.
+
+config BRIDGE_AIRDROP_MDNS_WINDOW_GATED
+    bool "R6 experiment: hold mDNS replies until the peer AWDL window is usable"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Publish the echo task's computed usable window end and hold the mDNS
+        responder until a usable peer window is open before submitting its
+        unicast reply. Prevents replies from being submitted in the gap
+        between AWDL windows. Does not change record contents or TLS/HTTP.
+
+config BRIDGE_AIRDROP_MDNS_BATCHED_REPLIES
+    bool "R6 experiment: drain queued mDNS replies in one window without per-reply UART"
+    default n
+    depends on BRIDGE_AIRDROP_MDNS_WINDOW_GATED
+    help
+        Raise the mDNS queue to 16 and send queued replies back-to-back while
+        the window is open, logging one batch summary afterward.
+
+config BRIDGE_AIRDROP_MDNS_IMMEDIATE_REPLY
+    bool "R6 experiment: answer mDNS queries immediately without window gating"
+    default n
+    depends on BRIDGE_AIRDROP_MDNS_WINDOW_GATED
+    help
+        ESP32Drop RX-tap behaviour: when a query is heard, transmit the unicast
+        reply immediately from the responder task instead of waiting for the
+        echo task's next computed peer window. Duplicate queries from the same
+        target within 50 ms share one reply. Keeps batched summary logging.
+
+config BRIDGE_AIRDROP_TLS_RACING_SHORT_HTTP_TIMEOUT
+    bool "R6 experiment: 2.5 s HTTP wait when racing admission is enabled"
+    default n
+    depends on BRIDGE_AIRDROP_TLS_RACING_ACCEPT
+    help
+        Use a 2.5 s HTTP request wait under racing admission so stale
+        header-only connections free their TLS slot sooner.
+
+config BRIDGE_AIRDROP_TLS_SINGLE_ACTIVE_PREEMPT
+    bool "R6 experiment: single active TLS session with newest-ClientHello preemption"
+    default n
+    depends on BRIDGE_AIRDROP_TLS_DUAL_SLOT
+    help
+        Use one active mbedTLS session and preempt handshaking active socket
+        when a newer pending ClientHello becomes readable.
+
 config BRIDGE_AIRDROP_QUIET_FRAME_LOGS
     bool "R6: suppress synchronous per-frame AWDL TCP TX/RX UART logs"
     default n
@@ -285,6 +394,35 @@ config BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE
         AWDL-NETIF-FINAL-TX info line after the Finished submission even when
         per-frame logs are otherwise quiet, to verify whether the final flight
         took the immediate path outside the window.
+
+config BRIDGE_AIRDROP_TX_AP_SYSTEM_SEQ
+    bool "ESP32Drop radio reliability: hidden AP interface with system 802.11 sequence"
+    default n
+    help
+        Bring the Wi-Fi interface up as an AP with a locally administered MAC,
+        use WIFI_IF_AP for all raw AWDL TX and pass en_sys_seq=true so the
+        driver owns 802.11 sequence numbers and hardware retransmission
+        deduplication. Mirrors ESP32Drop wifi_probe_init().
+
+config BRIDGE_AIRDROP_TX_DONE_RETRY
+    bool "ESP32Drop radio reliability: retry failed unicast netif TX from TX-done callback"
+    default n
+    depends on BRIDGE_AIRDROP_TX_AP_SYSTEM_SEQ
+    help
+        Register esp_wifi_register_80211_tx_cb; when a queued IPv6/TCP netif
+        unicast frame reports failure, convert it back to an Ethernet frame
+        and put it at the head of the window-gated TX queue, up to 7 retries
+        per AWDL sequence.
+
+config BRIDGE_AIRDROP_NETIF_RX_NDP_MTU
+    bool "ESP32Drop NDP/MTU: forward all peer IPv6 to lwIP and cap link MTU at 1280"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Feed for_us / solicited-node / all-nodes IPv6 (including ICMPv6 ND and
+        MLD) to lwIP, refresh the ND6 neighbor entry every 500 ms while the peer
+        keeps talking, and set mtu/mtu6 to 1280 so TCP segments stay below the
+        driver's 1500-byte raw-frame ceiling with 40 bytes of AWDL headroom.
 
 config BRIDGE_AIRDROP_ASK_STAGE_LOGS
     bool "E13 observability: log Ask header/body/plist/response stages after reply submission"

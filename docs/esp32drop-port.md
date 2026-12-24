@@ -1,0 +1,297 @@
+# ESP32Drop 机制研究与 R6 复刻记录
+
+**参考上游：** [s-iwaki-d/ESP32Drop](https://github.com/s-iwaki-d/ESP32Drop)，固定于提交
+`92bdc1221924ca522f3ccbebbd9353612ce5b2d7`（2026-09-07，0BSD）。
+**本地只读解包：** `.ref/ESP32Drop-main/`（`.ref/` 已被 `.gitignore` 排除）。
+**完整研究记录：** `.ref/reports/radio.md`（无线/BLE/AWDL/mDNS）、`.ref/reports/airdrop.md`（TLS/HTTP/协议）、`.ref/reports/gap.md`（与本仓库逐项差距）。
+
+## 1. 结论：上游快且稳的不是单点，而是四层一致
+
+### 1.1 接收端完全没有 BLE
+
+ESP32Drop 的接收构建不编译 BLE（`ESP32Drop.h:36-40`、`ad_cycle.cpp:232-244`）。
+BLE 24 B 广播只用于 **ESP32 → Apple** 发送方向唤醒对方。对“iPhone → ESP32”的
+接收方向，移植 BLE 是错误方向；本候选保持 `CONFIG_BT_ENABLED=n`。
+
+### 1.2 AWDL：作为已有 Apple mesh 的 leaf，严格锁窗口
+
+- 固定 2.4 GHz **信道 6**、100% 驻留监听；隐藏 AP 仅作为可发包的接口，
+  60 s beacon interval，不提供普通 AP 服务（`awdl_port_esp32.cpp:2079-2113`）。
+- 只接收 PSF，用 `awdl_gauge.h` 的网格约束 + `awdl_peer.h` 的全局 PLL 估计
+  窗口相位；`awdl_elect.h` 选出真实 root；**从不发 PSF、不选自己、没有外部
+  master 就不发**。自己只发广播 MIF 和 IPv6 DATA。
+- AWC=1,048,576 µs，AW=16,384 µs；16 个 65,536 µs 槽；连续 ch6 run 头去
+  1 ms、尾去 12 ms。MIF 锚定 `run_open + k*15 ms`，约 3.8 个/s
+  （`awdl_tick.h:37-49,189-329`）。
+- `awdl_cad`（core1 prio2）负责 election/MIF/数据 drain；`awdl_proc`（core1
+  prio3）是帧路径；用户任务在 prio1，绝不能被高优先级用户任务饿死
+  （`awdl_port_esp32.cpp:8-15,2298-2311`）。
+- netif TX 是 16 帧队列，只在 `in_ch6_window_now()` 内逐帧检查 deadline
+  后提交；`esp_wifi_80211_tx(..., true)` 使用驱动系统序号，raw TX 失败
+  由 TX-done 回调按 AWDL 序号放回队首，最多重试 7 次
+  （`awdl_port_esp32.cpp:1746-1796,1834-1927`）。
+- RX 把 `for_us / sol_node / all_nodes` 的 IPv6 帧全部交给 lwIP（含
+  ICMPv6/NDP），并在收到 `for_us` 时合成邻居发现刷新 ND6（500 ms 节流）；
+  链接 MTU 设 1280（MSS≈1220），避免 1500 B raw 帧被驱动拒绝
+  （`awdl_port_esp32.cpp:814-885,911-980,2003-2049`）。
+
+### 1.3 mDNS 与 MIF 的分工
+
+- **没有周期组播 mDNS 公告**。只在 RX tap 听到合格查询时，由帧任务当场构造
+  一份固定 12 RR 的 authoritative response：`_airdrop` PTR/SRV(8770)/TXT
+  (`flags=1019`)/AAAA + host NSEC + instance NSEC + `_applicationServicePairing`
+  与 `_appSvcPrePair` 各 PTR/SRV/TXT。L3 目的仍是 `ff02::fb:5353`，**L2 单播
+  给查询者 MAC**，用 `awdl_tx_ip6_now()` 立即注入，不等 netif 队列
+  （`ad_port_esp32.cpp:226-331,363-515`）。
+- 上游记录：35 轮 mDNS 完全静默仍有 228 条 TCP、6 次 Upload。**候选列表
+  主要由每条 MIF 内的 3 个 `service_response` TLV 建立**；TXT 必须是
+  `flags=1019`，PTR/SRV/TXT 三个 TLV 长度分别为 24/43/33
+  （`awdl_frame.h:29-34,167-216`）。
+- mDNS 应答仍做 `ad_dnssd_asks_us` 精确匹配与 Known-Answer 抑制；解析失败
+  时偏向回答，不能因过滤让设备静默不可见（`ad_dnssd.h:145-278`）。
+
+### 1.4 TLS/HTTP：一个 EC 会话 + header-first 200
+
+- 一个静态 `mbedtls_ssl_context` 只在初始化时 `ssl_setup`，每个被采用连接
+  `mbedtls_ssl_session_reset()` 复用约 34 KiB I/O 缓冲；4 项 server session
+  cache 供 sharingd 重试时 abbreviated handshake（`ad_port_esp32.cpp:700-799,791-795`）。
+- 证书首选 **ECDSA P-256**（named curve prime256v1），RSA-2048 仅 fallback。
+  原因：ECDSA 签名约 10–30 ms，RSA-2048 约 300 ms；服务器响应必须在一个
+  ~52 ms ch6 窗口内完成并发出，RSA 签名跨窗后 iPhone 直接放弃。
+- 监听器 `MAXC=12`：accept backlog 全部 drain 到 pending 表；`select` 100 ms
+  tick，只对可读 fd 做 `MSG_PEEK`，采用 **最新出生且可读** 的 fd；active
+  仅当静默 >1.2 s 且有更新候选时才被抢占；握手 deadline 15 s；握手成功后
+  立即关闭其他 racing 连接，再进入同步 HTTP 阶段（`ad_port_esp32.cpp:1521-1747`）。
+- `/Discover`、`/Ask` **只读完 HTTP 头就回 200**，不等 body：
+  - Discover：发 200 + `Connection: close`，之后最多 400 ms 尽力 drain body，
+    避免 close-with-unread 触发 RST 丢掉尚未发出的 200。
+  - Ask：发 200 + `Connection: close`，不解析 body，持续读掉直到
+    `select(listen_fd,0)` 可读（sharingd 已读 200 并新建 `/Upload`）或 EOF
+    或 30 s cap；这是为了不把 ~129 KiB body 拖到 45 s ASK timeout。
+  - 首次 HTTP 请求等待预算 10 s（`ad_serve.h:80-299`）。
+- `/Upload` 上游在 PSRAM 里边收边解；我们已有 raw flash 流式存储，保留自己的
+  `/Upload` 实现，不搬上游 6 MiB PSRAM 解码。
+
+## 2. 对照我们旧 R6 的已证根因
+
+| 根因 | 旧 R6 证据 | 上游对应 | 本候选处理 |
+|---|---|---|---|
+| HTTP 等完整 body 才回 200 | `serve_http` 只有 `header_bytes!=0 && body_complete` 才响应；日志中 99 B Discover 头后 iPhone -80，`resp_attempt=0` | 头到即回 200，随后 drain | **已改**：新 `serve_http_early.inc`，仅头部触发 |
+| `/Ask` 也等 body 且 8 KiB 解码缓冲 | 旧代码解码整个 Ask body，真实 ~122–214 KiB 必失败 | 从不解析 Ask body，立即 200 后 drain 到 Upload 到达 | **已改** |
+| RSA-2048 证书 | 旧日志协商 `TLS-ECDHE-RSA-...`；RSA 签名约 300 ms | ECDSA P-256 首选，session cache 4 | **已改**：换 EC 凭据 + cache4 |
+| 无 session 复用、每连接重建 SSL | 每连接 `mbedtls_ssl_setup/free` | 单 ssl reset 复用缓冲 | **已改**（single-active 路径） |
+| 单 active 抢占过激、pending 2 s 超时 | 任何可读 pending 都杀 active；2 s 静默直接 close；backlog 4 | 12 pending，仅静默>1.2 s 抢占，15 s 握手 deadline，成功后 cull | **已改**：select 循环对齐；backlog=12；lwIP fds 24 |
+| SPLIT_FLIGHT 强制每窗最多 2 帧 + 500 ms hold | 握手常 tx=4/1382 后跨窗失败 | 整队单窗 drain | **已改**：新 overlay 关闭 SPLIT_FLIGHT 及两个子开关 |
+| MIF `service_response` TXT 为空 | 旧 MIF TXT 仅 `{0}`，与 mDNS `flags=1019` 不一致；MIF 字段为旧语义 | 固定 PTR/SRV/TXT，TXT `flags=1019`，leaf/root/self-TSF/version 0x93 | **已改**：新增 `awdl_build_mif_frame_esp32drop()` 并在 R6 广告路径使用 |
+| MIF 密度仅 ~1/s | 旧 echo 每 1.05 s 窗只发 1 个 MIF | 15 ms 网格约 3.8/s | **未改**：仍是下一阶段 P2 风险项 |
+| 下行 ACK/SYN-ACK/TLS 帧要等下一窗开头 | 旧 echo 只在窗初 flush；窗口中途产生帧无唤醒；flush 在 MIF 前 | cadence 由 transmit/TX-done notify，MIF 后逐帧 drain | **部分**：关闭拆 flight 后整队可同窗发出；尚未加入窗口内 TX-done 唤醒/重试 |
+| NDP/MTU/邻居刷新 | 旧 netif 仅喂 TCP；MTU1460→raw1500 | 全 IPv6 喂 lwIP + 合成 NS 刷新 ND6，MTU1280 | **未改**：下一阶段 P4 |
+| mDNS 周期公告/批处理队列 | 旧 R6 仍有周期 advert、responder prio7 批量门控 | RX tap 内即时单播，无周期公告 | **未改**：当前候选保留旧 mDNS，MIF 已改为核心发现面 |
+
+## 3. 本候选实际改动清单
+
+1. `firmware/components/airdrop_protocol/serve_http_early.inc`（新增）：
+   header-first `/Discover`/`/Ask` 200、Discover 400 ms drain、Ask 30 s/peer-waiting
+   drain、首次 HTTP 10 s、保留 `/Upload` 流式路径。
+2. `firmware/components/airdrop_protocol/airdrop_tls.c`：
+   - 旧 `serve_http` 仅留在 `#if 0` 的历史块中（不再编译）；
+   - single-active 路径：15 s 握手 deadline、32 KiB task stack、单 SSL context
+     reset 复用、4 项 session cache、backlog 12、`tls_listener_backlog_fd` 供 Ask drain；
+   - select racing listener：12 pending、100 ms select、MSG_PEEK、newest、
+     active 静默 >1.2 s 才抢占、握手成功 cull 其余、计数日志（ACCEPT 不逐条打，
+     ADOPT/PREEMPT/CULL/DEADLINE/PENDING-EVICT 才打）。
+3. `firmware/components/airdrop_protocol/airdrop_http.{c,h}`：
+   新增纯函数 `airdrop_http_classify_request()` / `airdrop_http_responds_before_body()`，
+   供固件和主机测试共享；`tests/test_airdrop_http.c` 增加 99 B Discover 头、
+   Ask 头、Upload、404 与边界测试。
+4. `firmware/components/airdrop_protocol/certs/s3bridge_lab_{cert,key}.pem`：
+   换成上游同款公开实验 ECDSA P-256 凭据（0BSD），说明见 certs/README.md。
+5. `firmware/components/awdl_research/awdl_link.{c,h}`：
+   新增 `awdl_build_mif_frame_esp32drop()`：按上游 `awdl_frame.h` 的 401 B
+   布局输出 leaf election、root metric/counter、self TSF、TXT `flags=1019`、
+   ht content 8、version `0x93/0x01`；SRV port 用我们的 `service->port`；
+   seq_ctrl 用统一 TX 序号；仅填充 `remaining_aw_length`/`next_aw_seq`
+   两个 live 字段。旧 `awdl_build_mif_frame[_service]()` 保留给历史测试。
+6. `firmware/components/awdl_research/awdl_echo.c`：
+   R6 广告路径改用新 MIF builder；其余 echo/mDNS 调度暂未改。
+7. `experiments/usb_ncm/sdkconfig.usb_r6_esp32drop.defaults`（新增 overlay）：
+   在 `sdkconfig.defaults + usb_airdrop_storage.defaults` 之后叠加：
+   DUAL_SLOT + SINGLE_ACTIVE_PREEMPT + UI_LATENCY_PROBE + 既有 mDNS 扩展/批处理
+   开关；`BRIDGE_AIRDROP_PORT=8770`（与上游 MIF/mDNS 一致）；关闭
+   SPLIT_FLIGHT / IMMEDIATE_AFTER_FLIGHT / SAME_WINDOW_POST_FLIGHT；
+   `LWIP_MAX_SOCKETS=24`、`LWIP_TCP_ACCEPTMBOX_SIZE=12`。
+
+## 4. 构建与主机验证结果
+
+- 主机 `ctest`：**20/20 通过**（包含新增 `esp32drop_header_first_routes` 与
+  `test_mif_esp32drop_layout` 的 TLV 链、TXT flags、SRV port、leaf/root、
+  self TSF、version 0x93、容量/非法 service 拒绝检查）。
+- 固件候选：
+  `firmware/build/esp32s3/usb_ncm_r6_esp32drop_candidate/s3_bridge_usb_ncm.bin`
+  - 大小 **983,760 B**（0xF02D0），app 分区余量 52%
+  - SHA-256 `4CC35B9434952FD6D1D88D6FE98CA17227611802BCDE5299606500C682FD876B`
+  - 构建日志 `logs/r6_esp32drop_build.log`；实际 sdkconfig 确认
+    `CONFIG_BRIDGE_AIRDROP_PORT=8770`、`SINGLE_ACTIVE_PREEMPT=y`、
+    `LWIP_MAX_SOCKETS=24`、`LWIP_TCP_ACCEPTMBOX_SIZE=12`，SPLIT_FLIGHT 三个
+    宏均未启用。
+- **首轮实机已烧录并完成（2026-12-24）**：`logs/r6_esp32drop_flash.log`
+  `Hash of data verified`；`logs/r6_esp32drop_boot8.log` 初始化正常，空闲
+  heap=105,308/min=102,744/largest=63,488 B，无 panic/WDT。
+- **90 s 实机轮 `logs/r6_esp32drop_round1.log`（1146 行）**：
+  - 用户确认 **看到 `s3bridge` 并选中发送了文件**；
+  - `AWDL-ECHO-TX` 新 MIF **401 B** 全部 `mif=401(ESP_OK)`；
+  - 4 次 ADOPT / 4 次 `TLS-ECDHE-ECDSA-WITH-AES-256-GCM-SHA384` TLS_UP，
+    **0 次握手失败/抢占/逐出**；
+  - 2 次 `/Discover`：`AIRDROP-HTTP-200 ... early=1 headers=99 wire=99`，
+    分别在 accept 后约 2.12 s（TLS_UP 1.19 s + 0.92 s 等待）和约 0.98 s
+    （TLS_UP 0.90 s + headers→200 约 2 ms）；随后 `DISCOVER-DRAIN binned=3930`；
+  - 1 次 `/Ask`：`AIRDROP-HTTP-200 ... early=1 headers=99`，随后
+    `ASK-DRAIN binned=4419 why=eof ms=161`（本轮 Ask body 仅 4,419 B，读到 EOF）；
+  - `/Upload` 连接 TLS_UP 后失败于
+    `AIRDROP-UPLOAD-ALLOC-FAIL what=body requested=57344 free=100052 largest=53248`：
+    旧代码把 24,576 B encoded body 与 32,768 B inflate dictionary 合并成
+    57,344 B 连续块，当时最大连续块 53,248 B；未进入 STORAGE/下载。
+  - 空闲 heap 105,296–106,964 B，min_heap 92,448 B；唯一 ALLOC-FAIL 为
+    Upload 工作区，无 panic/WDT。
+- **Upload 修复候选（已构建，用户选择先不烧录）**：
+  `firmware/build/esp32s3/usb_ncm_r6_esp32drop_uploadfix_candidate/s3_bridge_usb_ncm.bin`
+  - 大小 **983,792 B**（0xF02F0），SHA-256
+    `8D8302C19AACC544596BA8D36F7B11B28E21D13F6A96C4E03609BF51F988A577`
+  - `serve_upload()` 将 body 与 dict 拆为两个独立 `malloc`（24,576 B + 32,768 B），
+    不再要求 57,344 B 连续块；构建日志 `logs/r6_esp32drop_uploadfix_build.log`。
+  - 当前 COM4 板卡仍是首轮候选 `usb_ncm_r6_esp32drop_candidate`（983,760 B /
+    `4CC35B94…FD876B`）。
+
+### 4.1 后续两轮实机结果（2026-12-24）
+
+**fastmdns 中间轮**（`usb_ncm_r6_esp32drop_fastmdns_candidate`，983,696 B）：
+- mDNS responder 改为立即回复、同目标 50ms 内重复查询合并；echo_task 在等待旧
+  peer 窗口时若收到新 peer 的 MIF 立即重算窗口。
+- 首个 mDNS 查询→回复从 318.9 ms 降至 **2.55 ms**；首查询→首个 TCP accept 从
+  3.14 s 降至 **2.08 s**。
+- 但窗口内没有即时 TX drain 时，1.2 s 抢占杀掉了仍在等待下一窗的合法连接：
+  conn1 preempt、conn2 TLS_UP 后未收到 HTTP 请求，conn3 才成功；首个 Discover200
+  到首查询后 9.66 s。Upload 的 body/dict 两次 malloc 仍因最大连续块不足失败。
+
+**txdrain 最终轮**（当前板卡 `usb_ncm_r6_esp32drop_txdrain_candidate`，984,208 B，
+sha256 `B7CEC91D…D6E9C`，`logs/r6_esp32drop_txdrain_round1.log`）：
+- 新增 `tx_drain_task`：echo_task 先发 MIF，再发布窗口可用截止
+  `actual + window_len - 12 ms` 并通知；lwIP `driver_transmit` 入队即通知；drain
+  任务在窗口内即时调用 `awdl_netif_flush_tx(...,16)`，不再等下一窗。
+- Upload compact 工作区改回单块连续分配并把 encoded body 上限降为 **16 KiB**
+  （16,384 + 32,768 = 49,152 B，小于实测最大块 51,200–53,248 B）。
+- 结果：mDNS 回复 1.85 ms；**首个查询→首次 Discover200 = 4.2127 s**
+  （查询 8.527847 s→accept 10.634357 s→TLS_UP 11.816446 s→首字节
+  12.736513 s→200 响应 12.740518 s）；无抢占/握手失败/失败摘要。
+- Ask 200 到达，`ASK-DRAIN binned=4419 why=eof ms=101`；但本轮 Ask TLS 握手
+  8.74 s（异常偏长，无失败摘要，待查）。
+- Upload：accept 25.5784→TLS_UP 26.3283（0.75 s）→首字节 26.3339→响应
+  27.1390 s；`UPLOAD-BODY wire=5903 body=5890`；
+  `STORAGE-FILE result=ok name="s3-bridge-demo.bin" bytes=65536 sha256=f0a3…d7033 readback=ok`；
+  `STORAGE-META result=ok`；`AIRDROP-UPLOAD-STORAGE-OK files=2 bytes=65765`；
+  `tls=1 status=0 reason=http_done`。
+- USB HTTP 只读核对：`/api/airdrop` 返回 available=true/65536 B/同哈希；
+  `/airdrop-download` HTTP 200 下载 65,536 B，SHA-256 与源完全一致。
+- 用户确认：**“更快了，发送成功”**。本轮无 panic/WDT/ALLOC-FAIL；运行期
+  min_heap=33,780 B，空闲 heap≈102 KB/largest≈55 KB；16 KiB compact body 上限
+  小于此前24 KiB，较大真实文件仍需后续 PSRAM/更优流式方案。
+- **三次独立冷启动稳定性轮（2026-12-24，同一 txdrain 候选）**：
+  `logs/r6_esp32drop_stability_r1.log`、`r2.log`、`r3.log`，每轮 75 s，均由用户
+  实际打开分享面板、选择 `s3bridge` 并发送测试文件。
+
+| 轮次 | 首查询→Discover200 | accept→Discover200 | Ask accept→200 | Upload accept→响应 | 结果 |
+|---|---:|---:|---:|---:|---|
+| 1 | **1.324 s** | 1.058 s | 0.934 s | 1.416 s | Discover/Ask/Upload/存储/下载全通过；1 条副连接 234 ms 握手失败 |
+| 2 | **2.331 s** | 1.265 s | 1.075 s | 0.707 s | 全通过，0 失败摘要 |
+| 3 | **3.166 s** | 1.066 s | 1.073 s | 0.766 s | 全通过，0 失败摘要 |
+
+- 三轮均为 `STORAGE-FILE result=ok bytes=65536 sha256=f0a3…d7033 readback=ok`、
+  `STORAGE-META result=ok`、`AIRDROP-UPLOAD-STORAGE-OK`，无 panic/WDT/ALLOC-FAIL。
+  第 3 轮后 USB `/api/airdrop` 与 `/airdrop-download` 再次核对：HTTP 200、65,536 B、
+  SHA-256 一致。
+- 首查询→Discover200 三轮 **1.32 / 2.33 / 3.17 s，全部 ≤5 s**；上一轮偶发 Ask 握手
+  8.74 s 在本三轮的 `hs_ms` 为 **0.847 / 0.414 / 0.425 s**，未复现。Discover 的
+  accept→200 约1.06–1.27 s（主要为一个窗口的 TLS/请求等待），首查询到 accept 的
+  0.27–2.10 s 波动是总时延差异主要来源（iOS DNS-SD 步骤/用户操作时刻未打点）。
+- 运行期 `min_heap` 分别约 **31.4 / 33.2 / 34.5 KB**，空闲 largest 约53–55 KB；
+  compact encoded body 上限16 KiB，内存余量仍偏紧。当前 COM4 板卡为 txdrain 候选。
+
+### 4.2 后续稳定性增强试验：组合与 NDP/MTU 单变量均退化，已回退 txdrain
+
+- **组合候选 `usb_ncm_r6_esp32drop_txreliable_candidate`**（978,304 B，
+  `985C6E4E…36B1`）：启用 AP隐藏接口+本机MAC+`en_sys_seq=true`、TX-done重试
+  （7次/64槽）、NDP/MTU。启动正常（`TX probe AP mode local_mac=fa:5b:1b:92:0e:79`、
+  `AWDL-TX-DONE-RETRY ready=1`），但首查询→首个有效Discover200 **13.85 s**，
+  2次握手失败+1次抢占、Upload因 `largest=47,104 < 49,152` 分配失败；netif统计
+  `radio_fail=7`（NDP导致lwIP组播TX被驱动拒绝）、`done_fail=53`、`retry_drop=42`。
+  多变量同时引入，不能用于判断单一机制；按用户选择先回退 txdrain。
+- **NDP/MTU 单变量候选 `usb_ncm_r6_esp32drop_ndp_candidate`**（984,960 B，
+  `F4680F4F…F8E6`）：只启用 `NETIF_RX_NDP_MTU`（MTU/mtu6=1280、全部
+  for_us/sol_node/all_nodes IPv6喂lwIP、500ms ND6刷新、组播TX本地丢弃）。
+  启动正常；75 s实机 `logs/r6_esp32drop_ndp_round1.log` 仍退化：首查询
+  27.812403→首个有效Discover200 37.451395=**9.64 s**；1次抢占+2条失败摘要，
+  之后 Upload 成功落盘（65536/f0a3…d7033 readback=ok）。netif统计
+  `mcast_drop=7 rx_inject=304 neighbor=1/29/0 tx_enq=110 radio_ok=110 radio_fail=0`，
+  无panic/WDT/ALLOC-FAIL，min_heap=32,428 B。NDP单变量未显示收益且有退化迹象；
+  单轮不能排除iPhone/环境波动，但当前不应启用。
+- **已回退**：两次回退都重新烧录 `usb_ncm_r6_esp32drop_txdrain_candidate`
+  （984,208 B / `B7CEC91D…D6E9C`）并 Hash verified；`logs/r6_txdrain_rollback2_boot8.log`
+  启动显示 STA MAC `f8:5b:1b:92:0e:78`、`AWDL-TX-DRAIN ready=1`、无TX-DONE重试、
+  heap101,056/min99,364/largest59,392 B，无panic。**当前 COM4 板卡为 txdrain。**
+- **后续试验纪律**：先复测 txdrain 基线排除环境漂移；每次只开一个开关
+  （例如仅 `TX_AP_SYSTEM_SEQ`，暂不开 retry/NDP；或仅 MTU1280 不喂 ND）；
+  出现退化立即回退。大文件/PSRAM 按用户要求在前述稳定前不计划。
+- **基线复测**：`logs/r6_txdrain_baseline_recheck.log` 再次 3 连接全成功、0失败摘要；
+  Discover accept→200 1.0707s、Ask 1.0613s、Upload 1.4487s，STORAGE ok；
+  用户操作查询33.572208→Discover200 35.682631=2.1104s；证明环境未漂移。
+- **AP/system-seq 单开关**：修正AP下周期性组播公告后（候选977,040 B，
+  `1CEBE495…3C15`）实机 `logs/r6_esp32drop_ap_round1.log` 仍退化：lwIP启动期组播TX
+  被AP驱动拒绝（`radio_fail=7`、invalid frame control）；conn1握手失败+抢占；
+  Discover accept→200 3.001s；Upload `ALLOC-FAIL requested49152 largest45056`
+  （AP模式降低连续块）。无panic/WDT。结论：当前IDF驱动/组播/内存布局下不启用
+  AP/system-seq；已再次回退 txdrain（`logs/r6_txdrain_rollback3_flash.log` /
+  `_boot8.log`，STA MAC、TX-DRAIN ready、heap101,056/min97,916/largest59,392 B）。
+  可选实验overlay仅保留作分析，不应烧录。
+
+## 5. 实机验证步骤与首轮结果
+
+1. 首轮 `usb_ncm_r6_esp32drop_candidate` 已烧录，启动采集实际看到：
+   - `AIRDROP-TLS-LISTEN mode=single-active-preempt ready port=8770`
+   - `AIRDROP-TLS-SELECT mode=upstream-racing pending_max=12 preempt_silence_ms=1200 handshake_timeout_ms=15000`
+   - `TLS-SHARED-CONFIG ready=1 session_slots=2 auth=ecdsa-p256 session_cache=4`
+   - 无 panic/看门狗；heap/min_heap/largest=105,308/102,744/63,488 B。
+2. 冷启动 iPhone 分享面板点「隔空投送」，同时采集 ≥60 s：
+   - 看 `AWDL-ECHO-TX ... mif=401(ESP_OK)`：新 MIF 401 B 被驱动接受；
+   - 看 `AIRDROP-TLS-ADOPT ... accepted=N pending=...`：确认 iPhone 真的建立
+     TCP 且被 accept/adopt（即使 TLS 失败也有计数）；
+   - 看 `AIRDROP-TLS-CONNECTED ... cipher=TLS-ECDHE-ECDSA-...`：应协商
+     ECDSA 套件而非旧 ECDHE-RSA；
+   - 看 `AIRDROP-HTTP-200 route=/Discover ... early=1 headers=99 ...`：只到
+     头部就回 200 的直接证据；随后 `AIRDROP-HTTP-DISCOVER-DRAIN`；
+   - 用户选中后实际看到 `/Ask` 的 `AIRDROP-HTTP-200 ... early=1`、
+     `AIRDROP-HTTP-ASK-DRAIN binned=4419 why=eof ms=161`；本轮 body 小，iPhone
+     读到 200 后关闭连接，下一连接 `ADOPT accepted=4` 进入 `/Upload`。
+   - 首轮 `/Upload` 在 workspace 分配失败（见 §4）；待用户确认烧录 uploadfix 后，
+     再验证 `AIRDROP-UPLOAD-STORAGE-START/RESULT/OK`、`STORAGE-FILE readback=ok`、
+     `STORAGE-META ok`、`/api/airdrop` 与下载 SHA-256。
+3. 首轮已经证明「MIF 401 B + ECDSA/header-first/select listener」组合能让
+   iPhone 进入连接、Discover、Ask、Upload。待 uploadfix 验证 Upload 完整闭环后，
+   再做 3 次独立冷启动，统计「点隔空投送 → 目标出现 ≤5 s」、Discover200 时延、
+   Ask/Upload 成功率；若目标是进一步压缩 5 s UI 门禁，再优先做 MIF 3–4 次/窗、
+   TX-done/窗口内唤醒与 NDP/MTU 的 P2/P3/P4。
+
+## 6. 已知边界与后续优先级
+
+- **仍是单 MIF/窗、旧 echo 调度**：未移植 `awdl_tick` 的 15 ms 网格、PSF
+  gauge/PLL/election；MIF 的 live 字段仍来自 peer schedule 外推，未达上游
+  PLL 精度。上游 iOS 候选列表依赖 MIF 频度；若新候选仍停在 mDNS 查询阶段，
+  下一步应做 MIF 3–4 次/窗或完整 cadence。
+- **未移植 TX-done 重试/窗口内唤醒**：仅关闭了 SPLIT_FLIGHT，使一个完整
+  server flight 可在窗初一次 flush 至多 10 帧；窗口中途产生的 ACK/响应仍要
+  等下一窗，且 raw TX 失败无 TX-done 重试。
+- **未移植 NDP 喂 lwIP/MTU1280**：旧 awdl_netif 仍只喂 TCP，NDP/ICMPv6 与
+  邻居刷新未对齐上游。
+- **mDNS 仍是旧批量门控 responder**：未搬到 RX tap 即时单播；上游认为其是
+  次要优化，本候选先验证 MIF 字节与 TLS/HTTP 主链。
+- **上传仍是 raw flash 单文件 64 KiB 流式路径**：没有 PSRAM/6 MiB 解码，
+  Ask 的 drain 只丢弃不解析；不改变既有的单文件/匿名自签/Apple 身份未实现边界。

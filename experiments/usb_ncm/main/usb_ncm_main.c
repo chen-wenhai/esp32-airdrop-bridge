@@ -193,6 +193,28 @@ void app_main(void)
                  echo_counts.driver_failed, echo_counts.last_error, echo_counts.valid_mifs,
                  echo_counts.rx_data_frames, echo_counts.rx_ipv6_frames,
                  echo_counts.echo_replies, echo_counts.neighbor_advertisements);
+#if CONFIG_USB_NCM_AIRDROP_RECEIVER
+        const awdl_netif_stats_t netif_counts = awdl_netif_stats();
+        ESP_LOGI(TAG, "AWDL netif: tx_enq=%lu radio_ok=%lu radio_fail=%lu "
+                      "done_ok=%lu done_fail=%lu retry_q=%lu retry_exhaust=%lu retry_drop=%lu "
+                      "mcast_drop=%lu rx_filtered=%lu rx_inject=%lu rx_fail=%lu "
+                      "neighbor=%lu/%lu/%lu",
+                 (unsigned long)netif_counts.tx_enqueued,
+                 (unsigned long)netif_counts.tx_radio_ok,
+                 (unsigned long)netif_counts.tx_radio_failed,
+                 (unsigned long)netif_counts.tx_done_ok,
+                 (unsigned long)netif_counts.tx_done_failed,
+                 (unsigned long)netif_counts.tx_retry_queued,
+                 (unsigned long)netif_counts.tx_retry_exhausted,
+                 (unsigned long)netif_counts.tx_retry_dropped,
+                 (unsigned long)netif_counts.tx_multicast_dropped,
+                 (unsigned long)netif_counts.rx_filtered,
+                 (unsigned long)netif_counts.rx_injected,
+                 (unsigned long)netif_counts.rx_inject_failed,
+                 (unsigned long)netif_counts.neighbors_added,
+                 (unsigned long)netif_counts.neighbors_refreshed,
+                 (unsigned long)netif_counts.neighbor_failed);
+#endif
         ESP_LOGI(TAG, "heap=%u B min_heap=%u B largest_internal_block=%u B",
                  (unsigned)esp_get_free_heap_size(),
                  (unsigned)esp_get_minimum_free_heap_size(),

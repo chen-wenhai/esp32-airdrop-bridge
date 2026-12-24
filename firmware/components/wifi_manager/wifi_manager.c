@@ -16,6 +16,10 @@
 
 static const char *TAG = "wifi_manager";
 static portMUX_TYPE rx_lock = portMUX_INITIALIZER_UNLOCKED;
+#if CONFIG_BRIDGE_AIRDROP_TX_AP_SYSTEM_SEQ
+static uint8_t awdl_if_mac[6];
+static bool awdl_if_mac_valid;
+#endif
 typedef struct {
     unsigned management;
     unsigned data;
@@ -174,6 +178,36 @@ esp_err_t wifi_manager_start_passive_rx(uint8_t channel)
 
 esp_err_t wifi_manager_start_tx_probe(uint8_t channel)
 {
+#if CONFIG_BRIDGE_AIRDROP_TX_AP_SYSTEM_SEQ
+    /* ESP32Drop wifi_probe_init(): hidden AP with a locally administered MAC
+     * equal to the AWDL identity. The AP exists only so the driver accepts
+     * raw TX; its interface MAC must match the source/addr1 used in AWDL
+     * frames so hardware ACK/retransmission works. */
+    ESP_RETURN_ON_ERROR(init_driver(), TAG, "driver initialization failed");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_AP), TAG, "AP mode failed");
+    uint8_t mac[6] = {0};
+    ESP_RETURN_ON_ERROR(esp_wifi_get_mac(WIFI_IF_AP, mac), TAG, "AP MAC read failed");
+    mac[0] = (uint8_t)((mac[0] | 0x02) & 0xfe);
+    ESP_RETURN_ON_ERROR(esp_wifi_set_mac(WIFI_IF_AP, mac), TAG, "AP MAC set failed");
+    memcpy(awdl_if_mac, mac, sizeof(awdl_if_mac));
+    awdl_if_mac_valid = true;
+    wifi_config_t config = {0};
+    static const char probe_ssid[] = "s3bridge-awdl-probe";
+    memcpy(config.ap.ssid, probe_ssid, sizeof(probe_ssid) - 1);
+    config.ap.ssid_len = (uint8_t)(sizeof(probe_ssid) - 1);
+    config.ap.channel = channel;
+    config.ap.authmode = WIFI_AUTH_OPEN;
+    config.ap.ssid_hidden = 1;
+    config.ap.max_connection = 0;
+    config.ap.beacon_interval = 60000;
+    ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_AP, &config), TAG, "AP config failed");
+    ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "AP start failed");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_ps(WIFI_PS_NONE), TAG, "PS none failed");
+    ESP_RETURN_ON_ERROR(start_promiscuous(channel), TAG, "promiscuous start failed");
+    ESP_LOGI(TAG, "TX probe AP mode channel=%u local_mac=%02x:%02x:%02x:%02x:%02x:%02x",
+             (unsigned)channel, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    return ESP_OK;
+#else
     // esp_wifi_80211_tx() requires station, AP, or station/AP mode. Station mode
     // without a connection keeps the radio on the given channel with no SSID.
     wifi_config_t config = {0};
@@ -189,11 +223,20 @@ esp_err_t wifi_manager_start_tx_probe(uint8_t channel)
     ESP_LOGI(TAG, "TX probe channel=%u local_mac=%02x:%02x:%02x:%02x:%02x:%02x",
              (unsigned)channel, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     return ESP_OK;
+#endif
 }
 
 esp_err_t wifi_manager_local_mac(uint8_t mac[6])
 {
+#if CONFIG_BRIDGE_AIRDROP_TX_AP_SYSTEM_SEQ
+    if (mac == NULL || !awdl_if_mac_valid) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    memcpy(mac, awdl_if_mac, sizeof(awdl_if_mac));
+    return ESP_OK;
+#else
     return esp_read_mac(mac, ESP_MAC_WIFI_STA);
+#endif
 }
 
 void wifi_manager_log_rx_counts(void)

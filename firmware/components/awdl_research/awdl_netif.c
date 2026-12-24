@@ -1,4 +1,5 @@
 #include "awdl_netif.h"
+#include "awdl_echo.h"
 #include "awdl_tcp_meta.h"
 #include "awdl_txseq.h"
 
@@ -9,12 +10,8 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_net_stack.h"
-#include "esp_wifi.h"
-#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_GATED || CONFIG_BRIDGE_AIRDROP_TLS_TRACE || \
-    CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT || \
-    CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT
 #include "esp_timer.h"
-#endif
+#include "esp_wifi.h"
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
 #include "awdl_tls_trace.h"
 #endif
@@ -26,6 +23,14 @@
 #include "lwip/tcpip.h"
 
 static const char *TAG = "awdl_netif";
+
+#if CONFIG_BRIDGE_AIRDROP_TX_AP_SYSTEM_SEQ
+#define AWDL_RAW_TX_IFACE WIFI_IF_AP
+#define AWDL_RAW_TX_SYS_SEQ true
+#else
+#define AWDL_RAW_TX_IFACE WIFI_IF_STA
+#define AWDL_RAW_TX_SYS_SEQ false
+#endif
 
 #if CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH
 #define AWDL_NETIF_TX_MODE_NAME "batch"
@@ -40,7 +45,8 @@ static const char *TAG = "awdl_netif";
 enum {
     NETIF_RX_QUEUE_DEPTH = 4,
     NETIF_TX_QUEUE_DEPTH = 10,
-    NETIF_TX_MAX_BYTES = AWDL_NETIF_MTU + 14,
+    NETIF_TX_MTU_BYTES = AWDL_NETIF_MTU + 14,
+    NETIF_FRAME_BYTES = AWDL_NETIF_MAX_ETHERNET_BYTES,
     NETIF_RX_TASK_STACK = 4096,
     NETIF_RX_TASK_PRIORITY = 5,
 #if !CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH
@@ -51,7 +57,7 @@ enum {
 
 typedef struct {
     uint16_t length;
-    uint8_t bytes[NETIF_TX_MAX_BYTES];
+    uint8_t bytes[NETIF_FRAME_BYTES];
 } net_frame_t;
 
 typedef struct {
@@ -88,6 +94,7 @@ static volatile uint64_t same_window_until_us;
 static bool have_last_neighbor;
 static uint8_t last_neighbor_ip[16];
 static uint8_t last_neighbor_mac[6];
+static int64_t last_neighbor_learn_us;
 
 // Each of these belongs to exactly one serialized context: tx scratch to the
 // lwIP tcpip thread, rx scratch to the RX task, radio scratch to echo_task.
@@ -96,6 +103,19 @@ static net_frame_t rx_task_scratch;
 static net_frame_t promiscuous_rx_scratch;
 static net_frame_t radio_tx_scratch;
 static uint8_t radio_raw_scratch[AWDL_DATA_FRAME_MAX];
+
+#if CONFIG_BRIDGE_AIRDROP_TX_DONE_RETRY
+enum {
+    NETIF_TX_RETRY_MAX = 7,
+    NETIF_TX_RETRY_SLOTS = 64,
+};
+/* Owned by the Wi-Fi task (submit_frame in the lwIP tcpip task writes the
+ * per-seq metadata; callback clears in-flight and may re-queue). */
+static volatile uint16_t netif_retry_seq[NETIF_TX_RETRY_SLOTS];
+static volatile uint8_t netif_retry_count[NETIF_TX_RETRY_SLOTS];
+static volatile uint8_t netif_inflight_used[NETIF_TX_RETRY_SLOTS];
+static net_frame_t netif_retry_scratch; /* only the TX-done callback touches */
+#endif
 
 #if CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT
 static volatile bool fast_post_flight_active;
@@ -178,10 +198,21 @@ static esp_err_t driver_transmit(void *handle, void *buffer, size_t length)
 {
     (void)handle;
     if (!initialized || tx_queue == NULL || !buffer || length < 14 ||
-        length > NETIF_TX_MAX_BYTES) {
+        length > NETIF_TX_MTU_BYTES) {
         ++stats.tx_queue_dropped;
         return ESP_ERR_INVALID_SIZE;
     }
+#if CONFIG_BRIDGE_AIRDROP_NETIF_RX_NDP_MTU
+    /* esp_wifi_80211_tx refuses a raw DATA frame with a group destination.
+     * lwIP now emits multicast NS/MLD when we feed it all IPv6; those are not
+     * converted to AWDL ACTION frames here, so drop them locally instead of
+     * handing the driver frames it will always reject. Unicast NA/TCP still
+     * drains normally. Our own periodic NS/MIF/Echo cadence covers discovery. */
+    if ((((const uint8_t *)buffer)[0] & 0x01) != 0) {
+        ++stats.tx_multicast_dropped;
+        return ESP_OK;
+    }
+#endif
     driver_tx_scratch.length = (uint16_t)length;
     memcpy(driver_tx_scratch.bytes, buffer, length);
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE || CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT
@@ -203,6 +234,9 @@ static esp_err_t driver_transmit(void *handle, void *buffer, size_t length)
         return ESP_ERR_NO_MEM;
     }
     ++stats.tx_enqueued;
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH
+    awdl_echo_notify_tx_ready();
+#endif
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
     awdl_tls_trace_observe_tx_enqueue((const uint8_t *)buffer, length, trace_time_us,
                                       CONFIG_BRIDGE_AIRDROP_PORT,
@@ -240,6 +274,23 @@ static void rx_task(void *argument)
         const uint8_t *ipv6 = rx_task_scratch.bytes + 14;
         const uint8_t *source_ip = ipv6 + 8;
         const uint8_t *source_mac = rx_task_scratch.bytes + 6;
+#if CONFIG_BRIDGE_AIRDROP_NETIF_RX_NDP_MTU
+        if (source_ip[0] == 0xfe && source_ip[1] == 0x80) {
+            const int64_t now = esp_timer_get_time();
+            const bool changed = !have_last_neighbor ||
+                                 memcmp(source_ip, last_neighbor_ip, 16) != 0 ||
+                                 memcmp(source_mac, last_neighbor_mac, 6) != 0;
+            /* ESP32Drop seed_refresh(): keep the tiny lwIP ND6 table fresh
+             * while the peer is active; refresh at most every 500 ms. */
+            if (changed || now - last_neighbor_learn_us >= 500000) {
+                learn_neighbor(source_ip, source_mac);
+                memcpy(last_neighbor_ip, source_ip, 16);
+                memcpy(last_neighbor_mac, source_mac, 6);
+                last_neighbor_learn_us = now;
+                have_last_neighbor = true;
+            }
+        }
+#else
         if (!have_last_neighbor || memcmp(source_ip, last_neighbor_ip, 16) != 0 ||
             memcmp(source_mac, last_neighbor_mac, 6) != 0) {
             learn_neighbor(source_ip, source_mac);
@@ -247,6 +298,7 @@ static void rx_task(void *argument)
             memcpy(last_neighbor_mac, source_mac, 6);
             have_last_neighbor = true;
         }
+#endif
         uint8_t *owned = malloc(rx_task_scratch.length);
         if (!owned) {
             ++stats.rx_inject_failed;
@@ -323,8 +375,16 @@ static bool submit_frame(const net_frame_t *frame, const uint8_t self_mac[6],
                                        CONFIG_BRIDGE_AIRDROP_PORT);
     }
 #endif
-    const esp_err_t result = esp_wifi_80211_tx(WIFI_IF_STA, radio_raw_scratch,
-                                               (int)raw_length, false);
+#if CONFIG_BRIDGE_AIRDROP_TX_DONE_RETRY
+    const uint16_t awdl_seq = (uint16_t)(radio_raw_scratch[34] |
+                                         ((uint16_t)radio_raw_scratch[35] << 8));
+    const uint8_t retry_slot = (uint8_t)(awdl_seq & (NETIF_TX_RETRY_SLOTS - 1));
+    netif_retry_seq[retry_slot] = awdl_seq;
+    netif_retry_count[retry_slot] = 0;
+    netif_inflight_used[retry_slot] = 1;
+#endif
+    const esp_err_t result = esp_wifi_80211_tx(AWDL_RAW_TX_IFACE, radio_raw_scratch,
+                                               (int)raw_length, AWDL_RAW_TX_SYS_SEQ);
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
     if (trace_tcp_ok) {
         awdl_tls_trace_record_tx_radio(AWDL_TLS_TRACE_TX_RADIO_POST, &trace_tcp,
@@ -339,6 +399,9 @@ static bool submit_frame(const net_frame_t *frame, const uint8_t self_mac[6],
         ++stats.tx_radio_ok;
     } else {
         ++stats.tx_radio_failed;
+#if CONFIG_BRIDGE_AIRDROP_TX_DONE_RETRY
+        netif_inflight_used[retry_slot] = 0;
+#endif
     }
 #if !CONFIG_BRIDGE_AIRDROP_QUIET_FRAME_LOGS
     const uint8_t *ip = frame->bytes + 14;
@@ -359,6 +422,64 @@ static bool submit_frame(const net_frame_t *frame, const uint8_t self_mac[6],
 #endif
     return true;
 }
+
+#if CONFIG_BRIDGE_AIRDROP_TX_DONE_RETRY
+/* ESP32Drop raw_tx_done_cb(), adapted to our Ethernet-frame TX queue:
+ * successful completions just clear the in-flight mark. A failed unicast
+ * IPv6/TCP netif frame is converted back from the raw 802.11 shape (dest at
+ * +4, source at +10, IPv6 at +40) to an Ethernet frame and put at the HEAD of
+ * the window-gated queue, up to 7 retries per AWDL sequence. Immediate
+ * mDNS/Echo frames also use the AWDL data shape but were never marked
+ * in-flight here, so their completions are ignored. */
+static void awdl_netif_tx_done_cb(const esp_80211_tx_info_t *ti)
+{
+    if (!ti || !ti->data) {
+        return;
+    }
+    const uint8_t *f = ti->data;
+    const bool ok = (ti->tx_status == WIFI_SEND_SUCCESS);
+    if ((f[0] & 0x0c) != 0x08) {
+        return; /* action frames (MIF/NS) are not retried */
+    }
+    if (f[32] != 0x03 || f[33] != 0x04 || (f[40] >> 4) != 6) {
+        return;
+    }
+    const uint16_t seq = (uint16_t)f[34] | ((uint16_t)f[35] << 8);
+    const uint8_t slot = (uint8_t)(seq & (NETIF_TX_RETRY_SLOTS - 1));
+    if (!netif_inflight_used[slot] || netif_retry_seq[slot] != seq) {
+        return;
+    }
+    netif_inflight_used[slot] = 0;
+    if (ok) {
+        ++stats.tx_done_ok;
+        return;
+    }
+    ++stats.tx_done_failed;
+    if (netif_retry_count[slot] >= NETIF_TX_RETRY_MAX) {
+        ++stats.tx_retry_exhausted;
+        return;
+    }
+    const uint16_t iplen = ((uint16_t)f[44] << 8) | (uint16_t)f[45];
+    const size_t ethernet_length = 14u + (size_t)iplen;
+    if (iplen < 40u || ethernet_length > NETIF_FRAME_BYTES) {
+        ++stats.tx_retry_dropped;
+        return;
+    }
+    netif_retry_scratch.length = (uint16_t)ethernet_length;
+    memcpy(netif_retry_scratch.bytes, f + 4, 6);
+    memcpy(netif_retry_scratch.bytes + 6, f + 10, 6);
+    netif_retry_scratch.bytes[12] = 0x86;
+    netif_retry_scratch.bytes[13] = 0xdd;
+    memcpy(netif_retry_scratch.bytes + 14, f + 40, iplen);
+    ++netif_retry_count[slot];
+    if (xQueueSendToFront(tx_queue, &netif_retry_scratch, 0) == pdTRUE) {
+        ++stats.tx_retry_queued;
+        awdl_echo_notify_tx_ready();
+    } else {
+        ++stats.tx_retry_dropped;
+    }
+}
+#endif
 
 #if CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH
 #if CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT
@@ -474,8 +595,8 @@ static bool fast_post_flight_transmit(const net_frame_t *frame, uint64_t trace_t
                                        CONFIG_BRIDGE_AIRDROP_PORT);
     }
 #endif
-    const esp_err_t result = esp_wifi_80211_tx(WIFI_IF_STA, fast_radio_raw_scratch,
-                                               (int)raw_length, false);
+    const esp_err_t result = esp_wifi_80211_tx(AWDL_RAW_TX_IFACE, fast_radio_raw_scratch,
+                                               (int)raw_length, AWDL_RAW_TX_SYS_SEQ);
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
     if (trace_tcp_ok) {
         awdl_tls_trace_record_tx_radio(AWDL_TLS_TRACE_TX_RADIO_POST, &trace_tcp,
@@ -656,6 +777,22 @@ static void tx_task(void *argument)
 }
 #endif
 
+/* Run on the lwIP tcpip thread via esp_netif_tcpip_exec(): touching struct
+ * netif fields directly from the application task trips the thread-safety
+ * assert in some IDF configurations. IPv6 TCP reads mtu6, so both must move. */
+static esp_err_t awdl_netif_set_mtu_cb(void *ctx)
+{
+    if (!lwip_netif) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const uint16_t mtu = (uint16_t)(uintptr_t)ctx;
+    lwip_netif->mtu = mtu;
+#if LWIP_IPV6
+    lwip_netif->mtu6 = mtu;
+#endif
+    return ESP_OK;
+}
+
 esp_err_t awdl_netif_start(const uint8_t self_mac[6])
 {
     if (initialized) {
@@ -686,6 +823,18 @@ esp_err_t awdl_netif_start(const uint8_t self_mac[6])
         ESP_LOGE(TAG, "queue allocation failed rx=%p tx=%p", (void *)rx_queue, (void *)tx_queue);
         return ESP_ERR_NO_MEM;
     }
+#if CONFIG_BRIDGE_AIRDROP_TX_DONE_RETRY
+    memset((void *)netif_retry_seq, 0, sizeof(netif_retry_seq));
+    memset((void *)netif_retry_count, 0, sizeof(netif_retry_count));
+    memset((void *)netif_inflight_used, 0, sizeof(netif_inflight_used));
+    const esp_err_t tx_cb_result = esp_wifi_register_80211_tx_cb(awdl_netif_tx_done_cb);
+    if (tx_cb_result != ESP_OK) {
+        ESP_LOGE(TAG, "register raw TX-done callback failed: %s", esp_err_to_name(tx_cb_result));
+        return tx_cb_result;
+    }
+    ESP_LOGI(TAG, "AWDL-TX-DONE-RETRY ready=1 max_retries=%u slots=%u",
+             (unsigned)NETIF_TX_RETRY_MAX, (unsigned)NETIF_TX_RETRY_SLOTS);
+#endif
 
     driver.base.post_attach = driver_post_attach;
     esp_netif_inherent_config_t base_config = {
@@ -723,10 +872,12 @@ esp_err_t awdl_netif_start(const uint8_t self_mac[6])
         ESP_LOGE(TAG, "esp_netif_get_netif_impl returned NULL");
         return ESP_FAIL;
     }
-    lwip_netif->mtu = AWDL_NETIF_MTU;
-#if defined(LWIP_ND6_ALLOW_RA_UPDATES) && LWIP_ND6_ALLOW_RA_UPDATES
-    lwip_netif->mtu6 = AWDL_NETIF_MTU;
-#endif
+    result = esp_netif_tcpip_exec(awdl_netif_set_mtu_cb,
+                                 (void *)(uintptr_t)AWDL_NETIF_MTU);
+    if (result != ESP_OK) {
+        ESP_LOGE(TAG, "AWDL netif MTU set failed: %s", esp_err_to_name(result));
+        return result;
+    }
     result = esp_netif_create_ip6_linklocal(awdl_netif);
     if (result != ESP_OK) {
         ESP_LOGE(TAG, "link-local address creation failed: %s", esp_err_to_name(result));
@@ -806,14 +957,37 @@ void awdl_netif_receive(const awdl_data_t *data)
         ++stats.rx_filtered;
         return;
     }
-    // Only IPv6/TCP addressed to our derived link-local address. This prevents
-    // mDNS/Echo probe traffic from being consumed by lwIP or generating ICMPv6
-    // errors unrelated to the listener experiment.
+#if CONFIG_BRIDGE_AIRDROP_NETIF_RX_NDP_MTU
+    /* ESP32Drop handle_data(): feed every IPv6 frame for us OR for the
+     * solicited-node/all-nodes multicast groups lwIP needs for NDP/MLD.
+     * Next-header is deliberately unrestricted (ICMPv6, UDP, TCP...). The
+     * application-layer mDNS tap still sees the original frame separately in
+     * awdl_echo_observe_rx; generic ff02::fb multicast is not injected here. */
+    const bool for_us = memcmp(data->destination, own_mac, 6) == 0;
+    const bool sol_node = data->destination[0] == 0x33 &&
+                          data->destination[1] == 0x33 &&
+                          data->destination[2] == 0xff &&
+                          data->destination[3] == own_mac[3] &&
+                          data->destination[4] == own_mac[4] &&
+                          data->destination[5] == own_mac[5];
+    const bool all_nodes = data->destination[0] == 0x33 &&
+                           data->destination[1] == 0x33 &&
+                           data->destination[2] == 0x00 &&
+                           data->destination[3] == 0x00 &&
+                           data->destination[4] == 0x00 &&
+                           data->destination[5] == 0x01;
+    if (!for_us && !sol_node && !all_nodes) {
+        ++stats.rx_filtered;
+        return;
+    }
+#else
+    // Legacy path: only IPv6/TCP addressed to our derived link-local address.
     if (data->payload[6] != 6 || memcmp(data->payload + 24, own_ipv6, 16) != 0 ||
         memcmp(data->destination, own_mac, 6) != 0) {
         ++stats.rx_filtered;
         return;
     }
+#endif
     size_t ethernet_length = 0;
     if (!awdl_data_to_ethernet(data, promiscuous_rx_scratch.bytes,
                                sizeof(promiscuous_rx_scratch.bytes), &ethernet_length) ||

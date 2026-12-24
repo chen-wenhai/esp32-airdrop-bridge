@@ -250,11 +250,93 @@ static void test_mif_airdrop_service(void)
                                         "s3-bridge", &bad) == 0);
 }
 
+static void test_mif_esp32drop_layout(void)
+{
+    awdl_peer_t peer = make_peer();
+    uint8_t frame[AWDL_MIF_FRAME_MAX];
+    const awdl_mif_service_t service = {
+        .service_id = "f85b1b920e78",
+        .host_name = "s3bridge",
+        .port = 8770,
+    };
+    const uint64_t now = 10429984;
+    const size_t length = awdl_build_mif_frame_esp32drop(
+        frame, sizeof(frame), self_mac, &peer, now, 0x321, &service);
+    assert(length == 401);
+    assert(frame[22] == 0x10 && frame[23] == 0x32);
+    assert(frame[0] == 0xd0);
+    assert(memcmp(frame + 10, self_mac, 6) == 0);
+    // phy_tx / target_tx are OUR clock at submission, not the peer's clock.
+    const uint32_t own_tsf = (uint32_t)now;
+    assert((uint32_t)frame[32] == (own_tsf & 0xff));
+    assert((uint32_t)frame[33] == ((own_tsf >> 8) & 0xff));
+    assert((uint32_t)frame[34] == ((own_tsf >> 16) & 0xff));
+    assert((uint32_t)frame[35] == ((own_tsf >> 24) & 0xff));
+    assert(memcmp(frame + 32, frame + 36, 4) == 0);
+
+    // Walk every TLV: the chain must be self-consistent and end at length.
+    size_t pos = 40;
+    unsigned service_records = 0;
+    bool saw_txt_flags = false;
+    bool saw_srv_port = false;
+    while (pos < length) {
+        assert(pos + 3 <= length);
+        const uint8_t type = frame[pos];
+        const uint16_t value_len = (uint16_t)(frame[pos + 1] | (frame[pos + 2] << 8));
+        assert(pos + 3 + value_len <= length);
+        if (type == 2) {
+            service_records++;
+            if (value_len == 33) {
+                assert(memcmp(frame + pos + 3 + value_len - 10, "flags=1019", 10) == 0);
+                saw_txt_flags = true;
+            }
+            if (value_len == 43) {
+                /* value = name_len(2) + owner(15) + type(1) + data_len(2)
+                 * + class(2) + priority(2) + weight(2) + port(2) + target(15). */
+                assert(frame[pos + 3 + 26] == 0x22);
+                assert(frame[pos + 3 + 27] == 0x42);
+                saw_srv_port = true;
+            }
+        }
+        pos += 3 + value_len;
+    }
+    assert(pos == length);
+    assert(service_records == 3 && saw_txt_flags && saw_srv_port);
+
+    awdl_peer_t parsed;
+    assert(awdl_parse_mif_peer(frame, length, -30, now, &parsed));
+    assert(awdl_peer_usable(&parsed));
+    assert(parsed.version == 0x93 && parsed.device_class == 1);
+    assert(memcmp(parsed.election_master, master_mac, 6) == 0);
+    assert(memcmp(parsed.election_sync_master, master_mac, 6) == 0);
+    assert(parsed.distance_to_master == 1);
+    assert(parsed.master_counter == 1234 && parsed.master_metric == 510);
+    assert(parsed.self_metric == 60 && parsed.self_counter == 0);
+    assert(parsed.has_sync && parsed.has_plan && parsed.has_election_v2 && parsed.has_version);
+    assert(parsed.phy_tx_time == own_tsf && parsed.target_tx_time == own_tsf);
+
+    // Capacity floor, null arguments and invalid service identity are refused.
+    assert(awdl_build_mif_frame_esp32drop(frame, 511, self_mac, &peer, now, 1, &service) == 0);
+    assert(awdl_build_mif_frame_esp32drop(NULL, sizeof(frame), self_mac, &peer, now, 1,
+                                          &service) == 0);
+    assert(awdl_build_mif_frame_esp32drop(frame, sizeof(frame), self_mac, &peer,
+                                          peer.observed_us - 1, 1, &service) == 0);
+    awdl_mif_service_t bad = service;
+    bad.port = 0;
+    assert(awdl_build_mif_frame_esp32drop(frame, sizeof(frame), self_mac, &peer, now, 1,
+                                          &bad) == 0);
+    bad = service;
+    bad.service_id = "short";
+    assert(awdl_build_mif_frame_esp32drop(frame, sizeof(frame), self_mac, &peer, now, 1,
+                                          &bad) == 0);
+}
+
 int main(void)
 {
     test_schedule();
     test_mif_round_trip();
     test_mif_rejects();
     test_mif_airdrop_service();
+    test_mif_esp32drop_layout();
     return 0;
 }

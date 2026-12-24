@@ -1,0 +1,4 @@
+# Single-variable trial on the verified txdrain baseline:
+# ONLY enable ESP32Drop's hidden AP interface with locally administered MAC
+# and en_sys_seq=true raw TX. TX-done retry and NDP/MTU remain disabled.
+CONFIG_BRIDGE_AIRDROP_TX_AP_SYSTEM_SEQ=y

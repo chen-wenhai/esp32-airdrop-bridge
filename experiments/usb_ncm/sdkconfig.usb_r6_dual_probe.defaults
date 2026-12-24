@@ -1,0 +1,5 @@
+# R6 UI-latency diagnostic overlay on top of the R6 baseline defaults.
+# Same dual-slot candidate behavior plus one AIRDROP-UI-LATENCY summary line per
+# connection (RAM timestamps only; no per-frame or per-window UART added).
+CONFIG_BRIDGE_AIRDROP_TLS_DUAL_SLOT=y
+CONFIG_BRIDGE_AIRDROP_UI_LATENCY_PROBE=y

@@ -204,6 +204,24 @@ add_test(NAME demo_download_http
 add_test(NAME ask_response_plist
          COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_ask_response.py")
 
+add_test(NAME discover_response_plist
+         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_discover_response.py")
+
+add_executable(test_r6_tls_scheduler
+               test_r6_tls_scheduler.c
+               "${airdrop_protocol_dir}/r6_tls_scheduler.c")
+target_include_directories(test_r6_tls_scheduler PRIVATE
+                           "${airdrop_protocol_dir}/include")
+set_target_properties(test_r6_tls_scheduler PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_r6_tls_scheduler PRIVATE /W4 /WX)
+    target_compile_definitions(test_r6_tls_scheduler PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_r6_tls_scheduler PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME r6_tls_scheduler COMMAND test_r6_tls_scheduler)
+
 add_executable(test_airdrop_cpio_stream
                test_airdrop_cpio_stream.c
                "../firmware/components/airdrop_protocol/airdrop_upload.c")

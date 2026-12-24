@@ -1,5 +1,7 @@
 #include "awdl_echo.h"
 
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "sdkconfig.h"
@@ -8,6 +10,9 @@
 #include "awdl_txseq.h"
 #if CONFIG_BRIDGE_AIRDROP_ADVERTISE
 #include "airdrop_advert.h"
+#if CONFIG_BRIDGE_AIRDROP_MDNS_EXTENDED_RECORDS
+#include "airdrop_advert_ext.h"
+#endif
 #endif
 #if CONFIG_BRIDGE_AIRDROP_NETIF
 #include "awdl_netif.h"
@@ -27,10 +32,19 @@ bool airdrop_sender_next_query(airdrop_mdns_query_request_t *request);
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
 static const char *TAG = "awdl_echo";
+
+#if CONFIG_BRIDGE_AIRDROP_TX_AP_SYSTEM_SEQ
+#define AWDL_RAW_TX_IFACE WIFI_IF_AP
+#define AWDL_RAW_TX_SYS_SEQ true
+#else
+#define AWDL_RAW_TX_IFACE WIFI_IF_STA
+#define AWDL_RAW_TX_SYS_SEQ false
+#endif
 
 enum {
     WINDOW_GUARD_US = 4000,
@@ -55,6 +69,20 @@ typedef struct {
 
 static portMUX_TYPE echo_lock = portMUX_INITIALIZER_UNLOCKED;
 static echo_context_t echo;
+/* Bumped whenever the selected peer changes; lets echo_task abandon a wait
+ * already scheduled against the previous peer's channel plan. */
+static volatile uint32_t echo_peer_generation;
+#if CONFIG_BRIDGE_AIRDROP_NETIF && CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH && \
+    CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+enum {
+    TX_DRAIN_TASK_STACK = 4096,
+    TX_DRAIN_TASK_PRIORITY = 6,
+    TX_DRAIN_TAIL_GUARD_US = 12000,
+};
+static TaskHandle_t tx_drain_task_handle;
+static portMUX_TYPE tx_drain_lock = portMUX_INITIALIZER_UNLOCKED;
+static uint64_t tx_drain_usable_until_us;
+#endif
 
 // With unified TX sequencing enabled every sender reserves numbers from the
 // same allocator. The legacy counters are then left untouched so they cannot
@@ -85,7 +113,11 @@ static void take_sequence_pair(uint16_t *legacy_wifi, uint16_t *legacy_awdl,
 
 #if CONFIG_BRIDGE_AIRDROP_ADVERTISE
 enum {
+#if CONFIG_BRIDGE_AIRDROP_MDNS_BATCHED_REPLIES
+    ADVERT_QUERY_QUEUE_DEPTH = 16,
+#else
     ADVERT_QUERY_QUEUE_DEPTH = 4,
+#endif
     MDNS_TASK_STACK = 6144,
 };
 
@@ -99,6 +131,10 @@ typedef struct {
     uint8_t target_mac[6];
     uint8_t target_ip[16];
     uint16_t target_port;
+#if CONFIG_BRIDGE_AIRDROP_MDNS_LATENCY_PROBE
+    uint64_t probe_rx_us;
+    uint64_t probe_enqueue_us;
+#endif
 } advert_request_t;
 
 typedef struct {
@@ -127,18 +163,85 @@ typedef struct {
     uint32_t announcements;
     uint32_t responses;
     uint32_t response_failures;
+#if CONFIG_BRIDGE_AIRDROP_MDNS_IMMEDIATE_REPLY
+    uint32_t queries_burst_suppressed;
+    uint64_t last_reply_us;
+    uint8_t last_reply_target[6];
+    bool last_reply_valid;
+#endif
 } advert_state_t;
 
 static advert_state_t advert;
-static uint8_t advert_dns[512];
-static uint8_t advert_reply_dns[512];
+#if CONFIG_BRIDGE_AIRDROP_MDNS_EXTENDED_RECORDS
+enum { ADVERT_DNS_BYTES = 1280 };
+#else
+enum { ADVERT_DNS_BYTES = 512 };
+#endif
+static uint8_t advert_dns[ADVERT_DNS_BYTES];
+static uint8_t advert_reply_dns[ADVERT_DNS_BYTES];
 static uint8_t advert_frame[AWDL_DATA_FRAME_MAX];
 static SemaphoreHandle_t advert_mutex;
+#if CONFIG_BRIDGE_AIRDROP_MDNS_WINDOW_GATED
+static volatile uint64_t mdns_gate_actual_us;
+static volatile uint64_t mdns_gate_usable_until_us;
+#endif
+#if CONFIG_BRIDGE_AIRDROP_MDNS_BATCHED_REPLIES
+static uint32_t mdns_batch_sent;
+static uint32_t mdns_batch_failed;
+static uint64_t mdns_batch_first_rx_us;
+static uint64_t mdns_batch_last_tx_us;
+#endif
 // Only the Wi-Fi receive task touches these scratch objects. Keeping them out
 // of the receive callback stack matters because mDNS packets can arrive in
 // bursts while the Wi-Fi task has a small stack.
 static airdrop_mdns_message_t mdns_rx_message;
 static advert_request_t mdns_rx_request;
+
+#if CONFIG_BRIDGE_AIRDROP_MDNS_ASYNC_LOGS
+enum {
+    MDNS_DEBUG_QUEUE_DEPTH = 16,
+    MDNS_DEBUG_LINE_MAX = 224,
+};
+
+typedef struct {
+    char line[MDNS_DEBUG_LINE_MAX];
+} mdns_debug_event_t;
+
+static QueueHandle_t mdns_debug_queue;
+static uint32_t mdns_debug_drops;
+static mdns_debug_event_t mdns_debug_scratch;
+
+static void mdns_debug_log_fmt(const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    const int length = vsnprintf(mdns_debug_scratch.line, sizeof(mdns_debug_scratch.line),
+                                format, args);
+    va_end(args);
+    if (length <= 0) {
+        return;
+    }
+    if (mdns_debug_queue == NULL ||
+        xQueueSend(mdns_debug_queue, &mdns_debug_scratch, 0) != pdTRUE) {
+        ++mdns_debug_drops;
+    }
+}
+
+static void mdns_debug_task(void *argument)
+{
+    (void)argument;
+    mdns_debug_event_t event;
+    for (;;) {
+        if (xQueueReceive(mdns_debug_queue, &event, portMAX_DELAY) == pdTRUE) {
+            ESP_LOGI(TAG, "%s", event.line);
+        }
+    }
+}
+
+#define MDNS_RX_LOG(format, ...) mdns_debug_log_fmt(format, ##__VA_ARGS__)
+#else
+#define MDNS_RX_LOG(format, ...) ESP_LOGI(TAG, format, ##__VA_ARGS__)
+#endif
 
 static esp_err_t transmit_mdns_datagram(const uint8_t self_mac[6], bool unicast,
                                         const uint8_t target_mac[6], const uint8_t target_ip[16],
@@ -173,7 +276,8 @@ static esp_err_t transmit_mdns_datagram(const uint8_t self_mac[6], bool unicast,
 #endif
         return ESP_ERR_INVALID_SIZE;
     }
-    const esp_err_t result = esp_wifi_80211_tx(WIFI_IF_STA, advert_frame, (int)length, false);
+    const esp_err_t result = esp_wifi_80211_tx(AWDL_RAW_TX_IFACE, advert_frame, (int)length,
+                                               AWDL_RAW_TX_SYS_SEQ);
 #if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
     awdl_txseq_unlock();
 #endif
@@ -184,9 +288,15 @@ static esp_err_t transmit_advertisement(const uint8_t self_mac[6], uint16_t *wif
                                         uint16_t *awdl_sequence, size_t *frame_length,
                                         size_t *dns_bytes_out)
 {
+#if CONFIG_BRIDGE_AIRDROP_MDNS_EXTENDED_RECORDS
+    const size_t dns_bytes = airdrop_advert_ext_build(
+        advert_dns, sizeof(advert_dns), advert.service_id, CONFIG_BRIDGE_AIRDROP_HOSTNAME,
+        CONFIG_BRIDGE_AIRDROP_PORT, advert.ipv6);
+#else
     const size_t dns_bytes = airdrop_advert_build_announcement(
         advert_dns, sizeof(advert_dns), advert.service_id, CONFIG_BRIDGE_AIRDROP_HOSTNAME,
         CONFIG_BRIDGE_AIRDROP_PORT, AIRDROP_ADVERT_FLAGS_ANONYMOUS, advert.ipv6);
+#endif
     *dns_bytes_out = dns_bytes;
     if (dns_bytes == 0) {
         *frame_length = 0;
@@ -200,11 +310,22 @@ static esp_err_t transmit_reply(const uint8_t self_mac[6], const advert_request_
                                 uint16_t *wifi_sequence, uint16_t *awdl_sequence,
                                 size_t *frame_length, size_t *dns_bytes_out)
 {
+#if CONFIG_BRIDGE_AIRDROP_MDNS_EXTENDED_RECORDS
+    (void)request->answer_mask;
+    (void)request->legacy;
+    (void)request->transaction_id;
+    (void)request->questions;
+    (void)request->question_count;
+    const size_t dns_bytes = airdrop_advert_ext_build(
+        advert_reply_dns, sizeof(advert_reply_dns), advert.service_id,
+        CONFIG_BRIDGE_AIRDROP_HOSTNAME, CONFIG_BRIDGE_AIRDROP_PORT, advert.ipv6);
+#else
     const size_t dns_bytes = airdrop_advert_build_response(
         advert_reply_dns, sizeof(advert_reply_dns), advert.service_id,
         CONFIG_BRIDGE_AIRDROP_HOSTNAME, CONFIG_BRIDGE_AIRDROP_PORT,
         AIRDROP_ADVERT_FLAGS_ANONYMOUS, advert.ipv6, request->answer_mask, request->legacy,
         request->transaction_id, request->questions, request->question_count);
+#endif
     *dns_bytes_out = dns_bytes;
     if (dns_bytes == 0) {
         *frame_length = 0;
@@ -234,8 +355,8 @@ static const char *record_type_name(uint16_t type)
 static void log_mdns_header(const char *kind, const airdrop_mdns_message_t *message,
                             const awdl_data_t *data, uint16_t source_port)
 {
-    ESP_LOGI(TAG, "AWDL-MDNS-RX kind=%s id=0x%04x flags=0x%04x qd=%u an=%u ns=%u ar=%u "
-                  "src=%02x:%02x:%02x:%02x:%02x:%02x sport=%u",
+    MDNS_RX_LOG("AWDL-MDNS-RX kind=%s id=0x%04x flags=0x%04x qd=%u an=%u ns=%u ar=%u "
+                "src=%02x:%02x:%02x:%02x:%02x:%02x sport=%u",
              kind, (unsigned)message->id, (unsigned)message->flags,
              (unsigned)message->question_count, (unsigned)message->answer_count,
              (unsigned)message->authority_count, (unsigned)message->additional_count,
@@ -245,7 +366,7 @@ static void log_mdns_header(const char *kind, const airdrop_mdns_message_t *mess
 
 static void log_mdns_question(const airdrop_mdns_question_t *question)
 {
-    ESP_LOGI(TAG, "AWDL-MDNS-Q name=%s type=%u(%s) class=0x%04x qu=%u match=%u",
+    MDNS_RX_LOG("AWDL-MDNS-Q name=%s type=%u(%s) class=0x%04x qu=%u match=%u",
              question->name, (unsigned)question->type, record_type_name(question->type),
              (unsigned)question->dns_class, question->unicast ? 1u : 0u,
              question->matches ? 1u : 0u);
@@ -257,25 +378,25 @@ static void log_mdns_record(const airdrop_mdns_record_t *record)
                           record->section == AIRDROP_MDNS_SECTION_AUTHORITY ? "authority" :
                           "additional";
     if (record->type == 12) {
-        ESP_LOGI(TAG, "AWDL-MDNS-RR section=%s owner=%s type=12(PTR) class=0x%04x ttl=%lu "
-                      "data=%s",
+        MDNS_RX_LOG("AWDL-MDNS-RR section=%s owner=%s type=12(PTR) class=0x%04x ttl=%lu "
+                    "data=%s",
                  section, record->owner, (unsigned)record->dns_class,
                  (unsigned long)record->ttl, record->has_target ? record->target : "-");
     } else if (record->type == 33) {
-        ESP_LOGI(TAG, "AWDL-MDNS-RR section=%s owner=%s type=33(SRV) class=0x%04x ttl=%lu "
-                      "port=%u target=%s",
+        MDNS_RX_LOG("AWDL-MDNS-RR section=%s owner=%s type=33(SRV) class=0x%04x ttl=%lu "
+                    "port=%u target=%s",
                  section, record->owner, (unsigned)record->dns_class,
                  (unsigned long)record->ttl, (unsigned)record->port,
                  record->has_target ? record->target : "-");
     } else if (record->type == 16) {
-        ESP_LOGI(TAG, "AWDL-MDNS-RR section=%s owner=%s type=16(TXT) class=0x%04x ttl=%lu "
-                      "text=\"%s\"",
+        MDNS_RX_LOG("AWDL-MDNS-RR section=%s owner=%s type=16(TXT) class=0x%04x ttl=%lu "
+                    "text=\"%s\"",
                  section, record->owner, (unsigned)record->dns_class,
                  (unsigned long)record->ttl, record->has_text ? record->text : "");
     } else if (record->type == 28) {
-        ESP_LOGI(TAG, "AWDL-MDNS-RR section=%s owner=%s type=28(AAAA) class=0x%04x ttl=%lu "
-                      "ipv6=%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:"
-                      "%02x%02x",
+        MDNS_RX_LOG("AWDL-MDNS-RR section=%s owner=%s type=28(AAAA) class=0x%04x ttl=%lu "
+                    "ipv6=%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:"
+                    "%02x%02x",
                  section, record->owner, (unsigned)record->dns_class,
                  (unsigned long)record->ttl, record->ipv6[0], record->ipv6[1],
                  record->ipv6[2], record->ipv6[3], record->ipv6[4], record->ipv6[5],
@@ -283,7 +404,7 @@ static void log_mdns_record(const airdrop_mdns_record_t *record)
                  record->ipv6[10], record->ipv6[11], record->ipv6[12], record->ipv6[13],
                  record->ipv6[14], record->ipv6[15]);
     } else {
-        ESP_LOGI(TAG, "AWDL-MDNS-RR section=%s owner=%s type=%u class=0x%04x ttl=%lu rdlen=%u",
+        MDNS_RX_LOG("AWDL-MDNS-RR section=%s owner=%s type=%u class=0x%04x ttl=%lu rdlen=%u",
                  section, record->owner, (unsigned)record->type,
                  (unsigned)record->dns_class, (unsigned long)record->ttl,
                  (unsigned)record->rdlength);
@@ -298,6 +419,9 @@ static bool record_is_airdrop(const airdrop_mdns_record_t *record)
 
 static void observe_mdns_packet(const awdl_data_t *data, const uint8_t ipv6_source[16])
 {
+#if CONFIG_BRIDGE_AIRDROP_MDNS_LATENCY_PROBE
+    const uint64_t probe_rx_us = (uint64_t)esp_timer_get_time();
+#endif
     const uint8_t *dns = NULL;
     size_t dns_length = 0;
     uint16_t source_port = 0;
@@ -311,8 +435,8 @@ static void observe_mdns_packet(const awdl_data_t *data, const uint8_t ipv6_sour
         ++advert.malformed_packets;
         const uint32_t malformed = advert.malformed_packets;
         portEXIT_CRITICAL(&echo_lock);
-        ESP_LOGW(TAG, "AWDL-MDNS-MALFORMED src=%02x:%02x:%02x:%02x:%02x:%02x sport=%u bytes=%u "
-                      "count=%lu",
+        MDNS_RX_LOG("AWDL-MDNS-MALFORMED src=%02x:%02x:%02x:%02x:%02x:%02x sport=%u bytes=%u "
+                    "count=%lu",
                  data->source[0], data->source[1], data->source[2], data->source[3],
                  data->source[4], data->source[5], (unsigned)source_port,
                  (unsigned)dns_length, (unsigned long)malformed);
@@ -354,7 +478,7 @@ static void observe_mdns_packet(const awdl_data_t *data, const uint8_t ipv6_sour
     }
 
     airdrop_mdns_query_t query;
-    const bool wanted = airdrop_advert_query_from_message(
+    bool wanted = airdrop_advert_query_from_message(
         message, advert.service_id, CONFIG_BRIDGE_AIRDROP_HOSTNAME, &query);
     bool relevant = wanted;
     for (unsigned i = 0; i < message->stored_questions; ++i) {
@@ -362,6 +486,15 @@ static void observe_mdns_packet(const awdl_data_t *data, const uint8_t ipv6_sour
             airdrop_advert_name_has_token(message->questions[i].name, "_services._dns-sd._udp")) {
             relevant = true;
         }
+#if CONFIG_BRIDGE_AIRDROP_MDNS_EXTENDED_RECORDS
+        if (airdrop_advert_name_has_token(message->questions[i].name,
+                                          "_applicationServicePairing") ||
+            airdrop_advert_name_has_token(message->questions[i].name, "_appSvcPrePair")) {
+            relevant = true;
+            wanted = true;
+            query.record_mask |= AIRDROP_MDNS_RECORD_PTR;
+        }
+#endif
     }
     if (!relevant) {
         return;
@@ -388,7 +521,11 @@ static void observe_mdns_packet(const awdl_data_t *data, const uint8_t ipv6_sour
 
     const bool legacy = source_port != AIRDROP_ADVERT_MDNS_PORT;
     memset(&mdns_rx_request, 0, sizeof(mdns_rx_request));
+#if CONFIG_BRIDGE_AIRDROP_MDNS_EXTENDED_RECORDS
+    mdns_rx_request.unicast = true;   // ESP32Drop: unicast reply to the querier.
+#else
     mdns_rx_request.unicast = query.unicast || legacy;
+#endif
     mdns_rx_request.legacy = legacy;
     mdns_rx_request.transaction_id = message->id;
     mdns_rx_request.answer_mask = query.record_mask;
@@ -400,6 +537,10 @@ static void observe_mdns_packet(const awdl_data_t *data, const uint8_t ipv6_sour
         memcpy(mdns_rx_request.questions, message->questions,
                sizeof(message->questions[0]) * message->stored_questions);
     }
+#if CONFIG_BRIDGE_AIRDROP_MDNS_LATENCY_PROBE
+    mdns_rx_request.probe_rx_us = probe_rx_us;
+    mdns_rx_request.probe_enqueue_us = (uint64_t)esp_timer_get_time();
+#endif
 
     bool queued = false;
     portENTER_CRITICAL(&echo_lock);
@@ -436,21 +577,42 @@ static void observe_mdns_packet(const awdl_data_t *data, const uint8_t ipv6_sour
             break;
         }
     }
-    if (advert.queue_count < ADVERT_QUERY_QUEUE_DEPTH) {
-        const uint8_t index = (uint8_t)((advert.queue_head + advert.queue_count) %
-                                        ADVERT_QUERY_QUEUE_DEPTH);
-        advert.queue[index] = mdns_rx_request;
-        ++advert.queue_count;
-        queued = true;
-    } else {
-        ++advert.queries_dropped;
+    bool accept_query = true;
+#if CONFIG_BRIDGE_AIRDROP_MDNS_IMMEDIATE_REPLY
+    /* iPhone often repeats the same query several times in one burst. Our
+     * extended reply is the same fixed 12-RR answer regardless of which
+     * service it asked, so one immediate unicast reply answers the burst.
+     * Retries a window later (>50 ms) are still answered normally. */
+    const uint64_t burst_now_us = (uint64_t)esp_timer_get_time();
+    if (advert.last_reply_valid &&
+        memcmp(advert.last_reply_target, data->source, 6) == 0 &&
+        burst_now_us - advert.last_reply_us < 50000ULL) {
+        accept_query = false;
+        ++advert.queries_burst_suppressed;
+    }
+#endif
+    if (accept_query) {
+        if (advert.queue_count < ADVERT_QUERY_QUEUE_DEPTH) {
+            const uint8_t index = (uint8_t)((advert.queue_head + advert.queue_count) %
+                                            ADVERT_QUERY_QUEUE_DEPTH);
+            advert.queue[index] = mdns_rx_request;
+            ++advert.queue_count;
+            queued = true;
+#if CONFIG_BRIDGE_AIRDROP_MDNS_IMMEDIATE_REPLY
+            memcpy(advert.last_reply_target, data->source, 6);
+            advert.last_reply_us = burst_now_us;
+            advert.last_reply_valid = true;
+#endif
+        } else {
+            ++advert.queries_dropped;
+        }
     }
     const uint32_t received = advert.queries_received;
     const uint32_t dropped = advert.queries_dropped;
     const uint32_t mask = query.record_mask;
     portEXIT_CRITICAL(&echo_lock);
-    ESP_LOGI(TAG, "AWDL-MDNS-QUERY wanted=1 unicast=%u legacy=%u mask=0x%lx queued=%u dropped=%lu "
-                  "queries=%lu from=%02x:%02x:%02x:%02x:%02x:%02x sport=%u",
+    MDNS_RX_LOG("AWDL-MDNS-QUERY wanted=1 unicast=%u legacy=%u mask=0x%lx queued=%u dropped=%lu "
+                "queries=%lu from=%02x:%02x:%02x:%02x:%02x:%02x sport=%u",
              mdns_rx_request.unicast ? 1u : 0u, legacy ? 1u : 0u, (unsigned long)mask,
              queued ? 1u : 0u, (unsigned long)dropped, (unsigned long)received,
              data->source[0], data->source[1], data->source[2], data->source[3],
@@ -523,6 +685,11 @@ static void mdns_responder_task(void *argument)
     for (;;) {
         advert_request_t request;
         bool answer = false;
+#if CONFIG_BRIDGE_AIRDROP_MDNS_LATENCY_PROBE
+        uint64_t probe_dequeue_us = 0;
+        uint64_t probe_tx_begin_us = 0;
+        uint64_t probe_tx_end_us = 0;
+#endif
         memset(&request, 0, sizeof(request));
         uint8_t self_mac[6] = {0};
         portENTER_CRITICAL(&echo_lock);
@@ -532,6 +699,9 @@ static void mdns_responder_task(void *argument)
             --advert.queue_count;
             answer = true;
             memcpy(self_mac, echo.self_mac, 6);
+#if CONFIG_BRIDGE_AIRDROP_MDNS_LATENCY_PROBE
+            probe_dequeue_us = (uint64_t)esp_timer_get_time();
+#endif
         }
         portEXIT_CRITICAL(&echo_lock);
         if (!answer) {
@@ -540,11 +710,41 @@ static void mdns_responder_task(void *argument)
             vTaskDelay(1);
             continue;
         }
+#if CONFIG_BRIDGE_AIRDROP_MDNS_WINDOW_GATED && !CONFIG_BRIDGE_AIRDROP_MDNS_IMMEDIATE_REPLY
+        bool gate_ok = false;
+        const uint64_t gate_start_us = (uint64_t)esp_timer_get_time();
+        while ((uint64_t)esp_timer_get_time() - gate_start_us < 1500000ULL) {
+            const uint64_t gate_now_us = (uint64_t)esp_timer_get_time();
+            const uint64_t gate_until_us = mdns_gate_usable_until_us;
+            if (gate_until_us > gate_now_us + 1500ULL) {
+                gate_ok = true;
+                break;
+            }
+            vTaskDelay(1);
+        }
+        if (!gate_ok) {
+            portENTER_CRITICAL(&echo_lock);
+            ++advert.response_failures;
+            const uint32_t failures = advert.response_failures;
+            portEXIT_CRITICAL(&echo_lock);
+            ESP_LOGW(TAG, "AWDL-MDNS-GATE-TIMEOUT mask=0x%lx actual_us=%lld until_us=%lld "
+                          "failures=%lu",
+                     (unsigned long)request.answer_mask, (long long)mdns_gate_actual_us,
+                     (long long)mdns_gate_usable_until_us, (unsigned long)failures);
+            continue;
+        }
+#endif
         xSemaphoreTake(advert_mutex, portMAX_DELAY);
         size_t frame_length = 0;
         size_t dns_bytes = 0;
+#if CONFIG_BRIDGE_AIRDROP_MDNS_LATENCY_PROBE
+        probe_tx_begin_us = (uint64_t)esp_timer_get_time();
+#endif
         const esp_err_t result = transmit_reply(self_mac, &request, &wifi_sequence,
                                                 &awdl_sequence, &frame_length, &dns_bytes);
+#if CONFIG_BRIDGE_AIRDROP_MDNS_LATENCY_PROBE
+        probe_tx_end_us = (uint64_t)esp_timer_get_time();
+#endif
         xSemaphoreGive(advert_mutex);
         portENTER_CRITICAL(&echo_lock);
         if (result == ESP_OK) {
@@ -557,7 +757,9 @@ static void mdns_responder_task(void *argument)
         const uint32_t failures = advert.response_failures;
         const uint32_t dropped = advert.queries_dropped;
         const uint32_t mask = request.answer_mask;
+        const uint32_t queue_left = advert.queue_count;
         portEXIT_CRITICAL(&echo_lock);
+#if !CONFIG_BRIDGE_AIRDROP_MDNS_BATCHED_REPLIES
         ESP_LOGI(TAG, "AWDL-MDNS-REPLY unicast=%u legacy=%u txid=0x%04x mask=0x%lx dns=%u frame=%u "
                       "driver=%s queries=%lu responses=%lu failures=%lu dropped=%lu",
                  request.unicast ? 1u : 0u, request.legacy ? 1u : 0u,
@@ -565,6 +767,56 @@ static void mdns_responder_task(void *argument)
                  (unsigned)dns_bytes, (unsigned)frame_length, esp_err_to_name(result),
                  (unsigned long)received, (unsigned long)responses,
                  (unsigned long)failures, (unsigned long)dropped);
+#if CONFIG_BRIDGE_AIRDROP_MDNS_LATENCY_PROBE
+        ESP_LOGI(TAG,
+                 "AWDL-MDNS-PROBE id=0x%04x mask=0x%lx rx_us=%lld enq_us=%lld deq_us=%lld "
+                 "tx_begin_us=%lld tx_end_us=%lld rx_to_enq_ms=%lld enq_to_deq_ms=%lld "
+                 "deq_to_tx_ms=%lld submit_ms=%lld dns=%u frame=%u driver=%s",
+                 (unsigned)request.transaction_id, (unsigned long)request.answer_mask,
+                 (long long)request.probe_rx_us, (long long)request.probe_enqueue_us,
+                 (long long)probe_dequeue_us, (long long)probe_tx_begin_us,
+                 (long long)probe_tx_end_us,
+                 (long long)((request.probe_enqueue_us >= request.probe_rx_us)
+                                 ? (request.probe_enqueue_us - request.probe_rx_us) / 1000
+                                 : -1),
+                 (long long)((probe_dequeue_us >= request.probe_enqueue_us)
+                                 ? (probe_dequeue_us - request.probe_enqueue_us) / 1000
+                                 : -1),
+                 (long long)((probe_tx_begin_us >= probe_dequeue_us)
+                                 ? (probe_tx_begin_us - probe_dequeue_us) / 1000
+                                 : -1),
+                 (long long)((probe_tx_end_us >= probe_tx_begin_us)
+                                 ? (probe_tx_end_us - probe_tx_begin_us) / 1000
+                                 : -1),
+                 (unsigned)dns_bytes, (unsigned)frame_length, esp_err_to_name(result));
+#endif
+#else
+        (void)received; (void)responses; (void)failures; (void)dropped; (void)mask;
+#if CONFIG_BRIDGE_AIRDROP_MDNS_LATENCY_PROBE
+        (void)probe_dequeue_us;
+        (void)probe_tx_begin_us;
+#endif
+        if (result == ESP_OK) {
+            ++mdns_batch_sent;
+        } else {
+            ++mdns_batch_failed;
+        }
+#if CONFIG_BRIDGE_AIRDROP_MDNS_LATENCY_PROBE
+        if (mdns_batch_sent + mdns_batch_failed == 1) {
+            mdns_batch_first_rx_us = request.probe_rx_us;
+        }
+        mdns_batch_last_tx_us = probe_tx_end_us;
+#endif
+        if (queue_left == 0) {
+            ESP_LOGI(TAG, "AWDL-MDNS-BATCH ok=%lu fail=%lu first_rx_us=%lld last_tx_us=%lld",
+                     (unsigned long)mdns_batch_sent, (unsigned long)mdns_batch_failed,
+                     (long long)mdns_batch_first_rx_us, (long long)mdns_batch_last_tx_us);
+            mdns_batch_sent = 0;
+            mdns_batch_failed = 0;
+            mdns_batch_first_rx_us = 0;
+            mdns_batch_last_tx_us = 0;
+        }
+#endif
     }
 }
 
@@ -625,6 +877,10 @@ static void log_advert_summary(void)
              (unsigned long)peer_records, (unsigned long)malformed,
              (unsigned long)tcp_packets, (unsigned long)tcp_syn,
              (unsigned long)tcp_to_port);
+#if CONFIG_BRIDGE_AIRDROP_MDNS_ASYNC_LOGS
+    ESP_LOGI(TAG, "AWDL-MDNS-ASYNC drops=%lu depth=%u",
+             (unsigned long)mdns_debug_drops, (unsigned)MDNS_DEBUG_QUEUE_DEPTH);
+#endif
 }
 #endif
 
@@ -678,6 +934,57 @@ static uint64_t now_us(void)
     return (uint64_t)esp_timer_get_time();
 }
 
+void awdl_echo_notify_tx_ready(void)
+{
+#if CONFIG_BRIDGE_AIRDROP_NETIF && CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH && \
+    CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    if (tx_drain_task_handle != NULL) {
+        xTaskNotifyGive(tx_drain_task_handle);
+    }
+#endif
+}
+
+#if CONFIG_BRIDGE_AIRDROP_NETIF && CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH && \
+    CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+/* ESP32Drop cadence-style drain: lwIP runs in the tcpip task and the mbedTLS
+ * listener runs in its own task, so a frame produced in the middle of an
+ * open ch6 window is flushed here immediately instead of waiting for the
+ * next window's echo_task pass. Only this task consumes awdl_netif's TX
+ * queue in unified-sequence batch builds. */
+static void tx_drain_task(void *argument)
+{
+    (void)argument;
+    uint16_t wifi_sequence = 0;
+    uint16_t awdl_sequence = 0;
+    for (;;) {
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
+        uint64_t usable_until_us = 0;
+        portENTER_CRITICAL(&tx_drain_lock);
+        usable_until_us = tx_drain_usable_until_us;
+        portEXIT_CRITICAL(&tx_drain_lock);
+        uint8_t self_mac[6] = {0};
+        portENTER_CRITICAL(&echo_lock);
+        memcpy(self_mac, echo.self_mac, 6);
+        const bool started = echo.initialized;
+        portEXIT_CRITICAL(&echo_lock);
+        if (!started || !awdl_netif_is_started()) {
+            continue;
+        }
+        for (;;) {
+            const uint64_t now = now_us();
+            if (now + 500ULL >= usable_until_us) {
+                break;
+            }
+            const size_t flushed = awdl_netif_flush_tx(self_mac, &wifi_sequence,
+                                                       &awdl_sequence, 16);
+            if (flushed == 0) {
+                break;
+            }
+        }
+    }
+}
+#endif
+
 void awdl_echo_observe_rx(const uint8_t *frame, size_t length, int rssi, uint64_t observed_us)
 {
     if (!frame || length < 24) {
@@ -709,6 +1016,9 @@ void awdl_echo_observe_rx(const uint8_t *frame, size_t length, int rssi, uint64_
                 echo.peer = parsed;
                 echo.has_peer = true;
                 announce = !had || !same;
+                if (announce) {
+                    ++echo_peer_generation;
+                }
             }
         }
         portEXIT_CRITICAL(&echo_lock);
@@ -805,9 +1115,12 @@ void awdl_echo_observe_rx(const uint8_t *frame, size_t length, int rssi, uint64_
     }
 }
 
-static void wait_until_us(uint64_t target)
+static bool wait_until_us_or_peer_change(uint64_t target, uint32_t generation)
 {
     while (now_us() < target) {
+        if (echo_peer_generation != generation) {
+            return false;
+        }
         const uint64_t remaining = target - now_us();
         if (remaining > 3000) {
             const uint32_t delay_ms = (uint32_t)((remaining - 1500) / 1000);
@@ -816,9 +1129,13 @@ static void wait_until_us(uint64_t target)
             }
         } else {
             while (now_us() < target) {
+                if (echo_peer_generation != generation) {
+                    return false;
+                }
             }
         }
     }
+    return true;
 }
 
 static void record_tx(bool is_mif, bool is_ns, esp_err_t result)
@@ -857,12 +1174,14 @@ static void echo_task(void *argument)
         uint32_t max_groups;
         uint16_t identifier;
         bool have_peer = false;
+        uint32_t peer_generation = 0;
         const uint64_t before = now_us();
         portENTER_CRITICAL(&echo_lock);
         if (echo.has_peer && before >= echo.peer.observed_us &&
             before - echo.peer.observed_us <= PEER_STALE_US) {
             peer = echo.peer;
             have_peer = true;
+            peer_generation = echo_peer_generation;
         }
         memcpy(self_mac, echo.self_mac, 6);
         channel = echo.channel;
@@ -894,8 +1213,23 @@ static void echo_task(void *argument)
                        AWDL_TU_US);
         awdl_tls_trace_window_scheduled(scheduled, trace_window_len_us);
 #endif
-        wait_until_us(scheduled);
+        if (!wait_until_us_or_peer_change(scheduled, peer_generation)) {
+            /* A newer peer (the iPhone) arrived while we were waiting for the
+             * old peer's window. Recompute the schedule from its MIF now
+             * instead of burning a window on a stale plan. */
+            continue;
+        }
         const uint64_t actual = now_us();
+#if CONFIG_BRIDGE_AIRDROP_MDNS_WINDOW_GATED
+        {
+            const uint64_t gate_len_us =
+                (uint64_t)peer.sync.aw_period_tu * peer.sync.presence_mode * AWDL_TU_US;
+            const uint64_t gate_usable_us = gate_len_us > WINDOW_GUARD_US
+                ? gate_len_us - WINDOW_GUARD_US : 0;
+            mdns_gate_actual_us = actual;
+            mdns_gate_usable_until_us = actual + gate_usable_us;
+        }
+#endif
 #if CONFIG_BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT
         if (awdl_netif_is_started()) {
             const uint64_t window_len_us =
@@ -914,7 +1248,7 @@ static void echo_task(void *argument)
         // peer window. Batch flushes queued frames together; gated opens a
         // bounded immediate window; immediate mode needs no call here.
         if (awdl_netif_is_started()) {
-#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH
+#if CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH && !CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
             const size_t flushed = awdl_netif_flush_tx(self_mac, &wifi_sequence,
                                                        &awdl_sequence, 10);
@@ -937,9 +1271,9 @@ static void echo_task(void *argument)
             .host_name = CONFIG_BRIDGE_AIRDROP_HOSTNAME,
             .port = CONFIG_BRIDGE_AIRDROP_PORT,
         };
-        const size_t mif_length = awdl_build_mif_frame_service(
+        const size_t mif_length = awdl_build_mif_frame_esp32drop(
             mif_frame, sizeof(mif_frame), self_mac, &peer, actual, mif_wifi_sequence,
-            "s3-bridge", &mif_service);
+            &mif_service);
 #else
         const uint16_t mif_wifi_sequence = take_wifi_sequence(&wifi_sequence);
         const size_t mif_length = awdl_build_mif_frame(mif_frame, sizeof(mif_frame), self_mac,
@@ -947,14 +1281,32 @@ static void echo_task(void *argument)
 #endif
         const esp_err_t mif_result = mif_length == 0
             ? ESP_ERR_INVALID_SIZE
-            : esp_wifi_80211_tx(WIFI_IF_STA, mif_frame, (int)mif_length, false);
+            : esp_wifi_80211_tx(AWDL_RAW_TX_IFACE, mif_frame, (int)mif_length,
+                                AWDL_RAW_TX_SYS_SEQ);
 #if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
         awdl_txseq_unlock();
 #endif
         record_tx(true, false, mif_result);
+#if CONFIG_BRIDGE_AIRDROP_NETIF && CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH && \
+    CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+        /* MIF is always first in the window. Publish the drain deadline only
+         * after the MIF has been submitted, then wake the TX drain task so it
+         * can flush any lwIP/TLS frame produced during this same window. */
+        if (awdl_netif_is_started()) {
+            const uint64_t drain_window_len_us =
+                (uint64_t)peer.sync.aw_period_tu * peer.sync.presence_mode * AWDL_TU_US;
+            const uint64_t drain_usable_us =
+                drain_window_len_us > TX_DRAIN_TAIL_GUARD_US
+                    ? drain_window_len_us - TX_DRAIN_TAIL_GUARD_US : 0;
+            portENTER_CRITICAL(&tx_drain_lock);
+            tx_drain_usable_until_us = actual + drain_usable_us;
+            portEXIT_CRITICAL(&tx_drain_lock);
+            awdl_echo_notify_tx_ready();
+        }
+#endif
 
         vTaskDelay(pdMS_TO_TICKS(DATA_GAP_MS));
-#if CONFIG_BRIDGE_AIRDROP_ADVERTISE
+#if CONFIG_BRIDGE_AIRDROP_ADVERTISE && !CONFIG_BRIDGE_AIRDROP_TX_AP_SYSTEM_SEQ
         size_t advert_length = 0;
         size_t advert_dns_length = 0;
         xSemaphoreTake(advert_mutex, portMAX_DELAY);
@@ -1009,7 +1361,8 @@ static void echo_task(void *argument)
             ns_frame, sizeof(ns_frame), self_mac, peer.mac, ns_wifi_sequence, ns_awdl_sequence);
         const esp_err_t ns_result = ns_length == 0
             ? ESP_ERR_INVALID_SIZE
-            : esp_wifi_80211_tx(WIFI_IF_STA, ns_frame, (int)ns_length, false);
+            : esp_wifi_80211_tx(AWDL_RAW_TX_IFACE, ns_frame, (int)ns_length,
+                                AWDL_RAW_TX_SYS_SEQ);
 #if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
         awdl_txseq_unlock();
 #endif
@@ -1028,7 +1381,8 @@ static void echo_task(void *argument)
             identifier, echo_sequence);
         const esp_err_t echo_result = echo_length == 0
             ? ESP_ERR_INVALID_SIZE
-            : esp_wifi_80211_tx(WIFI_IF_STA, echo_frame, (int)echo_length, false);
+            : esp_wifi_80211_tx(AWDL_RAW_TX_IFACE, echo_frame, (int)echo_length,
+                                AWDL_RAW_TX_SYS_SEQ);
 #if CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
         awdl_txseq_unlock();
 #endif
@@ -1116,6 +1470,19 @@ esp_err_t awdl_echo_start(const awdl_echo_config_t *config, const uint8_t self_m
         portEXIT_CRITICAL(&echo_lock);
         return ESP_ERR_NO_MEM;
     }
+#if CONFIG_BRIDGE_AIRDROP_MDNS_ASYNC_LOGS
+    mdns_debug_queue = xQueueCreate(MDNS_DEBUG_QUEUE_DEPTH, sizeof(mdns_debug_event_t));
+    if (mdns_debug_queue == NULL ||
+        xTaskCreate(mdns_debug_task, "mdns_debug", 4096, NULL, 1, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "AWDL-MDNS-ASYNC init failed");
+        portENTER_CRITICAL(&echo_lock);
+        echo.initialized = false;
+        portEXIT_CRITICAL(&echo_lock);
+        return ESP_ERR_NO_MEM;
+    }
+    ESP_LOGI(TAG, "AWDL-MDNS-ASYNC ready=1 depth=%u line=%u priority=1",
+             (unsigned)MDNS_DEBUG_QUEUE_DEPTH, (unsigned)MDNS_DEBUG_LINE_MAX);
+#endif
 #endif
     if (xTaskCreate(echo_task, "awdl_echo", ECHO_TASK_STACK, NULL, ECHO_TASK_PRIORITY, NULL) != pdPASS) {
         portENTER_CRITICAL(&echo_lock);
@@ -1123,6 +1490,19 @@ esp_err_t awdl_echo_start(const awdl_echo_config_t *config, const uint8_t self_m
         portEXIT_CRITICAL(&echo_lock);
         return ESP_ERR_NO_MEM;
     }
+#if CONFIG_BRIDGE_AIRDROP_NETIF && CONFIG_BRIDGE_AIRDROP_NETIF_TX_BATCH && \
+    CONFIG_BRIDGE_AIRDROP_TX_UNIFIED_SEQUENCE
+    if (xTaskCreate(tx_drain_task, "awdl_txdrain", TX_DRAIN_TASK_STACK, NULL,
+                    TX_DRAIN_TASK_PRIORITY, &tx_drain_task_handle) != pdPASS) {
+        ESP_LOGE(TAG, "AWDL-TX-DRAIN task creation failed");
+        portENTER_CRITICAL(&echo_lock);
+        echo.initialized = false;
+        portEXIT_CRITICAL(&echo_lock);
+        return ESP_ERR_NO_MEM;
+    }
+    ESP_LOGI(TAG, "AWDL-TX-DRAIN ready=1 mode=window-notify tail_guard_us=%u",
+             (unsigned)TX_DRAIN_TAIL_GUARD_US);
+#endif
     ESP_LOGI(TAG, "IPv6 echo probe started channel=%u target=%s groups=%lu id=0x%04x",
              (unsigned)config->channel, target_set ? config->target_mac : "auto",
              (unsigned long)config->max_groups, (unsigned)identifier);

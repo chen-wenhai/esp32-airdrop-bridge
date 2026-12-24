@@ -1,0 +1,33 @@
+# ESP32Drop-informed receiver candidate (layer after usb_airdrop_storage defaults).
+# Protocol/session core replicated from s-iwaki-d/ESP32Drop @ 92bdc122:
+#   - header-first /Discover and /Ask 200; drain body instead of waiting for it
+#   - ECDSA P-256 lab certificate (certs/ replaced) + 4-entry server session cache
+#   - one persistent mbedtls_ssl_context, reset per adopted connection
+#   - select() racing listener: up to 12 pending fds, newest readable ClientHello,
+#     preempt only after 1.2 s active silence, 15 s handshake deadline, cull other
+#     connections after handshake success, 10 s first-HTTP-request budget
+# No PSRAM and no BLE receiver changes are introduced.
+CONFIG_BRIDGE_AIRDROP_TLS_DUAL_SLOT=y
+CONFIG_BRIDGE_AIRDROP_TLS_SINGLE_ACTIVE_PREEMPT=y
+# ESP32Drop advertises port 8770 in mDNS SRV and in MIF service_response.
+# Use the same port in our overlay so both discovery surfaces agree.
+CONFIG_BRIDGE_AIRDROP_PORT=8770
+CONFIG_BRIDGE_AIRDROP_UI_LATENCY_PROBE=y
+CONFIG_BRIDGE_AIRDROP_MDNS_LATENCY_PROBE=y
+CONFIG_BRIDGE_AIRDROP_MDNS_ASYNC_LOGS=y
+CONFIG_BRIDGE_AIRDROP_MDNS_EXTENDED_RECORDS=y
+CONFIG_BRIDGE_AIRDROP_MDNS_WINDOW_GATED=y
+CONFIG_BRIDGE_AIRDROP_MDNS_BATCHED_REPLIES=y
+# ESP32Drop answers mDNS at the instant the query is heard. Override the old
+# window-gated wait while keeping the batched summary logging and dedup.
+CONFIG_BRIDGE_AIRDROP_MDNS_IMMEDIATE_REPLY=y
+# ESP32Drop drains the complete TLS flight inside the current ch6 window. Our
+# historical SPLIT_FLIGHT forced 2 frames per window with a >=500 ms hold.
+# CONFIG_BRIDGE_AIRDROP_NETIF_TX_SPLIT_FLIGHT is not set
+# These two knobs are compile-time children of SPLIT_FLIGHT in awdl_netif.c.
+# CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT is not set
+# CONFIG_BRIDGE_AIRDROP_NETIF_TX_SAME_WINDOW_POST_FLIGHT is not set
+# The listener holds 12 pending sockets; keep lwIP fds/mailboxes large enough
+# that USB NCM HTTP sockets are not starved by the racing table.
+CONFIG_LWIP_MAX_SOCKETS=24
+CONFIG_LWIP_TCP_ACCEPTMBOX_SIZE=12
