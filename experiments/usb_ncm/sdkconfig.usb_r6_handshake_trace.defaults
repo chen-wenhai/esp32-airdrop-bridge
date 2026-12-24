@@ -1,0 +1,4 @@
+# Read-only first-connection timing diagnosis layered on the stable
+# preempt3s + PSRAM large-file candidate. Only adds passive timestamp logs;
+# no window, queue, TLS, or scheduling behavior changes.
+CONFIG_BRIDGE_AIRDROP_HANDSHAKE_TRACE=y

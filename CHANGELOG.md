@@ -1,5 +1,14 @@
 # 变更记录
 
+## 2026-12-24 · 只读首连接时序诊断：用户触发查询→Discover200 实为1.36–2.15s；先前“首查询”含后台空闲查询
+
+- **被动诊断候选**：基于稳定preempt3s大文件基线只增加日志，不改变窗口/队列/TLS/抢占行为。新Kconfig `BRIDGE_AIRDROP_HANDSHAKE_TRACE`（overlay `sdkconfig.usb_r6_handshake_trace.defaults`）：`awdl_echo.c` RX TCP段打印 `AWDL-DIAG-RX-TCP now_us/sport/dport/flags/seq/ack/bytes`；`awdl_netif.c driver_transmit` 打印 `AWDL-DIAG-TX-ENQ`，`submit_frame` 打印 `AWDL-DIAG-TX-RADIO submit_us/done_us/flags/hs/sport/dport/seq/payload/len/result`。候选 `usb_ncm_r6_handshake_trace_candidate` **999,232B / `33FCCAEB…60D6`**；ctest20/20；启动正常（largest_internal59,392B，TX-DRAIN ready，无panic）。
+- **两轮75s清洁实机（`logs/r6_handshake_trace_round1.log` / `round2.log`）**：两轮均 `ADOPT=3/TLS_UP=3/HTTP200=2/STORAGE-OK=1`、**0失败摘要/0抢占**、无panic/WDT/ALLOC-FAIL；RX diag60/ enq52/radio52（r1）。
+  - **r1**：首个SYN15.252456→SYNACK radio提交15.284194（**31.7ms**）；ClientHello两段15.335445/15.354040→ADOPT15.355224→首次TLS读完成15.408066（+52.8ms）→首次TLS写调用15.452776；ServerHello ENQ15.430749、Certificate ENQ15.453865，但实际radio提交分别15.547797/15.578528（first_tx后约95–126ms；受AWDL窗口尾部/下一可用窗口影响）；`hs_done16.611480`（accept→200=**2.082s**）；`first_byte17.401525`（hs→HTTP请求首字节790ms，等下一稀疏窗口）；Discover200 17.437487。**用户触发前最后一组mDNS查询 first_rx=15.286446→accept15.355224=68.8ms→Discover200=2.151s**；而日志更早的5.853880是iPhone后台空闲查询（到accept约9.5s），不应再当作“用户首查询”。
+  - **r2**：SYN17.911813→SYNACK radio17.937256（**25.4ms**）；ClientHello两段17.992937/18.012088→ADOPT17.994121→首次TLS读18.059189（+65.1ms）→首次TLS写18.106923；ServerHello/Certificate radio提交18.219895/18.234477；CCS/Finished提交18.946914/18.962530；`hs_done19.200071`（accept→200=**1.315s**）；首字节19.274145→200 19.309。**触发mDNS查询 first_rx=17.947306→accept17.994121=46.8ms→Discover200=1.362s**；更早3.568s是后台空闲查询。
+- **结论**：实际目标出现延迟（用户触发查询→Discover200）两轮仅**2.15s / 1.36s**；accept→200 1.315–2.082s。延迟结构是：SYNACK<32ms、TLS flight生成与首次提交约145–223ms、其余主要是**服务器flight/HTTP请求跨AWDL窗口等待**，不是mDNS/PSF锁定、不是内存/PSRAM影响，也未出现抢占误杀。此前“首查询→200 4–12s”指标混入用户操作前空闲查询，导致误判需要大改时序核心。
+- **决策**：停止继续做上游时序核心移植/独立重写（收益窗口已很小，风险大于收益）；保持preempt3s稳定大文件候选作为最终时序基线。当前COM4已恢复 `usb_ncm_r6_psram_preempt3s_candidate`（997,904B / `64E30A2A…8BD5`）；`logs/r6_rollback_preempt3s_aft_trace_flash.log` Hash verified，`logs/r6_rollback_preempt3s_aft_trace_boot8.log`正常（TX-DRAIN ready、TLS-CONTROL-BUFFERS psram、largest_internal59,392B）。被动诊断Kconfig默认关闭，保留供后续排查；下一阶段建议转向确定性功能（多文件目录/列表/删除/下载稳定性）。
+
 ## 2026-12-24 · 按用户要求移除直接复制的上游核心与强行适配，恢复纯自有稳定主线
 
 - 用户明确不喜欢直接复制ESP32Drop文件及强行适配：已删除 `firmware/components/awdl_research/esp32drop_core/`（15个上游头文件及LICENSE副本）、`awdl_cadence.c/.h`、`sdkconfig.usb_r6_psram_cadence2.defaults`，并撤回 `Kconfig/CMakeLists/awdl_echo/wifi_manager/usb_ncm_main` 中的cadence集成（恢复到cadence之前的自有代码）。不再保留vendored源码或MIF+PSF混喂/混合fallback等强制适配；后续若继续时序优化，将按我们自己的架构独立复刻实现，并先在独立模块/主机测试验证。

@@ -215,6 +215,22 @@ static esp_err_t driver_transmit(void *handle, void *buffer, size_t length)
 #endif
     driver_tx_scratch.length = (uint16_t)length;
     memcpy(driver_tx_scratch.bytes, buffer, length);
+#if CONFIG_BRIDGE_AIRDROP_HANDSHAKE_TRACE
+    {
+        awdl_tcp_meta_t diag_meta;
+        if (awdl_tcp_parse_frame((const uint8_t *)buffer, length, &diag_meta) &&
+            (diag_meta.src_port == CONFIG_BRIDGE_AIRDROP_PORT ||
+             diag_meta.dst_port == CONFIG_BRIDGE_AIRDROP_PORT)) {
+            ESP_LOGI(TAG, "AWDL-DIAG-TX-ENQ now_us=%lld flags=0x%02x hs=0x%02x "
+                          "sport=%u dport=%u seq=%lu payload=%u len=%u q=%u",
+                     (long long)esp_timer_get_time(), (unsigned)diag_meta.flags,
+                     (unsigned)diag_meta.handshake_type, (unsigned)diag_meta.src_port,
+                     (unsigned)diag_meta.dst_port, (unsigned long)diag_meta.seq,
+                     (unsigned)diag_meta.tcp_payload_length, (unsigned)length,
+                     (unsigned)uxQueueMessagesWaiting(tx_queue));
+        }
+    }
+#endif
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE || CONFIG_BRIDGE_AIRDROP_NETIF_TX_IMMEDIATE_AFTER_FLIGHT
     const uint64_t trace_time_us = (uint64_t)esp_timer_get_time();
 #endif
@@ -383,8 +399,28 @@ static bool submit_frame(const net_frame_t *frame, const uint8_t self_mac[6],
     netif_retry_count[retry_slot] = 0;
     netif_inflight_used[retry_slot] = 1;
 #endif
+    const int64_t diag_tx_start_us = (int64_t)esp_timer_get_time();
     const esp_err_t result = esp_wifi_80211_tx(AWDL_RAW_TX_IFACE, radio_raw_scratch,
                                                (int)raw_length, AWDL_RAW_TX_SYS_SEQ);
+#if CONFIG_BRIDGE_AIRDROP_HANDSHAKE_TRACE
+    {
+        awdl_tcp_meta_t diag_meta;
+        if (awdl_tcp_parse_frame(frame->bytes, frame->length, &diag_meta) &&
+            (diag_meta.src_port == CONFIG_BRIDGE_AIRDROP_PORT ||
+             diag_meta.dst_port == CONFIG_BRIDGE_AIRDROP_PORT)) {
+            ESP_LOGI(TAG, "AWDL-DIAG-TX-RADIO submit_us=%lld done_us=%lld flags=0x%02x "
+                          "hs=0x%02x sport=%u dport=%u seq=%lu payload=%u len=%u result=%s",
+                     (long long)diag_tx_start_us, (long long)esp_timer_get_time(),
+                     (unsigned)diag_meta.flags, (unsigned)diag_meta.handshake_type,
+                     (unsigned)diag_meta.src_port, (unsigned)diag_meta.dst_port,
+                     (unsigned long)diag_meta.seq,
+                     (unsigned)diag_meta.tcp_payload_length, (unsigned)frame->length,
+                     esp_err_to_name(result));
+        }
+    }
+#else
+    (void)diag_tx_start_us;
+#endif
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
     if (trace_tcp_ok) {
         awdl_tls_trace_record_tx_radio(AWDL_TLS_TRACE_TX_RADIO_POST, &trace_tcp,

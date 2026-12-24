@@ -649,6 +649,16 @@ static void observe_tcp_packet(const awdl_data_t *data, const awdl_ipv6_t *ipv6)
     const uint8_t flags = tcp[13];
     const bool syn_only = (flags & 0x02) != 0 && (flags & 0x10) == 0;
     const bool to_advertised = destination_port == CONFIG_BRIDGE_AIRDROP_PORT;
+#if CONFIG_BRIDGE_AIRDROP_HANDSHAKE_TRACE
+    if (to_advertised || source_port == CONFIG_BRIDGE_AIRDROP_PORT || syn_only) {
+        ESP_LOGI(TAG, "AWDL-DIAG-RX-TCP now_us=%lld sport=%u dport=%u flags=0x%02x "
+                      "seq=%lu ack=%lu bytes=%u",
+                 (long long)esp_timer_get_time(), (unsigned)source_port,
+                 (unsigned)destination_port, (unsigned)flags,
+                 (unsigned long)get_be32(tcp + 4), (unsigned long)get_be32(tcp + 8),
+                 (unsigned)(data->payload_length - 40 - header_bytes));
+    }
+#endif
     portENTER_CRITICAL(&echo_lock);
     ++advert.tcp_packets;
     if (syn_only) {

@@ -373,6 +373,14 @@ config BRIDGE_AIRDROP_TLS_PREEMPT_SILENCE_MS
         A newer readable pending socket preempts the active handshake only
         after this much select-observed silence on the active socket.
 
+config BRIDGE_AIRDROP_HANDSHAKE_TRACE
+    bool "Passive per-TCP/TLS timing trace for first-connection diagnosis"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Emit RX TCP / TX enqueue / TX radio submit timestamps for TCP port
+        traffic without changing windows, queues, TLS, or scheduling.
+
 config BRIDGE_AIRDROP_QUIET_FRAME_LOGS
     bool "R6: suppress synchronous per-frame AWDL TCP TX/RX UART logs"
     default n

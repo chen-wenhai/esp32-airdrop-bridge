@@ -382,6 +382,29 @@ sha256 `B7CEC91D…D6E9C`，`logs/r6_esp32drop_txdrain_round1.log`）：
   ②election选到无chanseq master时缺上游`ch6_mask_measured`回退；③恢复内部最大块
   ≥50KB（当前hybrid启动47,104B、upload约36,864–40,960B）。
 
+### 4.8 只读首连接诊断与最终时序决策（2026-12-24）
+
+- 基于preempt3s稳定大文件基线新增默认关闭的被动诊断 `BRIDGE_AIRDROP_HANDSHAKE_TRACE`：
+  `AWDL-DIAG-RX-TCP`（RX段）、`AWDL-DIAG-TX-ENQ`（lwIP→队列）、`AWDL-DIAG-TX-RADIO`
+  （实际提交驱动）均只打时间戳，不改窗口/队列/TLS/抢占。候选
+  `usb_ncm_r6_handshake_trace_candidate` 999,232B / `33FCCAEB…60D6`，ctest20/20。
+- 两轮75s实机 `logs/r6_handshake_trace_round1.log` / `round2.log` 均0失败摘要、0抢占、
+  端到端成功、无panic/WDT/ALLOC：
+  - r1：SYN→SYNACK实际提交31.7ms；ClientHello完成→首次TLS写15.452776；ServerHello/
+    Certificate实际radio提交15.547797/15.578528（窗口尾部/下窗）；hs_done16.611480；
+    accept→200 **2.082s**；hs→HTTP首字节790ms；用户触发前最后mDNS查询
+    first_rx15.286446→accept15.355224=68.8ms→Discover200 **2.151s**。
+  - r2：SYN→SYNACK25.4ms；ADOPT17.994121→首次TLS读18.059189→首次TLS写18.106923；
+    ServerHello/Certificate提交18.219895/18.234477；CCS/Finished提交18.946914/18.962530；
+    hs_done19.200071；accept→200 **1.315s**；触发查询17.947306→accept17.994121=46.8ms
+    →Discover200 **1.362s**。
+- **关键修正**：此前“首查询→Discover200”把用户打开前iPhone后台空闲mDNS查询算进去；
+  实际用户触发查询到目标出现仅 **1.36–2.15s**。延迟主要是服务器flight/HTTP请求等待
+  下一AWDL窗口（约0.1–0.9s量级），不是PSF/gauge锁定、不是PSRAM/TLS16K、不是抢占。
+- **最终决策**：收益窗口已很小，停止时序核心移植/重写；保留preempt3s大文件候选作为
+  最终时序基线，当前COM4已恢复64E30A2A…8BD5并通过启动检查（largest_internal59,392B）。
+  诊断Kconfig默认关闭保留；下一阶段转确定性功能：多文件目录/列表/删除/下载稳定性。
+
 ## 5. 实机验证步骤与首轮结果
 
 1. 首轮 `usb_ncm_r6_esp32drop_candidate` 已烧录，启动采集实际看到：
