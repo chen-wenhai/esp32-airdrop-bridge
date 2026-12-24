@@ -1,5 +1,17 @@
 # 变更记录
 
+## 2026-12-24 · 方案二继续调参：MIF+PSF gauge/降低锁定门限的混合cadence四轮A/B未稳定优于preempt3s，已回退板卡
+
+- **调参候选**：在方案二hybrid基础上（旧echo/txdrain引导→核心锁定后接管，MIF+PSF共同喂gauge/PLL，PSRAM原始动作环），再将稀疏环境采集门限 `GA_MINPEAK 24→12`、`AWDL_PLL_LOCK_MIN_N 20→8`；构建 `usb_ncm_r6_cadence2_tx_candidate` **1,016,928 B / sha256 `c84556177498c55a8b7e414ea34aa1ac1242d66558b0074c51ea97f6d07b8c32`**（git中vendored常量已恢复上游24/20，避免未验证调参影响后续）。
+- **四轮75s冷启动实机（`logs/r6_cadence2_hybrid_round3.log`…`round6.log`）**：
+  - r3：首查询9.755→Discover200 13.940=**4.185s**；核心11.814接管（旧2组）；Discover accept11.854→first_tx11.880(25ms)→TLS_UP13.046→20013.940（accept→2002.086s）、Ask2.077s、Upload0.761s；ADOPT3/TLS_UP3/HTTP2/STORAGE-OK1、0失败摘要/0抢占；`gauge_locked=1/PLL locked`，无panic/WDT/ALLOC。
+  - r4：首查询8.337→Discover20011.445=**3.108s**；accept9.374→20011.445（2.071s）、Ask2.090s、Upload0.838s；ADOPT4/TLS_UP3/HTTP2/STORAGE-OK1，1条竞速副连接握手失败-29312；旧2组后cadence接管；无panic/WDT/ALLOC。
+  - r5：首查询9.017→首成功Discover20021.768=**12.75s**；cadence约11.067已接管，但前两条iPhone竞速连接在server flight已发（first_tx分别accept+6ms/+14ms）后客户端未回Finished（conn1超时-26880、conn2 -80，另1次抢占），第3条conn3才成功（accept20.606→first_tx20.632→TLS_UP21.703→20021.768）；Ask1.285s/Upload1.398s；端到端成功、无panic/WDT/ALLOC。
+  - r6：首查询8.110→Discover20015.430=**7.320s**；本轮selection选中idx1 master `62:3b:50:2b:44:00` 但无chanseq→`have_lock=0 mask=0`，cadence未接管，旧echo路径发64组全程处理；Discover accept13.383→20015.430（2.047s）、Ask1.065s、Upload0.772s；1条副连接-29312；无panic/WDT/ALLOC。
+  - 四轮均端到端成功，但首查询→Discover200 = **4.185 / 3.108 / 12.75 / 7.320s**（均值6.84s），preempt3s三轮为3.181/3.156/6.288s（均值4.21s）；且cadence接管后出现连续失败尝试，**未证明稳定优于preempt3s**。
+- **回退**：已重新烧录并校验 `usb_ncm_r6_psram_preempt3s_candidate`（997,904B / `64E30a2a…8BD5`）到COM4；`logs/r6_rollback_preempt3s_aft_cadence_flash.log` Hash verified，`logs/r6_rollback_preempt3s_aft_cadence_boot8.log`：STA MAC f8:5b:1b:92:0e:78、`AWDL-TX-DRAIN ready=1`、`TLS-CONTROL-BUFFERS location=psram`、heap8,462,828/min8,460,716/largest_internal59,392B、无panic/WDT/ALLOC。**当前板卡恢复为preempt3s稳定大文件候选，方案二cadence代码/overlay保留为实验，不再作为板上默认。**
+- **结论/下一步**：方案二核心移植、锁定、接管已打通，但当前A/B未带来稳定时延收益；主要问题转为①cadence接管后首握手偶发客户端不回Finished（可能cadence drain窗口/tx_worst预留与窗口尾部flight冲突或MIF节奏影响iPhone），②election有时选到无chanseq的master导致cadence不接管（缺上游ch6_mask_measured回退）。继续前应先在主机/实机定位这两点，且恢复largest_internal≥50KB；当前板上保留已稳定preempt3s供日常使用。
+
 ## 2026-12-24 · 方案二首阶段：移植 ESP32Drop 纯 C 时序核心（PSF/MIF gauge、全局 PLL、election、awdl_tick 15ms cadence）并完成混合接管实机验证
 
 - **移植内容**：将上游 0BSD `awdl/core/*.h` 原始时序头文件置入 `firmware/components/awdl_research/esp32drop_core/`（保留LICENSE）；新增 `awdl_cadence.c/.h`，从Wi-Fi回调把原始action帧（含 `rx_ctrl.timestamp`）送入PSRAM原始环，由单任务执行 `ga_on_frame`/`awdl_pll_feed`/`elect_choose`/`awdl_winstate_next`/`awdl_tick_step`。新Kconfig `BRIDGE_AIRDROP_CADENCE_V2`，overlay `sdkconfig.usb_r6_psram_cadence2.defaults`；在 `wifi_manager.c` 挂RX观测、`awdl_cadence_log_status()` 每5s输出、`awdl_echo.c` 集成MIF/announce/tx gate。

@@ -359,6 +359,29 @@ sha256 `B7CEC91D…D6E9C`，`logs/r6_esp32drop_txdrain_round1.log`）：
   txdrain基线 `B7CEC91D…D6E9C`。下一主攻：加快gauge/PLL锁定或让锁定前首连接利用
   已测窗口，并恢复内部最大块≥50KB。
 
+### 4.7 方案二继续调参：降低锁定门限四轮A/B与回退（2026-12-24）
+
+- 在hybrid上临时将 `GA_MINPEAK24→12`、`PLL_LOCK_MIN_N20→8`，候选
+  `usb_ncm_r6_cadence2_tx_candidate` 1,016,928B / `C8455617…8C32`（git vendored
+  常量已恢复24/20，未验证调参不作为默认）。
+- 四轮75s `logs/r6_cadence2_hybrid_round3.log`…`round6.log` 首查询→Discover200：
+  **4.185 / 3.108 / 12.750 / 7.320 s**（均值6.84s），均端到端成功但稳定性/均值不及
+  preempt3s 3.181/3.156/6.288s（均值4.21s）：
+  - r3/r4核心约11.8s接管且首Discover由cadence处理，accept→200约2.07–2.09s，Ask约
+    2.08–2.09s、Upload约0.76–0.84s；r3零失败摘要、r4一条副连接-29312。
+  - r5 cadence已接管，但前两条iPhone竞速连接在server flight已发（accept+6/+14ms）后
+    客户端未回Finished（-26880/-80，1次抢占），第3条才成功；Ask1.285s/Upload1.398s。
+  - r6 election选中idx1 `62:3b:50:2b:44:00` 但无chanseq→`have_lock=0 mask=0`，cadence
+    不接管，旧echo路径发64组处理；无panic/WDT/ALLOC。
+- **回退**：当前COM4恢复 `usb_ncm_r6_psram_preempt3s_candidate`（997,904B /
+  `64E30A2A…8BD5`）；`logs/r6_rollback_preempt3s_aft_cadence_flash.log` Hash verified，
+  `_boot8.log`正常（largest_internal59,392B）。方案二cadence代码/overlay保留实验，
+  不作为板上默认。
+- **后续定位**：①cadence接管后首握手偶发客户端不回Finished：检查drain deadline
+  `tx_worst_us=7073`+guard12ms是否让flight在窗口尾部不发出，或15ms MIF节奏干扰；
+  ②election选到无chanseq master时缺上游`ch6_mask_measured`回退；③恢复内部最大块
+  ≥50KB（当前hybrid启动47,104B、upload约36,864–40,960B）。
+
 ## 5. 实机验证步骤与首轮结果
 
 1. 首轮 `usb_ncm_r6_esp32drop_candidate` 已烧录，启动采集实际看到：
