@@ -1,5 +1,14 @@
 # 变更记录
 
+## 2026-12-24 · 大文件低影响优化：HTTP/TLS控制缓冲移入PSRAM，内部最大连续块恢复59,392B；大文件仍成功
+
+- **问题量化**：启用PSRAM+TLS 16KiB后内部最大连续块从txdrain基线59,392 B降到43,008 B；16KiB TLS记录本身只在Upload阶段使用，但占用的内部RAM会影响整个固件余量。`request_buffer[16KiB]` 与 `decoded_body[8KiB]` 原本是内部BSS常驻CPU缓冲。
+- **优化**：`airdrop_tls.c` 在 `CONFIG_SPIRAM` 下把两者改为指针，在 `airdrop_tls_listener_start()` 中通过 `heap_caps_malloc(..., MALLOC_CAP_SPIRAM)` 分配（失败回退内部堆）；所有 `sizeof(request_buffer)` 改为 `TLS_REQUEST_BYTES`，`serve_http_early.inc` 同步。二者仅被listener任务CPU读写，不做DMA。启动日志 `TLS-CONTROL-BUFFERS location=psram request=16384 decoded=8192`。
+- **内存效果**（`logs/r6_txdrain_psram_large_boot10c.log`）：启动 `largest_internal_block=59,392 B`，恢复到无PSRAM txdrain基线水平；`psram total=8,388,608 free=8,360,848 largest=8,257,536 B`（空闲PSRAM多驻留24KiB控制缓冲）；`heap=8,462,828/min=8,461,128`（含PSRAM）。Upload期间日志 `largest_internal=51,200 B`（旧大文件版仅36,864–43,008 B）。候选 `usb_ncm_r6_txdrain_psram_large_candidate` 最终 **997,904 B**，sha256 `fb65f1b50a26dded7b0356c7f5592d1ba894cffee34df199fe33a43bb70b4946`；主机ctest 20/20。
+- **实机验证 `logs/r6_psram_opt_round1.log`（240s）**：大文件仍完整成功：`ADOPT=8/TLS_UP=6/HTTP200=4/STORAGE-OK=1`；`AIRDROP-UPLOAD-WORKSPACE mode=psram body_limit=4194304 dict=32768 largest_internal=51200`；`UPLOAD-BODY wire=853717 body=853589`；`STORAGE-FILE result=ok name="IMG_2604.JPG" bytes=1016681 sha256=49a1…9155 readback=ok`、`STORAGE-META ok offset=0xBFF000`、`AIRDROP-UPLOAD-STORAGE-OK files=2 bytes=1018376`。USB `/api/airdrop` available=true/同哈希；`/airdrop-download` HTTP200 1,016,681 B /2.45s，SHA-256一致。无panic/WDT/ALLOC-FAIL。
+- **早段时延**：成功主连接 conn3 `accept=23.530539→TLS_UP=24.668745(1.138s)→Discover200=24.720390`，**accept→200=1.1899s**，已回到txdrain稳定轮1.06–1.27s范围；但该轮前两条iPhone竞速尝试失败（conn1被preempt/超时，conn2 TLS_UP后HTTP等待-80），导致首个成功Discover200相对首次mDNS查询仍晚（约7.56s），ADOPT8中3条失败摘要。证明**内存/控制缓冲影响已消除，残余波动主要是iPhone竞速连接/窗口对齐**，不是16KiB上传缓冲本身。
+- **当前板卡**：`usb_ncm_r6_txdrain_psram_large_candidate`（997,904 B / FB65F1B5…4946），保留PSRAM大文件能力与12MiB storage。下一步若要进一步压缩目标出现时延，建议在内存已恢复的前提下单独A/B`PREEMPT_ACTIVE_SILENCE_US`（目前1200ms，可试2500–3000ms）或关闭主动抢占，观察是否能减少早段竞速失败；不要再增加内部RAM占用。
+
 ## 2026-12-24 · 大文件里程碑：8MB PSRAM 启用、Upload 工作区迁移 PSRAM、12MiB storage；实机接收 1,016,681 B JPG，USB 下载 SHA-256 一致
 
 - **基线冻结**：`302a976d8d1a60ffa12ca8eaabc29526ed784d83` 提交 txdrain 稳定基线及全部文档/实验配置（失败实验默认关闭）。

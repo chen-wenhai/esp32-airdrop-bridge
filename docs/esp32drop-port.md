@@ -286,6 +286,25 @@ sha256 `B7CEC91D…D6E9C`，`logs/r6_esp32drop_txdrain_round1.log`）：
   ~28KB/s；仍单文件/最近一次记录；无多文件列表/续传/取消；需继续用更大/不同真实文件
   验证并做多轮稳定性。
 
+### 4.4 大文件低影响优化：控制缓冲移入 PSRAM（2026-12-24）
+
+- 发现启用PSRAM+TLS16K后内部最大连续块由txdrain 59,392 B降至43,008 B；其中
+  `request_buffer[16384]` 与 `decoded_body[8192]` 两个CPU缓冲常驻内部BSS。
+- 在 `CONFIG_SPIRAM` 下将二者改为指针，于 `airdrop_tls_listener_start()` 用
+  `heap_caps_malloc(..., MALLOC_CAP_SPIRAM)` 分配（失败回退内部堆），
+  `sizeof(request_buffer)` 全部替换为 `TLS_REQUEST_BYTES`。
+- 启动日志 `TLS-CONTROL-BUFFERS location=psram request=16384 decoded=8192`；
+  `largest_internal_block` 恢复 **59,392 B**，空闲PSRAM free=8,360,848 B。
+  Upload期间 `largest_internal=51,200 B`（旧版36,864–43,008 B）。
+- 实机 `logs/r6_psram_opt_round1.log`：大文件仍成功，IMG_2604.JPG 1,016,681 B /
+  sha256 49a1…9155 readback=ok，USB下载2.45s哈希一致；成功主连接
+  `accept=23.530539→TLS_UP=24.668745→Discover200=24.720390`，
+  **accept→200=1.1899s**，回到txdrain的1.06–1.27s水平。但本轮前两条竞速尝试失败
+  （conn1被抢占/超时、conn2无HTTP），ADOPT=8/TLS_UP=6/HTTP200=4、1次抢占、3条失败
+  摘要，导致首个成功Discover200相对首查询仍晚；残余波动转向iPhone竞速连接/窗口对齐。
+- 当前候选997,904 B / `FB65F1B5…4946`。后续若要继续压早段时延，建议只调抢占阈值
+  （1200ms→2500–3000ms）或关闭主动抢占做A/B，不再增加内部RAM占用。
+
 ## 5. 实机验证步骤与首轮结果
 
 1. 首轮 `usb_ncm_r6_esp32drop_candidate` 已烧录，启动采集实际看到：

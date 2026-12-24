@@ -26,7 +26,7 @@ static uint32_t tls_discover_drain_after_response(tls_slot_t *slot, size_t alrea
     uint32_t binned = already_read > UINT32_MAX ? UINT32_MAX : (uint32_t)already_read;
     const int64_t deadline_us = esp_timer_get_time() + 400000;
     while (esp_timer_get_time() < deadline_us) {
-        const int r = mbedtls_ssl_read(&slot->tls.ssl, request_buffer, sizeof(request_buffer));
+        const int r = mbedtls_ssl_read(&slot->tls.ssl, request_buffer, TLS_REQUEST_BYTES);
         if (r > 0) {
             const uint32_t n = (uint32_t)r;
             binned = UINT32_MAX - binned < n ? UINT32_MAX : binned + n;
@@ -62,7 +62,7 @@ static void tls_ask_drain_until_upload(tls_slot_t *slot, size_t already_read)
             why = "cap";
             break;
         }
-        const int r = mbedtls_ssl_read(&slot->tls.ssl, request_buffer, sizeof(request_buffer));
+        const int r = mbedtls_ssl_read(&slot->tls.ssl, request_buffer, TLS_REQUEST_BYTES);
         if (r > 0) {
             const uint32_t n = (uint32_t)r;
             binned = UINT32_MAX - binned < n ? UINT32_MAX : binned + n;
@@ -92,9 +92,9 @@ static int serve_http(tls_slot_t *slot)
     size_t received = 0;
     size_t header_bytes = 0;
     int status = 0;
-    while (esp_timer_get_time() < deadline_us && received < sizeof(request_buffer)) {
+    while (esp_timer_get_time() < deadline_us && received < TLS_REQUEST_BYTES) {
         status = mbedtls_ssl_read(&slot->tls.ssl, request_buffer + received,
-                                  sizeof(request_buffer) - received);
+                                  TLS_REQUEST_BYTES - received);
         if (status > 0) {
             received += (size_t)status;
 #if CONFIG_BRIDGE_AIRDROP_UI_LATENCY_PROBE

@@ -99,8 +99,18 @@ static bool listener_started;
 /* Readable in the HTTP /Ask drain: a pending accept means sharingd has read
  * our 200 and opened /Upload on a fresh connection (ESP32Drop sv_peer_waiting). */
 static int tls_listener_backlog_fd = -1;
+#if CONFIG_SPIRAM
+/* HTTP/TLS control buffers are only touched by the listener task via CPU
+ * loads/stores (mbedtls_ssl_read copies plaintext into the caller buffer).
+ * Keeping 16 KiB + 8 KiB in internal BSS reduced the largest internal block
+ * from 59 KiB to 43 KiB after PSRAM+TLS16K. Move both to PSRAM so discovery/
+ * handshake paths retain their original internal-RAM headroom. */
+static uint8_t *request_buffer;
+static uint8_t *decoded_body;
+#else
 static uint8_t request_buffer[TLS_REQUEST_BYTES];
 static uint8_t decoded_body[TLS_DECODED_BODY_BYTES];
+#endif
 #if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_VERIFY || CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE
 enum {
     TLS_STREAM_DICT_BYTES = 32768,
@@ -1282,9 +1292,9 @@ static int serve_http_legacy(tls_slot_t *slot)
     size_t ask_plist_bytes = 0;
     bool ask_plist_ok = false;
 #endif
-    while (esp_timer_get_time() < deadline_us && received < sizeof(request_buffer)) {
+    while (esp_timer_get_time() < deadline_us && received < TLS_REQUEST_BYTES) {
         status = mbedtls_ssl_read(&slot->tls.ssl, request_buffer + received,
-                                  sizeof(request_buffer) - received);
+                                  TLS_REQUEST_BYTES - received);
         if (status > 0) {
             received += (size_t)status;
 #if CONFIG_BRIDGE_AIRDROP_UI_LATENCY_PROBE
@@ -1343,7 +1353,7 @@ static int serve_http_legacy(tls_slot_t *slot)
                         memcmp(request_buffer, upload_prefix, sizeof(upload_prefix) - 1) == 0) {
                         return serve_upload(slot, header_bytes, received, chunked, body_bytes);
                     }
-                    if (!chunked && body_bytes > sizeof(request_buffer) - header_bytes) {
+                    if (!chunked && body_bytes > TLS_REQUEST_BYTES - header_bytes) {
                         return -1;
                     }
                     decoded_body[0] = 0;
@@ -1353,7 +1363,7 @@ static int serve_http_legacy(tls_slot_t *slot)
                 if (chunked) {
                     const airdrop_chunk_result_t chunk_result = airdrop_chunked_decode(
                         request_buffer + header_bytes, received - header_bytes, decoded_body,
-                        sizeof(decoded_body), &body_bytes);
+                        TLS_DECODED_BODY_BYTES, &body_bytes);
                     if (chunk_result == AIRDROP_CHUNK_INVALID) {
                         return -1;
                     }
@@ -2476,6 +2486,31 @@ esp_err_t airdrop_tls_listener_start(uint16_t port)
     if (listener_started) {
         return ESP_ERR_INVALID_STATE;
     }
+#if CONFIG_SPIRAM
+    /* Keep the 16 KiB request buffer and 8 KiB legacy decoded-body buffer
+     * outside internal RAM. They are CPU-only buffers, never DMA targets. */
+    request_buffer = (uint8_t *)heap_caps_malloc(TLS_REQUEST_BYTES, MALLOC_CAP_SPIRAM);
+    decoded_body = (uint8_t *)heap_caps_malloc(TLS_DECODED_BODY_BYTES, MALLOC_CAP_SPIRAM);
+    bool control_psram = request_buffer != NULL && decoded_body != NULL;
+    if (!control_psram) {
+        if (request_buffer == NULL) {
+            request_buffer = (uint8_t *)heap_caps_malloc(TLS_REQUEST_BYTES,
+                                                          MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        }
+        if (decoded_body == NULL) {
+            decoded_body = (uint8_t *)heap_caps_malloc(TLS_DECODED_BODY_BYTES,
+                                                       MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        }
+    }
+    if (request_buffer == NULL || decoded_body == NULL) {
+        ESP_LOGE(TAG, "TLS-CONTROL-BUFFERS allocation failed request=%p decoded=%p",
+                 (void *)request_buffer, (void *)decoded_body);
+        return ESP_ERR_NO_MEM;
+    }
+    ESP_LOGI(TAG, "TLS-CONTROL-BUFFERS location=%s request=%u decoded=%u",
+             control_psram ? "psram" : "internal-fallback",
+             (unsigned)TLS_REQUEST_BYTES, (unsigned)TLS_DECODED_BODY_BYTES);
+#endif
     listener_port = port;
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
     awdl_tls_trace_reset();
