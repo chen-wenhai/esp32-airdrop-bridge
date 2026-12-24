@@ -7,6 +7,9 @@
 #include "awdl_echo.h"
 #include "esp_timer.h"
 #endif
+#if CONFIG_BRIDGE_AIRDROP_CADENCE_V2
+#include "awdl_cadence.h"
+#endif
 #include "esp_check.h"
 #include "esp_event.h"
 #include "esp_mac.h"
@@ -123,6 +126,11 @@ static void count_frame(void *buffer, wifi_promiscuous_pkt_type_t type)
         (type == WIFI_PKT_MGMT || type == WIFI_PKT_DATA)) {
         awdl_echo_observe_rx(packet->payload, packet->rx_ctrl.sig_len - 4,
                              packet->rx_ctrl.rssi, (uint64_t)esp_timer_get_time());
+#if CONFIG_BRIDGE_AIRDROP_CADENCE_V2
+        awdl_cadence_observe_action(packet->payload, packet->rx_ctrl.sig_len - 4,
+                                    packet->rx_ctrl.rssi, packet->rx_ctrl.timestamp,
+                                    (int64_t)esp_timer_get_time());
+#endif
     }
 #endif
     // ESP-IDF includes the four-byte FCS in sig_len. Decode before locking.

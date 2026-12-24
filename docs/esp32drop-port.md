@@ -319,6 +319,46 @@ sha256 `B7CEC91D…D6E9C`，`logs/r6_esp32drop_txdrain_round1.log`）：
 - 运行期内部最大块保持59,392 B，upload期间51,200–55,296 B，PSRAM工作区正常。
 - 结论：保留3000ms候选（当前COM4）；下一瓶颈是窗口对齐/首握手，不是阈值。
 
+### 4.6 方案二第一阶段：ESP32Drop 纯 C 时序核心移植与混合接管（2026-12-24）
+
+- 上游 `awdl/core/*.h` 0BSD 原样置入 `firmware/components/awdl_research/esp32drop_core/`；
+  新 `awdl_cadence.c/.h` 在PSRAM原始环收集RX action帧（带硬件 `rx_ctrl.timestamp`），
+  单任务运行 `ga_on_frame`/`awdl_pll_feed`/`elect_choose`/`awdl_winstate_next`/
+  `awdl_tick_step`。Kconfig `BRIDGE_AIRDROP_CADENCE_V2`，overlay
+  `sdkconfig.usb_r6_psram_cadence2.defaults`。
+- **Shadow 观测**（`logs/r6_cadence2_shadow_round1.log`）：75s内对可见peer锁定
+  `gauge_locked=1/PLL locked=1`、`health=30`、`pll_n=39/pll_out=0`、
+  `mask=0x0100 slot=8`、`tick_mif=76`、`late=1/served=20/21`；核心可运行。
+- **纯 cadence**（`logs/r6_cadence2_tx_round1.log`）：旧任务停用、tick直接发MIF并drain，
+  `Discover accept=27.546477→20028.529907`=**0.983s**，Ask2.061s、Upload0.709s、
+  STORAGE OK；但停用旧echo_task后丢失周期mDNS公告，首查询→200约13.6s。恢复
+  `out.do_announce`调用原公告后`round2.log`仍出现首连接-80失败、首成功到60.466s：
+  核心锁定前无TX，纯cadence暂不可接受。
+- **Hybrid fallback**：未锁定前保留旧echo/txdrain路径；核心 `gauge_locked &&
+  pll_locked && selection && mask` 后旧路径停发，cadence直接发MIF/announce并按
+  `out.drain_max/drain_until_us`逐帧drain。原始环移到PSRAM。
+  - 仅PSF喂gauge（`hybrid_round1.log`）：端到端成功，但核心直到上传结束后才接管，
+    首查询→200约10.5s，1条副连接-80；largest_internal boot47,104/upload36,864。
+  - 稀疏PSF适配（`hybrid_round2.log`，当前板卡候选
+    `usb_ncm_r6_cadence2_tx_candidate` **1,016,928B / `0ADAA84C…DF00`**）：本环境
+    iPhone首几秒几乎只发MIF、PSF极稀疏；按上游注释MIF-vs-PSF偏置约-9µs，让MIF与
+    PSF的有效sync参数都进gauge/PLL（其余常量不改）。20.47s target开始活动，26.8s
+    `gauge_locked=1 health=21 pll_locked=1 pll_n=26 pll_out=0`、`mask=0x0100 slot=8`；
+    旧路径发5组后cadence接管：`cadence_mif=118`、`drain=37/37`、`mif_err=0`。
+  - **端到端结果**：ADOPT3/TLS_UP3/HTTP2002/UPLOAD-STORAGE-OK1，失败摘要0、抢占0、
+    无panic/WDT/Guru/ALLOC-FAIL；首查询20.476413→Discover200 25.710991=**5.235s**；
+    Discover accept21.541840→TLS_UP24.792004→20025.710991（旧路径，accept→200 4.169s）；
+    Ask accept27.783968→20029.079596（1.296s，cadence接管后）；Upload accept29.211355→
+    响应30.710002（1.499s）；STORAGE-OK bytes65765。
+  - 内存：启动largest_internal47,104B、结束45,056B；`min_heap`含PSRAM工作区
+    4,093,112B；PSRAM total8,388,608。内部最大块较无cadence 59,392B低约12KB
+    （核心状态+5KB任务栈+旧echo/txdrain 14KB栈），仍高于早期失败阈值。
+- **结论**：纯C核心已实机锁定/接管并端到端完成，但首目标总时延5.235s，尚未稳定优于
+  preempt3s（3.18/3.16/6.29s）；瓶颈是稀疏PSF下核心锁定晚于首连接。当前板卡保留
+  hybrid候选继续优化lock acquisition；回退用preempt3s `64E30A2A…8BD5` 或
+  txdrain基线 `B7CEC91D…D6E9C`。下一主攻：加快gauge/PLL锁定或让锁定前首连接利用
+  已测窗口，并恢复内部最大块≥50KB。
+
 ## 5. 实机验证步骤与首轮结果
 
 1. 首轮 `usb_ncm_r6_esp32drop_candidate` 已烧录，启动采集实际看到：

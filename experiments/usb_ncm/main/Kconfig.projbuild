@@ -252,6 +252,16 @@ config BRIDGE_AIRDROP_TLS_PREEMPT_SILENCE_MS
         ~1.05 s cycles between accept and the client's response, so 2500-3000
         ms is tested as a single-variable candidate.
 
+config BRIDGE_AIRDROP_CADENCE_V2
+    bool "ESP32Drop global PSF gauge/PLL + 15ms MIF cadence (stage 1 shadow)"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Feed AWDL PSF/MIF frames into the vendored ESP32Drop pure-C timing
+        core (mesh gauge, global PLL, master election, chanseq mask and
+        awdl_tick). Stage 1 is observation-only: log its lock/selection and
+        predicted MIF instants without changing the existing transmit path.
+
 config BRIDGE_AIRDROP_NETIF_TX_FINAL_FLIGHT_IMMEDIATE
     bool "Submit server post-flight CCS and encrypted Finished immediately outside window"
     default n
