@@ -19,7 +19,7 @@ static int failures;
 typedef struct {
     uint8_t ask_capture[4096];
     size_t ask_len;
-    uint8_t upload_capture[32768];
+    uint8_t upload_capture[200000];
     size_t upload_len;
     uint8_t ask_response[1024];
     size_t ask_response_len;
@@ -278,17 +278,99 @@ static void test_stream_file_success(void)
         const uint32_t stored = ((uint32_t)decoded[0] << 24) | ((uint32_t)decoded[1] << 16) |
                                 ((uint32_t)decoded[2] << 8) | (uint32_t)decoded[3];
         CHECK((stored & 0x80000000U) != 0);
-        // The proven Sender wire shape stores the total dvzip length (header +
-        // CPIO payload) in the high-bit-tagged field; the Receiver tolerates
-        // the four-byte header itself in this field for this AirDrop profile.
-        CHECK((stored & 0x7fffffffU) == decoded_len);
+        // Stored dvzip block headers carry the payload length excluding the
+        // 4-byte header itself (max 128 KiB per block).
+        CHECK((stored & 0x7fffffffU) == expected_len);
         CHECK(memcmp(decoded + 4, expected_cpio, expected_len) == 0);
     }
+}
+
+static void test_stream_file_multiblock(void)
+{
+    static uint8_t file_data[140000];
+    static uint8_t expected_cpio[150000];
+    static uint8_t decoded[160000];
+    for (size_t i = 0; i < sizeof(file_data); ++i) {
+        file_data[i] = (uint8_t)((i * 53U + 7U) & 0xffU);
+    }
+    const char *name = "multiblock-test.bin";
+    const size_t expected_len = airdrop_sender_build_single_file_cpio(
+        expected_cpio, sizeof(expected_cpio), name, file_data, sizeof(file_data));
+    CHECK(expected_len > 131072U);
+    CHECK(expected_len < sizeof(expected_cpio));
+
+    static mock_t mock;
+    init_mock(&mock);
+    airdrop_sender_job_t job;
+    memset(&job, 0, sizeof(job));
+    job.host = "[fe80::1]";
+    job.port = 8770;
+    job.sender_computer_name = "ESP32 Bridge";
+    job.file_name = name;
+    job.file_type = "public.data";
+    job.file_size = sizeof(file_data);
+    airdrop_sender_transport_t transport = {
+        .context = &mock,
+        .send = mock_send,
+        .recv = mock_recv,
+    };
+    progress_record_t progress;
+    memset(&progress, 0, sizeof(progress));
+    progress.monotonic = true;
+    airdrop_sender_result_t result;
+    memset(&result, 0, sizeof(result));
+    CHECK(airdrop_sender_session_ask_upload_file(&transport, &job, file_data,
+                                                 sizeof(file_data), record_progress, &progress,
+                                                 &result));
+    CHECK(result.ask_status == 200);
+    CHECK(result.upload_status == 200);
+    CHECK(mock.upload_final_sent);
+    CHECK(progress.total == sizeof(file_data));
+    CHECK(progress.last_done == sizeof(file_data));
+    CHECK(progress.monotonic);
+
+    const size_t expected_blocks = (expected_len + 131071U) / 131072U;
+    CHECK(expected_blocks == 2U);
+    char total_header[64];
+    snprintf(total_header, sizeof(total_header), "TotalBytes: %u",
+             (unsigned)(expected_len + expected_blocks * 4U));
+    CHECK(mock.upload_len < sizeof(mock.upload_capture));
+    mock.upload_capture[mock.upload_len] = '\0';
+    CHECK(strstr((const char *)mock.upload_capture, total_header) != NULL);
+
+    const size_t decoded_len =
+        decode_upload_chunked(mock.upload_capture, mock.upload_len, decoded, sizeof(decoded));
+    CHECK(decoded_len == expected_len + expected_blocks * 4U);
+    size_t position = 0;
+    size_t cpio_position = 0;
+    size_t blocks = 0;
+    while (position + 4U <= decoded_len) {
+        const uint32_t stored = ((uint32_t)decoded[position] << 24) |
+                                ((uint32_t)decoded[position + 1] << 16) |
+                                ((uint32_t)decoded[position + 2] << 8) |
+                                (uint32_t)decoded[position + 3];
+        CHECK((stored & 0x80000000U) != 0);
+        const size_t payload = (size_t)(stored & 0x7fffffffU);
+        CHECK(payload > 0U && payload <= 131072U);
+        CHECK(position + 4U + payload <= decoded_len);
+        CHECK(cpio_position + payload <= expected_len);
+        if (position + 4U + payload <= decoded_len &&
+            cpio_position + payload <= expected_len) {
+            CHECK(memcmp(decoded + position + 4U, expected_cpio + cpio_position, payload) == 0);
+        }
+        position += 4U + payload;
+        cpio_position += payload;
+        ++blocks;
+    }
+    CHECK(position == decoded_len);
+    CHECK(cpio_position == expected_len);
+    CHECK(blocks == expected_blocks);
 }
 
 int main(void)
 {
     test_stream_file_success();
+    test_stream_file_multiblock();
     if (failures != 0) {
         printf("airdrop_sender_stream: %d failure(s)\n", failures);
         return 1;

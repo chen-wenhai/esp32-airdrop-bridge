@@ -8,6 +8,7 @@
 #include "freertos/task.h"
 
 static const char *TAG = "airdrop_sender_tls";
+#define SENDER_TLS_WRITE_SLICE_BYTES 2048U
 
 static bool tls_send_all(void *context, const uint8_t *data, size_t length)
 {
@@ -18,14 +19,26 @@ static bool tls_send_all(void *context, const uint8_t *data, size_t length)
     const int64_t deadline = esp_timer_get_time() + 20000000LL;
     size_t written = 0;
     while (written < length && esp_timer_get_time() < deadline) {
-        const int status = mbedtls_ssl_write(&client->ssl, data + written, length - written);
+        // Keep each TLS record small, matching the reference Sender's 2 KiB
+        // upload writes over the shared AWDL link.
+        size_t part = length - written;
+        if (part > SENDER_TLS_WRITE_SLICE_BYTES) {
+            part = SENDER_TLS_WRITE_SLICE_BYTES;
+        }
+        const int status = mbedtls_ssl_write(&client->ssl, data + written, part);
         if (status > 0) {
             written += (size_t)status;
         } else if (status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) {
             vTaskDelay(pdMS_TO_TICKS(10));
         } else {
+            ESP_LOGW(TAG, "SENDER-TLS-WRITE-FAIL status=-0x%04X written=%u/%u",
+                     (unsigned)(-status), (unsigned)written, (unsigned)length);
             return false;
         }
+    }
+    if (written != length) {
+        ESP_LOGW(TAG, "SENDER-TLS-WRITE-TIMEOUT written=%u/%u",
+                 (unsigned)written, (unsigned)length);
     }
     return written == length;
 }
@@ -49,10 +62,13 @@ static int tls_recv_some(void *context, uint8_t *data, size_t length)
             continue;
         }
         if (status == 0 || status == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
+            ESP_LOGI(TAG, "SENDER-TLS-READ-CLOSED status=%d", status);
             return 0;
         }
+        ESP_LOGW(TAG, "SENDER-TLS-READ-FAIL status=-0x%04X", (unsigned)(-status));
         return -1;
     }
+    ESP_LOGW(TAG, "SENDER-TLS-READ-TIMEOUT");
     return -1;
 }
 

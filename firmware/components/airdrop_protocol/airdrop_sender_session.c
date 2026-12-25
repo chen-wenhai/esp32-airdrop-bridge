@@ -4,6 +4,11 @@
 
 #include "airdrop_http.h"
 
+#if defined(ESP_PLATFORM)
+#include "esp_log.h"
+static const char *TAG = "airdrop_sender";
+#endif
+
 #define SESSION_RESPONSE_BUFFER_BYTES 4096U
 #define SESSION_DECODED_BODY_BYTES 1024U
 
@@ -213,6 +218,10 @@ bool airdrop_sender_session_ask_upload(const airdrop_sender_transport_t *transpo
     return response.status == 200;
 }
 
+// AirDrop's dvzip stream uses stored blocks of at most 128 KiB payload
+// (the 4-byte block header is not part of the payload length). Larger files
+// must be split across multiple blocks or the iPhone resets the upload.
+#define SENDER_DVZIP_STREAM_BLOCK_BYTES 131072U
 #define SENDER_STREAM_SLICE_BYTES 4096U
 
 static bool progress_report(airdrop_sender_progress_fn progress, void *context,
@@ -304,13 +313,17 @@ bool airdrop_sender_session_ask_upload_file(const airdrop_sender_transport_t *tr
         return false;
     }
     const uint64_t cpio_total = (uint64_t)prefix_bytes + (uint64_t)file_bytes + trailer_bytes;
-    if (cpio_total + 4U > UINT32_MAX) {
+    const uint64_t dvzip_blocks =
+        (cpio_total + SENDER_DVZIP_STREAM_BLOCK_BYTES - 1U) /
+        SENDER_DVZIP_STREAM_BLOCK_BYTES;
+    if (cpio_total == 0 || dvzip_blocks == 0 ||
+        cpio_total + dvzip_blocks * 4U > UINT32_MAX) {
         if (result) {
             *result = local_result;
         }
         return false;
     }
-    const size_t dvzip_bytes = (size_t)cpio_total + 4U;
+    const size_t dvzip_bytes = (size_t)(cpio_total + dvzip_blocks * 4U);
     head_len = airdrop_sender_build_upload_head(request_head, sizeof(request_head), dvzip_bytes,
                                                 local_result.ask_response.receiver_pseudonym,
                                                 local_result.ask_response.receiver_push_token,
@@ -323,36 +336,89 @@ bool airdrop_sender_session_ask_upload_file(const airdrop_sender_transport_t *tr
         }
         return false;
     }
-    const uint8_t dvzip_header[4] = {
-        (uint8_t)(0x80U | ((dvzip_bytes >> 24) & 0x7fU)),
-        (uint8_t)(dvzip_bytes >> 16),
-        (uint8_t)(dvzip_bytes >> 8),
-        (uint8_t)dvzip_bytes,
-    };
     static const uint8_t final_chunk[] = "0\r\n\r\n";
-    bool sent_ok = send_http_chunk(transport, dvzip_header, sizeof(dvzip_header)) &&
-                   send_http_chunk(transport, cpio_prefix, prefix_bytes);
-    size_t offset = 0;
-    while (sent_ok && offset < file_bytes) {
-        const size_t slice = file_bytes - offset < SENDER_STREAM_SLICE_BYTES
-                                 ? file_bytes - offset : SENDER_STREAM_SLICE_BYTES;
-        sent_ok = send_http_chunk(transport, file_data + offset, slice);
-        if (sent_ok) {
-            offset += slice;
-            sent_ok = progress_report(progress, progress_context,
-                                      AIRDROP_SENDER_PROGRESS_UPLOAD_BYTES, offset,
-                                      job->file_size);
+    bool sent_ok = true;
+    size_t logical_sent = 0;
+    size_t file_offset = 0;
+    while (sent_ok && logical_sent < (size_t)cpio_total) {
+        const size_t total_remaining = (size_t)cpio_total - logical_sent;
+        const size_t block_payload = total_remaining < SENDER_DVZIP_STREAM_BLOCK_BYTES
+                                         ? total_remaining
+                                         : SENDER_DVZIP_STREAM_BLOCK_BYTES;
+        const uint32_t encoded = (uint32_t)block_payload | 0x80000000U;
+        const uint8_t block_header[4] = {
+            (uint8_t)(encoded >> 24),
+            (uint8_t)(encoded >> 16),
+            (uint8_t)(encoded >> 8),
+            (uint8_t)encoded,
+        };
+        sent_ok = send_http_chunk(transport, block_header, sizeof(block_header));
+        size_t block_sent = 0;
+        while (sent_ok && block_sent < block_payload) {
+            const size_t logical = logical_sent + block_sent;
+            const size_t block_room = block_payload - block_sent;
+            if (logical < prefix_bytes) {
+                size_t portion = prefix_bytes - logical;
+                if (portion > block_room) portion = block_room;
+                sent_ok = send_http_chunk(transport, cpio_prefix + logical, portion);
+                if (sent_ok) block_sent += portion;
+            } else if (logical < (size_t)prefix_bytes + file_bytes) {
+                const size_t file_pos = logical - prefix_bytes;
+                size_t portion = file_bytes - file_pos;
+                if (portion > SENDER_STREAM_SLICE_BYTES) portion = SENDER_STREAM_SLICE_BYTES;
+                if (portion > block_room) portion = block_room;
+                sent_ok = send_http_chunk(transport, file_data + file_pos, portion);
+                if (sent_ok) {
+                    block_sent += portion;
+                    file_offset = file_pos + portion;
+                    sent_ok = progress_report(progress, progress_context,
+                                              AIRDROP_SENDER_PROGRESS_UPLOAD_BYTES,
+                                              file_offset, job->file_size);
+                    if (!sent_ok) {
+#if defined(ESP_PLATFORM)
+                        ESP_LOGW(TAG, "SENDER-UPLOAD-PROGRESS-FAIL offset=%u file=%u",
+                                 (unsigned)file_offset, (unsigned)file_bytes);
+#endif
+                    }
+                } else {
+#if defined(ESP_PLATFORM)
+                    ESP_LOGW(TAG, "SENDER-UPLOAD-CHUNK-FAIL offset=%u slice=%u file=%u",
+                             (unsigned)file_pos, (unsigned)portion, (unsigned)file_bytes);
+#endif
+                }
+            } else {
+                const size_t trailer_pos = logical - (size_t)prefix_bytes - file_bytes;
+                if (trailer_pos >= trailer_bytes) {
+                    sent_ok = false;
+                    break;
+                }
+                size_t portion = trailer_bytes - trailer_pos;
+                if (portion > block_room) portion = block_room;
+                sent_ok = send_http_chunk(transport, cpio_trailer + trailer_pos, portion);
+                if (sent_ok) block_sent += portion;
+            }
         }
+        logical_sent += block_sent;
     }
-    sent_ok = sent_ok && send_http_chunk(transport, cpio_trailer, trailer_bytes) &&
-              transport_send_all(transport, final_chunk, sizeof(final_chunk) - 1);
+    if (sent_ok) {
+        sent_ok = transport_send_all(transport, final_chunk, sizeof(final_chunk) - 1);
+    }
     if (!sent_ok) {
+#if defined(ESP_PLATFORM)
+        ESP_LOGW(TAG, "SENDER-UPLOAD-SEND-FAIL file_offset=%u file=%u logical=%u/%u",
+                 (unsigned)file_offset, (unsigned)file_bytes,
+                 (unsigned)logical_sent, (unsigned)cpio_total);
+#endif
         if (result) {
             *result = local_result;
         }
         return false;
     }
     if (!response_read(transport, &response)) {
+#if defined(ESP_PLATFORM)
+        ESP_LOGW(TAG, "SENDER-UPLOAD-RESPONSE-FAIL file_offset=%u file=%u",
+                 (unsigned)file_offset, (unsigned)file_bytes);
+#endif
         if (result) {
             *result = local_result;
         }

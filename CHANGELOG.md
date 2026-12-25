@@ -1,5 +1,13 @@
 # 变更记录
 
+## 2026-12-25 · 修复发送大文件失败：dvzip 按 128 KiB 分块上传
+
+- **现象与定位**：ESP32 → iPhone 发送 164,796 B `wallpaper.png` 时，目标发现、TCP/TLS、`/Ask 200` 与 iPhone 点“接受”均正常，但上传只发出第一个 4 KiB 分片后失败（状态 `sent=4096, error=upload_no_response`）。增加 TLS/上传诊断日志后复现得到 `SENDER-TLS-WRITE-FAIL status=-0x0050`（`MBEDTLS_ERR_NET_CONN_RESET`）与 `SENDER-UPLOAD-CHUNK-FAIL offset=4096 slice=4096 file=164796`，即 iPhone 收到第一块后主动 RST。
+- **根因**：`airdrop_sender_session_ask_upload_file()` 把整个 ODC CPIO 包成单个 stored dvzip 块；AirDrop dvzip stored 块负载上限为 128 KiB（espDrop 参考实现 `ESPDROP_AIRDROP_DVZIP_STREAM_BLOCK_BYTES=131072`）。3,000 B 小文件不会超限，164,796 B 文件打包后约 165 KiB，iPhone 解析到超限块后断开。
+- **修复**：按 CPIO 逻辑流顺序切分为多个 stored dvzip 块，每块负载 ≤131,072 B，块头 4 字节高位置 1、长度字段只记负载（不再把块头计入负载）；`TotalBytes` 改为 `CPIO 总长 + 块数×4`；文件数据仍按 4 KiB HTTP chunk 流式发送并汇报进度。`airdrop_sender_tls.c` 的写入每次限制为 2,048 B（参考实现 `AIRDROP_UPLOAD_TLS_WRITE_BYTES`），并保留失败路径诊断日志（`SENDER-TLS-WRITE-FAIL/TIMEOUT`、`SENDER-TLS-READ-FAIL/TIMEOUT/CLOSED`、`SENDER-UPLOAD-*`）。
+- **单测**：更新 `tests/test_airdrop_sender_stream.c` 既有的 10,000 B 流式发送断言为“块头长度=负载长度（不含 4 字节头）”；新增 `test_stream_file_multiblock`（140,000 B 文件）验证生成 2 个 ≤128 KiB 块、标题总长正确、解码后 CPIO 与原数据逐字节一致。主机 CTest **23/23** 通过。
+- **实机结果**：最终固件 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,237,888 B / sha256 `97F6D5D5917978B03791FE7D20F66A2C74F8ACCEEBDF2019297D0A99E54C2CBF`**，已烧录 COM4 并校验（`logs/r9_sender_multiblock_flash.log`）。真实 iPhone 重试 `wallpaper.png`（164,796 B）：`SENDER-RESULT ok=1 ask=200 upload=200 transfer=FA100CF4-FE93-41BA-844B-AA1AFFD2DB60 sender=b76d3b8ec1bc`，`/api/airdrop-send/status` 为 `state:"complete", name:"wallpaper.png", size:164796, sent:164796, total:164796, error:""`；用户确认 iPhone 接收成功。日志见 `logs/r10_manual_test.log`。串口监听保持运行。
+
 ## 2026-12-25 · 彻底删除 demo 测试下载后端与测试
 
 - 删除 `firmware/components/http_server/demo_download.c/.h`；`http_server` 移除 `#include "demo_download.h"`、`send_download_chunk()`、`serve_demo_download()` 与 `/demo-download` 路由；组件 CMake 不再编译 `demo_download.c`，并移除不再需要的 `stream_manager` 依赖。
