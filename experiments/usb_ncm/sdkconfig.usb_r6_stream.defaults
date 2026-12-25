@@ -1,0 +1,15 @@
+# Product-direction live forward candidate, layered last on the existing
+# preempt3s/PSRAM/AWDL receiver chain:
+#   sdkconfig.defaults
+#   sdkconfig.usb_airdrop_storage.defaults
+#   sdkconfig.usb_r6_esp32drop.defaults
+#   sdkconfig.usb_r6_psram.defaults
+#   sdkconfig.usb_r6_psram_large.defaults
+#   sdkconfig.usb_r6_psram_opt_preempt3s.defaults
+#
+# /Upload now feeds a fixed 32 KiB RAM relay through incremental dvzip/tinfl
+# and ODC CPIO parsing. Experimental raw-storage writes stay disabled; the
+# legacy storage code remains available only via an explicit storage overlay.
+# CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE is not set
+# CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_VERIFY is not set
+CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD=y

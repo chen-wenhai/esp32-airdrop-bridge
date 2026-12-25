@@ -1,5 +1,35 @@
 # 变更记录
 
+## 2026-12-25 · 不落盘实时流式转发首次实机闭环通过：真实 iPhone 1,016,681 B 照片直达 Chrome，无 raw storage，连续两轮成功
+
+- **最终候选与产物**：`idf-build-stream/s3_bridge_usb_ncm.bin` **1,003,360 B / sha256 `EC33B6A269C76CD5F51594CFB110E33847D1F3B0B8E4732BB25EB42FEBFED8BE`**，overlay `sdkconfig.usb_r6_stream.defaults`（`FORWARD=y`、`STORAGE/VERIFY=n`）。ESP-IDF v6.1.1 官方构建无新增告警；ELF 中 `airdrop_storage_sink_write`/`airdrop_storage_stream_file` 符号数为 0。已烧录 COM4 并校验，最终启动日志 `logs/r6_stream_live_round6_final.log`：`AIRDROP-FORWARD-INIT ready=1 ring=32768 dict=32768 mode=bounded-ram no-storage`、`USB path=/airdrop-live`。
+- **真实 iPhone 端到端**：用户用 iPhone 原生隔空投送向 `s3bridge` 发送真实照片 `IMG_2604.JPG`（1,016,681 B），Chrome 从状态页“开始接收并保存到 Windows”发起 `GET /airdrop-live`。`logs/r6_stream_live_round6_final.log`：`AIRDROP-FORWARD-FILE-START name="IMG_2604.JPG" declared=1016681 ring=32768`；`AIRDROP-UPLOAD-ARCHIVE-COMPLETE wire=853738 decoded=853615 missing_chunk_terminator=1`；`AIRDROP-FORWARD-UPLOAD-COMPLETE result=ok`；`AIRDROP-UPLOAD-FORWARD-OK mode=forward decoded_bytes=853615`；`AIRDROP-LIVE-SEND-END bytes=1016681 chunks=1012`。iPhone 界面显示发送成功。Chrome 保存 `C:\Users\Lenovo\Downloads\IMG_2604 (1).JPG`，**1,016,681 B，SHA-256 `49A1D3AD3B326F1C9F1854D8DA3EB28F7ACE45AC38A18EDD9CCA38C548829155`**，与原始照片已知 SHA-256 完全一致。此前最终修复前的诊断镜像（1,004,464 B / `E9DD5C52…8B6A05`）也完成一轮：`logs/r6_stream_live_round5.log`，保存 `C:\Users\Lenovo\Downloads\IMG_2604.JPG`，同大小同哈希；故同一核心逻辑已两次完整通过。
+- **资源/不落盘证据**：最终轮全程日志无 `STORAGE-`、`ALLOC-FAIL`、`panic`、`Guru`、`WDT`、`overflow`、`AIRDROP-LIVE-SEND-ERROR`、`AIRDROP-FORWARD-STALL`。传输期间 `min_heap` 最低 8,360,548 B（含 PSRAM 总计），内部最大连续块 34,816–53,248 B，结束后回到 49,152 B；固件只分配固定 32 KiB relay + 32 KiB tinfl 字典（PSRAM）与小状态，不随 1 MB 文件增长。`GET /airdrop-download` 返回 404（旧落盘 provider 不注册），`GET /api/airdrop-live` 返回 `state:"complete",received:1016681,delivered:1016681,buffered:0`。
+- **实机发现并修复的问题**：
+  1. 首轮真实上传在文件元数据到达后立即触发 `***ERROR*** A stack overflow in task httpd has been detected.`（`logs/r6_stream_live_round1.log`）。根因是 live send 在 4 KiB 默认 httpd 栈上放了 2 KiB 局部数组。修复：接收缓冲移为 1 KiB 静态 BSS，httpd `stack_size=8192`；同时修正启动日志显示 `/airdrop-live`。
+  2. 后续三轮主文件全部到达浏览器但双方停在最后：状态诊断确认 `decoded=853616`、relay `recv=delivered=1016681,buffered=0`、`cpio_phase=DONE,cpio_files=2,cpio_output=1018376`、`dvzip_phase=HEADER,block_remaining=0`，而 HTTP chunk 解析仍等待最后零块，iPhone 一直“正在发送”。修复：新增 `airdrop_dvzip_stream_complete()`（dvzip 块边界/终止 + CPIO DONE）与 `airdrop_forward_upload_semantic_complete()`；当完整归档已经解码且声明主文件长度全部交付中继，即使客户端尚未发出 HTTP chunked 末尾零块，也立即封存、标记 relay 完成、让浏览器发送终结块并给 iPhone 回 200。主机新增语义完成断言。
+- **验证边界**：已实机验证真实 zlib/tinfl 增量解压、固定 RAM 与浏览器保存哈希、不写 raw storage；取消后重试与多轮连续压力测试尚未做独立专项，不宣称完成。`AIRDROP-UPLOAD-ARCHIVE-COMPLETE` 显示真实 iPhone 在该轮没有送达末尾零块，语义完成修复是必要且已生效的。临时高频状态诊断已从最终候选移除，保留里程碑生产日志。
+
+## 2026-12-25 · 不落盘流式转发首版实现：增量解码、固定 RAM 中继、/airdrop-live，主机 23/23 与固件构建通过
+
+- **新增纯 C 流式核心**：
+  - `airdrop_chunk_stream.c/.h`：HTTP/1.1 `Transfer-Encoding: chunked` 增量解码，任意 TLS 分片直接向后续 emit，无 encoded-body 大缓冲。
+  - `airdrop_relay.c/.h`：单文件有界环形中继；写满返回 `WOULD_BLOCK` 形成唯一背压信号，绝不丢弃、不超收声明长度；支持元数据发布、DRAINING/COMPLETE、取消/错误态与快照。
+  - `airdrop_dvzip_stream.c/.h`：边收边解析 dvzip 块；stored 块直接交给增量 CPIO；ESP 目标上 zlib 块走 ROM tinfl 流式 API（连续输出先排空，最后输入耗尽时也会用零输入继续排空，避免漏掉 Adler/DONE）；不保留整个压缩块或完整 CPIO。
+- **ESP 产品流式适配**：`airdrop_forward.c/.h` 固定 32 KiB relay + 32 KiB tinfl 字典（可用时放 PSRAM），不再分配旧路径最大 4 MiB 的 encoded body 工作区。TLS 监听任务在 relay 满时等待消费者释放空间（无浏览器 30 秒、已连接但 60 秒无进展则失败），HTTP 任务阻塞读取按 2 KiB 切片输出；任一端断开/失败通过任务通知取消对端，只有 AirDrop 200 成功提交后才让消费者收到终结块。仅转发单个安全 basename 主文件，忽略 AppleDouble `._*` sidecar，拒绝第二个主文件与 x-cpio。
+- **取消/极短切片加固**：HTTP 消费者断开后 relay 进入 ABORTED；TLS 上传循环在 `WANT_READ/WANT_WRITE` 空等期间轮询 `airdrop_forward_upload_cancelled()`，无需等到下一段解密数据即可中止并回 410。tinfl 流式路径对“输入切片极短、尚未凑够一个符号且本切片零消耗”的情况返回继续等待下一片，不再误判 corrupted；主机假 tinfl 测试仍通过。
+- **固件接线**：新增 `CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD`（同时加入 firmware 与 experiments Kconfig）。`serve_upload_forward` 在 `Expect: 100-continue` 后边读 TLS 边解析 chunked→dvzip→CPIO→relay，不再调用旧 `serve_upload`；旧落盘代码由 `#if !FORWARD` 排除。`http_server` 新增通用 live provider、`GET /airdrop-live`（chunked attachment）、`GET /api/airdrop-live` JSON 和页面“实时接收（不落盘）”入口；产品配置不注册旧 `/airdrop-download` provider。新 overlay `sdkconfig.usb_r6_stream.defaults` 设置 `FORWARD=y`、`STORAGE=n`、`VERIFY=n`，其余沿用 preempt3s/PSRAM 链。
+- **主机验证**：新增 `test_airdrop_relay`（环回、部分写入、背压、长度边界、取消、迟到消费者）与 `test_airdrop_stream_pipeline`（180,000 B 主文件 + AppleDouble sidecar 的 stored dvzip 再套 HTTP chunked，1/2/3/5/11/31/257 B 任意切片，经 64 B relay 强制频繁背压与每次 37 B 慢消费，逐字节比对）；完整 CTest **23/23 通过**。另新增 `test_airdrop_dvzip_stream_stub`：用仅用于主机的确定性假 `tinfl_decompress` 驱动 `ESP_PLATFORM` 分支，以 70,000 B CPIO 主文件/两个压缩块/跨命令短分片验证 `NEEDS_MORE_INPUT`、`HAS_MORE_OUTPUT`，特别是末输入耗尽后仍有 pending 输出时，下一次零输入调用必须继续排空并得到 DONE；同时发现并修复了该状态的挂起问题。边界：假 inflater 不验证真实 DEFLATE/Adler-32；主机压缩真实性仍由旧整包 puff 测试覆盖，真实 iPhone 的 ROM tinfl 流式解码只完成了目标编译，仍须实机验证。
+- **固件构建**：ESP-IDF v6.1.1 官方 `idf.py -C experiments/usb_ncm -B idf-build-stream build` 成功，无新增模块编译告警；最终镜像 `idf-build-stream/s3_bridge_usb_ncm.bin` **1,002,560 B / sha256 `153E034B75461D3DD8FF007B7CA5B26911210BA4B37E733A5809F8ED21A378D9`**。生成的 sdkconfig 确认 `FORWARD=y`、STORAGE/VERIFY 未启用；ELF 中存在 forward/relay/chunk/dvzip 符号，`airdrop_storage_sink_write`/`airdrop_storage_stream_file` 符号数为 0（链接阶段已剔除落盘路径）。
+- **边界/下一步**：**未烧录、未改变 COM4 当前固件、未做真实 iPhone/浏览器实机验证**；主机压缩块仍用旧整包 puff 测试，目标 tinfl 增量行为、真实并发背压和下载/上传取消重试均待实机确认。COM4 存在，当前板上仍为先前的 preempt3s 落盘实验候选；需用户授权后再烧录新流式候选做真实多 MB 文件验证。
+
+## 2026-12-25 · 产品架构确定：不落盘、有界 RAM 的端到端流式转发
+
+- **用户决定**：受限于设备存储空间，Receiver 产品主线必须**不把完整文件落到 Flash**，只做有界 RAM 缓冲，把 iPhone 原生 AirDrop 上传实时转发给 Windows 浏览器并由 Windows 保存。
+- **范围收敛**：E15/R6 的 raw `storage` 单文件写入、回读校验、持久目录和 `/airdrop-download` 仅保留为**实验/诊断能力**，不属于产品路径；不再规划文件系统、多文件目录、列表或删除，也不把“交付后下载”当作产品主流程。Apple 身份验证与 Contacts Only 同样明确不属于本项目目标。
+- **现状核查**：当前 `serve_upload` 仍先把完整的 chunked/Content-Length 请求体读入 `body` 缓冲（PSRAM 路径上限 4 MiB），读完后才调用 dvzip→tinfl→CPIO 流式解码；`stream_manager` 的有界环形缓冲目前只被演示下载使用，尚未接入 AirDrop 上传或浏览器下载。也就是说，**当前只有“完整收包后的增量解码/写 Flash”，还没有产品所需的端到端边收边转发**。
+- **下一步**：先设计并验证有界流式管线：TLS/chunked 入站增量解析 → dvzip/tinfl 增量解压 → 增量 CPIO 提取主文件 → 有界环形缓冲 → USB CDC-NCM HTTP chunked 输出 → 浏览器保存；必须覆盖下游变慢时向 AirDrop/TLS 入站施加背压、任一方向断开时的清理、去掉完整请求体缓冲，以及无 raw storage 写入的完整性验证。当前板卡仍为已验证的落盘实验候选 `usb_ncm_r6_psram_preempt3s_candidate`，本次仅记录架构决定，**未改固件、未构建/烧录新流式镜像、未新增实机验证**。
+
 ## 2026-12-24 · 只读首连接时序诊断：用户触发查询→Discover200 实为1.36–2.15s；先前“首查询”含后台空闲查询
 
 - **被动诊断候选**：基于稳定preempt3s大文件基线只增加日志，不改变窗口/队列/TLS/抢占行为。新Kconfig `BRIDGE_AIRDROP_HANDSHAKE_TRACE`（overlay `sdkconfig.usb_r6_handshake_trace.defaults`）：`awdl_echo.c` RX TCP段打印 `AWDL-DIAG-RX-TCP now_us/sport/dport/flags/seq/ack/bytes`；`awdl_netif.c driver_transmit` 打印 `AWDL-DIAG-TX-ENQ`，`submit_frame` 打印 `AWDL-DIAG-TX-RADIO submit_us/done_us/flags/hs/sport/dport/seq/payload/len/result`。候选 `usb_ncm_r6_handshake_trace_candidate` **999,232B / `33FCCAEB…60D6`**；ctest20/20；启动正常（largest_internal59,392B，TX-DRAIN ready，无panic）。

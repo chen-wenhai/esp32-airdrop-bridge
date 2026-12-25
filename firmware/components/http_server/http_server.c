@@ -70,6 +70,17 @@ static const bridge_http_airdrop_provider_t *airdrop_provider(httpd_req_t *reque
     return provider;
 }
 
+static const bridge_http_airdrop_live_provider_t *airdrop_live_provider(
+    httpd_req_t *request)
+{
+    const bridge_http_airdrop_live_provider_t *provider = request->user_ctx;
+    if (provider == NULL || provider->open == NULL || provider->send == NULL ||
+        provider->close == NULL) {
+        return NULL;
+    }
+    return provider;
+}
+
 static void digest_hex(const uint8_t digest[BRIDGE_HTTP_SHA256_BYTES],
                        char hex[BRIDGE_HTTP_SHA256_BYTES * 2 + 1])
 {
@@ -179,16 +190,81 @@ static esp_err_t serve_airdrop_download(httpd_req_t *request)
     return httpd_resp_send_chunk(request, NULL, 0);
 }
 
-esp_err_t bridge_http_server_start_with_airdrop(
+static esp_err_t serve_airdrop_live_status(httpd_req_t *request)
+{
+    const bridge_http_airdrop_live_provider_t *provider =
+        airdrop_live_provider(request);
+    char json[320];
+    if (provider == NULL || provider->status_json == NULL ||
+        !provider->status_json(provider->context, json, sizeof(json))) {
+        static const char disabled[] = "{\"enabled\":false}\n";
+        httpd_resp_set_type(request, "application/json");
+        httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+        return httpd_resp_sendstr(request, disabled);
+    }
+    httpd_resp_set_type(request, "application/json");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(request, json);
+}
+
+static esp_err_t serve_airdrop_live_download(httpd_req_t *request)
+{
+    const bridge_http_airdrop_live_provider_t *provider =
+        airdrop_live_provider(request);
+    if (provider == NULL) {
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND,
+                                   "Live AirDrop streaming unavailable");
+    }
+    bridge_http_airdrop_info_t info;
+    memset(&info, 0, sizeof(info));
+    if (!provider->open(provider->context, &info) || info.name[0] == '\0' ||
+        info.size == 0) {
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND,
+                                   "No live AirDrop upload available");
+    }
+    char safe_name[96];
+    header_filename(info.name, safe_name, sizeof(safe_name));
+    char disposition[192];
+    const int disposition_length =
+        snprintf(disposition, sizeof(disposition), "attachment; filename=\"%s\"", safe_name);
+    if (disposition_length < 0 || disposition_length >= (int)sizeof(disposition)) {
+        provider->close(provider->context, false);
+        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                   "Airdrop header serialization failed");
+    }
+    if (httpd_resp_set_type(request, "application/octet-stream") != ESP_OK ||
+        httpd_resp_set_hdr(request, "Content-Disposition", disposition) != ESP_OK ||
+        httpd_resp_set_hdr(request, "X-Airdrop-Live", "1") != ESP_OK ||
+        httpd_resp_set_hdr(request, "Cache-Control", "no-store") != ESP_OK) {
+        provider->close(provider->context, false);
+        return ESP_FAIL;
+    }
+    if (!provider->send(provider->context, send_airdrop_chunk, request)) {
+        // Omit the terminating chunk on upstream failure: the browser must
+        // treat a cancelled/truncated upload as incomplete, never as a file.
+        provider->close(provider->context, false);
+        return ESP_FAIL;
+    }
+    provider->close(provider->context, true);
+    return httpd_resp_send_chunk(request, NULL, 0);
+}
+
+esp_err_t bridge_http_server_start_with_providers(
     bridge_http_ap_clients_fn ap_clients,
-    const bridge_http_airdrop_provider_t *airdrop)
+    const bridge_http_airdrop_provider_t *airdrop,
+    const bridge_http_airdrop_live_provider_t *live)
 {
     static bridge_http_ap_clients_fn read_clients;
     static bridge_http_airdrop_provider_t active_airdrop;
+    static bridge_http_airdrop_live_provider_t active_live;
     read_clients = ap_clients;
     memset(&active_airdrop, 0, sizeof(active_airdrop));
     if (airdrop != NULL) {
         active_airdrop = *airdrop;
+    }
+    memset(&active_live, 0, sizeof(active_live));
+    if (live != NULL) {
+        active_live = *live;
     }
     const httpd_uri_t routes[] = {
         {.uri = "/", .method = HTTP_GET, .handler = serve_page},
@@ -199,8 +275,16 @@ esp_err_t bridge_http_server_start_with_airdrop(
          .handler = serve_airdrop_status, .user_ctx = &active_airdrop},
         {.uri = BRIDGE_HTTP_AIRDROP_PATH, .method = HTTP_GET,
          .handler = serve_airdrop_download, .user_ctx = &active_airdrop},
+        {.uri = BRIDGE_HTTP_AIRDROP_LIVE_STATUS_PATH, .method = HTTP_GET,
+         .handler = serve_airdrop_live_status, .user_ctx = &active_live},
+        {.uri = BRIDGE_HTTP_AIRDROP_LIVE_PATH, .method = HTTP_GET,
+         .handler = serve_airdrop_live_download, .user_ctx = &active_live},
     };
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    // Live-stream handlers block in the single httpd task while relaying and
+    // call into the forward adapter; keep generous headroom above the 4 KiB
+    // IDF default (the 2 KiB chunk buffer now lives in static storage).
+    config.stack_size = 8192;
     httpd_handle_t server;
     esp_err_t result = httpd_start(&server, &config);
     if (result != ESP_OK) {
@@ -216,7 +300,14 @@ esp_err_t bridge_http_server_start_with_airdrop(
     return ESP_OK;
 }
 
+esp_err_t bridge_http_server_start_with_airdrop(
+    bridge_http_ap_clients_fn ap_clients,
+    const bridge_http_airdrop_provider_t *airdrop)
+{
+    return bridge_http_server_start_with_providers(ap_clients, airdrop, NULL);
+}
+
 esp_err_t bridge_http_server_start(bridge_http_ap_clients_fn ap_clients)
 {
-    return bridge_http_server_start_with_airdrop(ap_clients, NULL);
+    return bridge_http_server_start_with_providers(ap_clients, NULL, NULL);
 }

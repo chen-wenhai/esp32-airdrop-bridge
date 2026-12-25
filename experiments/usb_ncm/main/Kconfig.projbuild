@@ -311,4 +311,14 @@ config BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE
     bool "E15: stream dvzip/CPIO into the raw storage partition"
     default n
 
+config BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
+    bool "Product: relay /Upload live through bounded RAM to USB HTTP without storing a file"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Incremental /Upload -> dvzip/tinfl -> ODC CPIO -> fixed-size RAM
+        relay -> GET /airdrop-live HTTP chunked download. Backpressure blocks
+        the TLS read loop when the ring is full; no encoded body-sized buffer
+        and no raw storage write are used.
+
 endmenu

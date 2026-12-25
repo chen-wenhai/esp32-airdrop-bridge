@@ -250,3 +250,52 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_airdrop_download PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
 add_test(NAME airdrop_download COMMAND test_airdrop_download)
+
+add_executable(test_airdrop_relay
+               test_airdrop_relay.c
+               "${airdrop_protocol_dir}/airdrop_relay.c")
+target_include_directories(test_airdrop_relay PRIVATE
+                           "${airdrop_protocol_dir}/include")
+set_target_properties(test_airdrop_relay PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_airdrop_relay PRIVATE /W4 /WX)
+    target_compile_definitions(test_airdrop_relay PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_airdrop_relay PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME airdrop_relay COMMAND test_airdrop_relay)
+
+add_executable(test_airdrop_stream_pipeline
+               test_airdrop_stream_pipeline.c
+               "${airdrop_protocol_dir}/airdrop_relay.c"
+               "${airdrop_protocol_dir}/airdrop_chunk_stream.c"
+               "${airdrop_protocol_dir}/airdrop_dvzip_stream.c"
+               "${airdrop_protocol_dir}/airdrop_upload.c")
+target_include_directories(test_airdrop_stream_pipeline PRIVATE
+                           "${airdrop_protocol_dir}/include")
+set_target_properties(test_airdrop_stream_pipeline PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_airdrop_stream_pipeline PRIVATE /W4 /WX)
+    target_compile_definitions(test_airdrop_stream_pipeline PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_airdrop_stream_pipeline PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME airdrop_stream_pipeline COMMAND test_airdrop_stream_pipeline)
+
+add_executable(test_airdrop_dvzip_stream_stub
+               test_airdrop_dvzip_stream_stub.c
+               "${airdrop_protocol_dir}/airdrop_upload.c")
+target_include_directories(test_airdrop_dvzip_stream_stub PRIVATE
+                           third_party/tinfl_stub
+                           "${airdrop_protocol_dir}/include")
+set_target_properties(test_airdrop_dvzip_stream_stub PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_airdrop_dvzip_stream_stub PRIVATE /W4 /WX)
+    target_compile_definitions(test_airdrop_dvzip_stream_stub PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_airdrop_dvzip_stream_stub PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME airdrop_dvzip_stream_stub COMMAND test_airdrop_dvzip_stream_stub)

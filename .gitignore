@@ -1,6 +1,9 @@
 **/build/
 **/sdkconfig
 **/sdkconfig.old
+/build-host/
+/host-build/
+/idf-build-stream/
 /firmware/managed_components/
 /experiments/usb_ncm/managed_components/
 /firmware/dependencies.lock.tmp

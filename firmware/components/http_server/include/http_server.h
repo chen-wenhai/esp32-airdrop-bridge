@@ -10,6 +10,8 @@ typedef esp_err_t (*bridge_http_ap_clients_fn)(unsigned *clients);
 
 #define BRIDGE_HTTP_AIRDROP_PATH "/airdrop-download"
 #define BRIDGE_HTTP_AIRDROP_STATUS_PATH "/api/airdrop"
+#define BRIDGE_HTTP_AIRDROP_LIVE_PATH "/airdrop-live"
+#define BRIDGE_HTTP_AIRDROP_LIVE_STATUS_PATH "/api/airdrop-live"
 #define BRIDGE_HTTP_FILE_NAME_BYTES 64
 #define BRIDGE_HTTP_SHA256_BYTES 32
 
@@ -36,6 +38,27 @@ typedef struct {
     bridge_http_airdrop_send_fn send;
 } bridge_http_airdrop_provider_t;
 
+// Optional live (no-storage) relay provider used by GET /airdrop-live.
+// open() attaches the single consumer and waits for the next upload's file
+// metadata. send() forwards bounded chunks until both sides complete. close()
+// detaches; completed=false must cancel an in-flight producer. status_json()
+// produces the small /api/airdrop-live status payload.
+typedef bool (*bridge_http_airdrop_live_open_fn)(
+    void *context, bridge_http_airdrop_info_t *info);
+typedef bool (*bridge_http_airdrop_live_send_fn)(
+    void *context, bridge_http_send_chunk_fn send, void *send_context);
+typedef void (*bridge_http_airdrop_live_close_fn)(void *context, bool completed);
+typedef bool (*bridge_http_airdrop_live_status_fn)(
+    void *context, char *output, size_t capacity);
+
+typedef struct {
+    void *context;
+    bridge_http_airdrop_live_open_fn open;
+    bridge_http_airdrop_live_send_fn send;
+    bridge_http_airdrop_live_close_fn close;
+    bridge_http_airdrop_live_status_fn status_json;
+} bridge_http_airdrop_live_provider_t;
+
 /* Pass NULL when serving over USB. */
 esp_err_t bridge_http_server_start(bridge_http_ap_clients_fn ap_clients);
 
@@ -44,3 +67,11 @@ esp_err_t bridge_http_server_start(bridge_http_ap_clients_fn ap_clients);
 esp_err_t bridge_http_server_start_with_airdrop(
     bridge_http_ap_clients_fn ap_clients,
     const bridge_http_airdrop_provider_t *airdrop);
+
+// Same server with optional stored-file and live-relay providers. Either
+// provider may be NULL. The live provider enables /airdrop-live and
+// /api/airdrop-live; the stored provider keeps the legacy /airdrop-download.
+esp_err_t bridge_http_server_start_with_providers(
+    bridge_http_ap_clients_fn ap_clients,
+    const bridge_http_airdrop_provider_t *airdrop,
+    const bridge_http_airdrop_live_provider_t *live);

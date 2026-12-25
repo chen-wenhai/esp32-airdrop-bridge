@@ -17,6 +17,13 @@
     #airdrop-panel h2 { margin: .25rem 0 .5rem; font-size: 1.15rem; }
     #airdrop-panel p { margin: .4rem 0; }
     #airdrop-panel small { color: #486069; }
+    #airdrop-live-panel { margin: 1.5rem 0; padding: .75rem 1rem; background: white;
+                         border: 2px solid #2f7568; overflow-wrap: anywhere; }
+    #airdrop-live-panel h2 { margin: .25rem 0 .5rem; font-size: 1.15rem; }
+    #airdrop-live-panel p { margin: .45rem 0; }
+    #airdrop-live-panel small { color: #486069; }
+    #airdrop-live { display: inline-block; padding: .55rem .85rem; border-radius: .3rem;
+                    background: #17664f; color: white; font-weight: 600; text-decoration: none; }
   </style>
 </head>
 <body>
@@ -30,6 +37,13 @@
     <button type="button" id="refresh">刷新状态</button>
     <p id="message" role="status"></p>
     <p><a href="/demo-download">下载测试文件（64 KiB）</a></p>
+    <div id="airdrop-live-panel" hidden>
+      <h2>实时接收（不落盘）</h2>
+      <p><strong>先点下面的按钮开始接收，再从 iPhone 用隔空投送发送文件。</strong>
+         文件直接流式保存到 Windows，ESP32 不保存完整文件。</p>
+      <p><a href="/airdrop-live" id="airdrop-live">开始接收并保存到 Windows</a></p>
+      <small id="airdrop-live-state">连接开发板查看接收状态…</small>
+    </div>
     <div id="airdrop-panel" hidden>
       <h2>最近接收的文件</h2>
       <p id="airdrop-name"></p>
@@ -47,6 +61,7 @@
     const button = document.getElementById('refresh');
     const message = document.getElementById('message');
     const airdropPanel = document.getElementById('airdrop-panel');
+    const airdropLivePanel = document.getElementById('airdrop-live-panel');
 
     async function refresh() {
       button.disabled = true;
@@ -93,9 +108,45 @@
       }
     }
 
-    button.addEventListener('click', () => { refresh(); refreshAirdrop(); });
+    async function refreshLive() {
+      try {
+        const response = await fetch('/api/airdrop-live', {
+          cache: 'no-store',
+          signal: AbortSignal.timeout(3000)
+        });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const live = await response.json();
+        if (!live.enabled) {
+          airdropLivePanel.hidden = true;
+          return;
+        }
+        const labels = {
+          idle: '等待开始：先点击接收按钮，再从 iPhone 发送',
+          open: '上传已连接，正在等待文件名…',
+          streaming: `正在实时接收 ${live.name || ''}`,
+          draining: `正在完成接收 ${live.name || ''}`,
+          complete: '上次实时接收已完成，可重新开始',
+          aborted: '上次实时传输已中断，可重新开始'
+        };
+        let text = labels[live.state] || live.state;
+        if (live.size) {
+          text += ` · ${live.delivered} / ${live.size} B`;
+        }
+        document.getElementById('airdrop-live-state').textContent = text;
+        airdropLivePanel.hidden = false;
+      } catch {
+        // The single HTTP task is busy while /airdrop-live is streaming or
+        // waiting; keep the panel usable without hammering it.
+        airdropLivePanel.hidden = false;
+        document.getElementById('airdrop-live-state').textContent =
+          '等待实时传输或读取状态超时；如已点击接收，请直接从 iPhone 发送。';
+      }
+    }
+
+    button.addEventListener('click', () => { refresh(); refreshAirdrop(); refreshLive(); });
     refresh();
     refreshAirdrop();
+    refreshLive();
   </script>
 </body>
 </html>

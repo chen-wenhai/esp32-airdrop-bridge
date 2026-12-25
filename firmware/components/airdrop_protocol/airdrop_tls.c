@@ -15,6 +15,10 @@
 #include "airdrop_storage.h"
 #endif
 #include "airdrop_upload.h"
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
+#include "airdrop_chunk_stream.h"
+#include "airdrop_forward.h"
+#endif
 #include "ask_response.inc"
 #include "discover_response.inc"
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
@@ -714,6 +718,7 @@ static bool value_equals_case_insensitive(const char *value, const char *expecte
            strlen(value) == strlen(expected);
 }
 
+#if !CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
 static bool content_type_supported(const char *content_type)
 {
     while (*content_type == ' ' || *content_type == '\t') {
@@ -729,6 +734,7 @@ static bool content_type_supported(const char *content_type)
            (length == strlen("application/x-cpio") &&
             starts_with_case((const uint8_t *)content_type, length, "application/x-cpio"));
 }
+#endif
 
 typedef enum {
     UPLOAD_CHUNK_SIZE = 0,
@@ -747,6 +753,7 @@ typedef struct {
     size_t crlf_position;
 } upload_chunk_state_t;
 
+#if !CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
 // Streaming HTTP chunked decoder for /Upload: feeds arbitrary TLS read slices
 // into the bounded decoded-body buffer. Never treats a malformed size line as
 // the terminating zero chunk.
@@ -859,6 +866,7 @@ static bool upload_chunk_feed(upload_chunk_state_t *state, const uint8_t *data, 
     }
     return state->phase != UPLOAD_CHUNK_ERROR;
 }
+#endif
 
 static bool send_upload_status(tls_slot_t *slot, int code, const char *reason, int *status)
 {
@@ -885,6 +893,7 @@ static bool send_upload_status(tls_slot_t *slot, int code, const char *reason, i
     return sent;
 }
 
+#if !CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
 static int serve_upload(tls_slot_t *slot, size_t header_bytes, size_t received, bool chunked,
                         size_t content_length)
 {
@@ -1272,6 +1281,7 @@ static int serve_upload(tls_slot_t *slot, size_t header_bytes, size_t received, 
     heap_caps_free(body);
     return result;
 }
+#endif
 
 #if 0 /* Pre-ESP32Drop body-waiting implementation, kept only for diff history. */
 static int serve_http_legacy(tls_slot_t *slot)
@@ -1526,7 +1536,11 @@ static int serve_http_legacy(tls_slot_t *slot)
 #endif /* legacy body-waiting implementation */
 
 /* New ESP32Drop-compatible header-first /Discover + /Ask and unchanged
- * streaming /Upload path. */
+ * streaming /Upload path. The opt-in product forward path replaces only
+ * /Upload handling with a truly incremental no-storage relay. */
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
+#include "serve_upload_forward.inc"
+#endif
 #include "serve_http_early.inc"
 
 #if !CONFIG_BRIDGE_AIRDROP_TLS_DUAL_SLOT

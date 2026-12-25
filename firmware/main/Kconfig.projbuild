@@ -522,6 +522,18 @@ config BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE
         partition is never rewritten. Requires a 16 MB flash build header
         plus the appended storage partition table.
 
+config BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
+    bool "Product: relay /Upload live through bounded RAM to USB HTTP without storing a file"
+    default n
+    depends on BRIDGE_AIRDROP_NETIF
+    help
+        Product-direction Receiver path. /Upload is decoded incrementally as
+        TLS/chunked bytes arrive (dvzip/tinfl -> ODC CPIO -> bounded relay)
+        and exposed on GET /airdrop-live as an HTTP chunked attachment. A full
+        ring applies backpressure to the AirDrop read loop; no complete encoded
+        body is buffered and raw storage is never used. Experimental raw
+        storage options remain independent and are not part of this path.
+
 config BRIDGE_AIRDROP_TLS_TRACE
     bool "Record low-overhead TLS handshake timing events in RAM"
     default n

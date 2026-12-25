@@ -176,8 +176,12 @@ static int serve_http(tls_slot_t *slot)
     const bool chunked = airdrop_has_chunked_transfer_encoding(request_buffer, header_bytes);
 
     if (upload) {
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
+        return serve_upload_forward(slot, header_bytes, received, chunked, body_bytes);
+#else
         /* Unchanged verified path: streaming /Upload -> raw flash storage. */
         return serve_upload(slot, header_bytes, received, chunked, body_bytes);
+#endif
     }
     if (!discover && !ask) {
         static const uint8_t not_found[] =

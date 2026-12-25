@@ -15,6 +15,9 @@
 #include "awdl_netif.h"
 #endif
 #include "airdrop_storage.h"
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
+#include "airdrop_forward.h"
+#endif
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -32,6 +35,7 @@ static const esp_netif_ip_info_t usb_ip = {
     .netmask.addr = ESP_IP4TOADDR(255, 255, 255, 0),
 };
 
+#if !CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
 static bool airdrop_download_info(void *context, bridge_http_airdrop_info_t *info)
 {
     (void)context;
@@ -72,6 +76,97 @@ static const bridge_http_airdrop_provider_t airdrop_downloads = {
     .get_info = airdrop_download_info,
     .send = airdrop_download_send,
 };
+#endif
+
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
+static bool airdrop_live_open(void *context, bridge_http_airdrop_info_t *info)
+{
+    (void)context;
+    if (info == NULL) {
+        return false;
+    }
+    airdrop_forward_file_info_t file;
+    memset(&file, 0, sizeof(file));
+    if (!airdrop_forward_http_open(&file)) {
+        return false;
+    }
+    memset(info, 0, sizeof(*info));
+    const size_t length = strlen(file.name);
+    if (length >= sizeof(info->name)) {
+        airdrop_forward_http_close(false);
+        return false;
+    }
+    memcpy(info->name, file.name, length + 1);
+    info->size = file.size;
+    return true;
+}
+
+static bool airdrop_live_send(void *context, bridge_http_send_chunk_fn send,
+                              void *send_context)
+{
+    (void)context;
+    if (send == NULL) {
+        return false;
+    }
+    // usb_ncm_main's HTTP handlers run in the small esp_http_server task.
+    // Keep the relay's read buffer out of that stack (the first live-board
+    // trial overflowed httpd at 4 KiB stack with a 2 KiB local array).
+    static uint8_t chunk[1024];
+    static uint64_t live_sent_total;
+    static unsigned live_chunks;
+    live_sent_total = 0;
+    live_chunks = 0;
+    for (;;) {
+        size_t got = 0;
+        const airdrop_forward_read_result_t result =
+            airdrop_forward_http_read(chunk, sizeof(chunk), &got);
+        if (result == AIRDROP_FORWARD_READ_DATA) {
+            const bool sent_ok = got != 0 && send(send_context, chunk, got);
+            live_sent_total += got;
+            ++live_chunks;
+            if (!sent_ok) {
+                ESP_LOGW(TAG, "AIRDROP-LIVE-SEND-ERROR bytes=%llu chunks=%u got=%u",
+                         (unsigned long long)live_sent_total, (unsigned)live_chunks,
+                         (unsigned)got);
+                return false;
+            }
+            // Give lwIP/USB-NCM and the AWDL listener time to run while a
+            // multi-megabyte file is being drained over the shared CPU.
+            if ((live_chunks & 3U) == 0) {
+                vTaskDelay(1);
+            }
+        } else if (result == AIRDROP_FORWARD_READ_END) {
+            ESP_LOGI(TAG, "AIRDROP-LIVE-SEND-END bytes=%llu chunks=%u",
+                     (unsigned long long)live_sent_total, (unsigned)live_chunks);
+            return true;
+        } else if (result == AIRDROP_FORWARD_READ_ERROR) {
+            ESP_LOGW(TAG, "AIRDROP-LIVE-SEND-ERROR bytes=%llu chunks=%u",
+                     (unsigned long long)live_sent_total, (unsigned)live_chunks);
+            return false;
+        }
+    }
+}
+
+static void airdrop_live_close(void *context, bool completed)
+{
+    (void)context;
+    airdrop_forward_http_close(completed);
+}
+
+static bool airdrop_live_status(void *context, char *output, size_t capacity)
+{
+    (void)context;
+    return airdrop_forward_status_json(output, capacity);
+}
+
+static const bridge_http_airdrop_live_provider_t airdrop_live = {
+    .context = NULL,
+    .open = airdrop_live_open,
+    .send = airdrop_live_send,
+    .close = airdrop_live_close,
+    .status_json = airdrop_live_status,
+};
+#endif
 
 static esp_err_t usb_transmit(void *handle, void *buffer, size_t length)
 {
@@ -141,7 +236,12 @@ void app_main(void)
     /* CDC-NCM exposes a host-side MAC. The device uses its own address. */
     ESP_ERROR_CHECK(esp_derive_local_mac(ncm_config.mac_addr, base.mac));
     ESP_ERROR_CHECK(tinyusb_net_init(&ncm_config));
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
+    ESP_ERROR_CHECK(airdrop_forward_init() ? ESP_OK : ESP_ERR_NO_MEM);
+    ESP_ERROR_CHECK(bridge_http_server_start_with_providers(NULL, NULL, &airdrop_live));
+#else
     ESP_ERROR_CHECK(bridge_http_server_start_with_airdrop(NULL, &airdrop_downloads));
+#endif
 
     ESP_LOGI(TAG, "USB CDC-NCM ready at http://" IPSTR "/", IP2STR(&usb_ip.ip));
 
@@ -177,8 +277,12 @@ void app_main(void)
     ESP_ERROR_CHECK(awdl_echo_start(&echo_config, echo_mac));
 #if CONFIG_USB_NCM_AIRDROP_RECEIVER
     ESP_ERROR_CHECK(airdrop_tls_listener_start(CONFIG_BRIDGE_AIRDROP_PORT));
-    ESP_LOGI(TAG, "AirDrop Receiver active: AWDL channel=%u port=%u, USB download path="
+    ESP_LOGI(TAG, "AirDrop Receiver active: AWDL channel=%u port=%u, USB path="
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
+                  BRIDGE_HTTP_AIRDROP_LIVE_PATH,
+#else
                   BRIDGE_HTTP_AIRDROP_PATH,
+#endif
              (unsigned)wifi_channel, (unsigned)CONFIG_BRIDGE_AIRDROP_PORT);
 #endif
 
