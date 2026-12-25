@@ -5,7 +5,6 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-#include "demo_download.h"
 #include "esp_log.h"
 #include "esp_http_server.h"
 #include "esp_system.h"
@@ -51,26 +50,6 @@ static esp_err_t serve_status(httpd_req_t *request)
     httpd_resp_set_type(request, "application/json");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
     return httpd_resp_send(request, json, length);
-}
-
-static bool send_download_chunk(void *context, const uint8_t *data, size_t length)
-{
-    return httpd_resp_send_chunk(context, (const char *)data, length) == ESP_OK;
-}
-
-static esp_err_t serve_demo_download(httpd_req_t *request)
-{
-    if (httpd_resp_set_type(request, "application/octet-stream") != ESP_OK ||
-        httpd_resp_set_hdr(request, "Content-Disposition",
-                           "attachment; filename=\"" DEMO_DOWNLOAD_FILENAME "\"") != ESP_OK ||
-        httpd_resp_set_hdr(request, "Cache-Control", "no-store") != ESP_OK) {
-        return ESP_FAIL;
-    }
-
-    if (!demo_download_send(send_download_chunk, request)) {
-        return ESP_FAIL;
-    }
-    return httpd_resp_send_chunk(request, NULL, 0);
 }
 
 static const bridge_http_airdrop_provider_t *airdrop_provider(httpd_req_t *request)
@@ -583,7 +562,6 @@ esp_err_t bridge_http_server_start_with_providers(
         {.uri = "/", .method = HTTP_GET, .handler = serve_page},
         {.uri = "/api/status", .method = HTTP_GET, .handler = serve_status,
          .user_ctx = &read_clients},
-        {.uri = DEMO_DOWNLOAD_URI, .method = HTTP_GET, .handler = serve_demo_download},
         {.uri = BRIDGE_HTTP_AIRDROP_STATUS_PATH, .method = HTTP_GET,
          .handler = serve_airdrop_status, .user_ctx = &active_airdrop},
         {.uri = BRIDGE_HTTP_AIRDROP_PATH, .method = HTTP_GET,

@@ -11,7 +11,7 @@
 | `main` | 根据实验配置初始化 NVS、启动所需组件 | 启动、堆内存和实验诊断日志 |
 | `ble_manager` | 初始化 NimBLE、维护普通广播和一个 GATT 连接 | BLE 设备名和只读测试特征 |
 | `wifi_manager` | 根据实验启动 SoftAP 或固定信道被动监听 | AP 地址与连接数，或分类型帧计数 |
-| `http_server` | 读取可选的热点客户端计数，通过流缓冲发送分块测试数据；可选注册有界文件下载 provider | `GET /` 状态页、`GET /api/status` JSON、`GET /demo-download` 附件；provider 存在时增加 `GET /api/airdrop` 与 `GET /airdrop-download` |
+| `http_server` | 读取可选的热点客户端计数；提供状态页、实时接收/发送 API 与可选的有界文件下载 provider（demo 测试下载已移除） | `GET /` 状态页、`GET /api/status` JSON、`GET /api/airdrop-live` 与 `/airdrop-live`、`/api/airdrop-send/*`；provider 存在时增加 `GET /api/airdrop` 与 `GET /airdrop-download` |
 | `awdl_research` | AWDL 帧解析/组帧、对端时钟与信道窗口调度、mDNS 发现/应答与只读 TCP 观测；`awdl_netif` 把 lwIP IPv6/TCP 帧接入同步 AWDL 收发，可把入站源 IPv6/MAC 写入 ND6 邻居缓存；可选 BLE Continuity 唤醒广播 | 链路证据、发现日志、实验性 IPv6/TCP 收发 |
 | `airdrop_protocol` | 双向实验协议组件：Receiver 8771 TCP/TLS 1.2 监听（mbedTLS 4.1.1、公开自签实验证书、匿名 `/Discover`、`/Ask` 自动 200、`/Upload` 有界解码；E15 实验开关另提供增量 tinfl→ODC CPIO→哈希验证或 raw `storage` 单文件持久化；R6 已实机验证尾部 4 KiB 持久目录/有界回读/SHA-256复核，并在最大连续块<98,304 B时回退24 KiB encoded body +32 KiB字典工作区）；Sender 纯 C 报文/plist/会话驱动、mDNS peer 表、mbedTLS 客户端与最小发送任务 | Receiver TLS/HTTP 与流式解码日志；E15 raw storage 主文件及回读校验日志；R6 目录记录/下载校验日志；Sender `SENDER-*` 日志与单文件发送结果 |
 

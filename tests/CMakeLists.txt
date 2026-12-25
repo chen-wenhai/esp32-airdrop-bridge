@@ -205,19 +205,6 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME awdl_tls_trace COMMAND test_awdl_tls_trace)
 
-set(http_server_dir "../firmware/components/http_server")
-add_library(demo_download_host SHARED
-            "${http_server_dir}/demo_download.c"
-            "${stream_manager_dir}/stream_manager.c")
-target_include_directories(demo_download_host PRIVATE "${stream_manager_dir}/include")
-set_target_properties(demo_download_host PROPERTIES
-                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO
-                      WINDOWS_EXPORT_ALL_SYMBOLS YES)
-
-add_test(NAME demo_download_http
-         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_demo_download.py"
-                 "$<TARGET_FILE:demo_download_host>")
-
 add_test(NAME ask_response_plist
          COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_ask_response.py")
 

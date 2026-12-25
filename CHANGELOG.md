@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-25 · 彻底删除 demo 测试下载后端与测试
+
+- 删除 `firmware/components/http_server/demo_download.c/.h`；`http_server` 移除 `#include "demo_download.h"`、`send_download_chunk()`、`serve_demo_download()` 与 `/demo-download` 路由；组件 CMake 不再编译 `demo_download.c`，并移除不再需要的 `stream_manager` 依赖。
+- 删除 `tests/test_demo_download.py` 与 `tests/CMakeLists.txt` 中的 `demo_download_host` 目标 / `demo_download_http` 测试；主机 CTest 由 24 项变为 **23/23 通过**。
+- **构建与验证**：重新构建并烧录 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,236,544 B / sha256 `9D01C978DCD69C2DB20237F4C92E4BC761F478C4BD5255E2C28FB26CF56CE354`**（`logs/r9_remove_demo_backend_flash.log`，Hash verified）。`GET /demo-download` 返回 **404**，页面无该入口，设备待机 `consumer=false, awaiting=false`；串口监听已恢复写入 `logs/r10_manual_test.log`。本次仅删除测试下载功能，未重跑完整实机收发流程。
+
 ## 2026-12-25 · 移除页面“下载 64 KiB 测试文件验证链路”入口
 
 - 使用提示卡片底部不再显示 `/demo-download` 测试下载链接，同时移除仅被该链接使用的 `.text-link` 样式；页面只保留接收确认、发送与设备状态相关内容。（`/demo-download` 后端路由本身未删除，仅页面不再露出入口。）
