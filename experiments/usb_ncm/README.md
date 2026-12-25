@@ -144,10 +144,12 @@ idf.py -C experiments/usb_ncm -B $build -DSDKCONFIG="$build\sdkconfig" `
 - **内存/不落盘**：最终轮无 `STORAGE-`、panic、Guru、WDT、ALLOC-FAIL、overflow、STALL 或 LIVE-SEND 错误；传输期最低含 PSRAM 堆 8,360,548 B（启动约8.39 MB），内部最大连续块 34,816–53,248 B（结束回49,152 B），不随 1 MB 文件增长。`GET /airdrop-download` 返回404，`GET /api/airdrop-live` 返回 `state:"complete",received=delivered:1016681,buffered:0`。
 - **实机修复**：①首轮出现 `A stack overflow in task httpd`，将 1 KiB 接收缓冲移为静态 BSS并把 httpd 栈设为8 KiB；②后续轮发现完整 dvzip/CPIO 已结束但 iPhone 未送 HTTP 末尾零块导致双方等待，新增 `airdrop_dvzip_stream_complete()` + `airdrop_forward_upload_semantic_complete()`，在归档语义完成且声明长度全部交付后立即封存、让浏览器收到终结块并回 iPhone 200；③消费者断开在TLS空等循环及时取消回410；④tinfl末输入耗尽后零输入排空与极短切片零进度等待。临时高频状态诊断已从最终候选移除，保留里程碑日志。
 - 主机 CTest **23/23**：relay 单测 + 180,000 B 主文件/AppleDouble sidecar 经 HTTP chunked→stored dvzip→CPIO→64 B relay 强制背压逐字节一致测试 + 假 tinfl 的 `ESP_PLATFORM` 状态机测试（多块/任意短分片/末输入耗尽零输入排空/语义完成断言）。真实 zlib/tinfl 已由上述两次实机验证；假 tinfl 不验证真实 DEFLATE/Adler-32。
+- **取消/断线专项实机通过（2026-12-25，同一最终固件不再改动）**：①iPhone 侧手动取消 `logs/r6_stream_cancel1.log`：`AIRDROP-UPLOAD-READ-ERR -80` → `AIRDROP-FORWARD-UPLOAD-ABORTED` → `AIRDROP-LIVE-SEND-ERROR bytes=419524 chunks=416`，状态 `aborted,received:435794,delivered:419524,buffered:0,consumer:false`，Chrome 未留下成功文件或 `.crdownload`；不重启板卡重新发送成功，保存 `IMG_2604 (2).JPG` 1,016,681 B / 同源哈希。②Chrome 中途退出 `logs/r6_stream_browser_cancel.log`：已交付474,633 B时断开，`httpd_sock_err error in send:104` → `AIRDROP-LIVE-SEND-ERROR bytes=474633 chunks=471 got=1024` → `AIRDROP-FORWARD-HTTP-CLOSED reason=consumer_abort` → `AIRDROP-UPLOAD-CANCELLED reason=consumer_disconnect wire=376870 body=376825` → `AIRDROP-UPLOAD-FORWARD-FAIL reason=consumer_cancelled`，状态 `aborted,received:491156,delivered:474633,buffered:0`，无成功残片；重新打开 Chrome 点击接收并重发成功，保存 `IMG_2604 (3).JPG` 1,016,681 B / 同源哈希。两次取消均在同一次上电内恢复，未做更大文件/更多轮 soak。
+- **当前状态**：最终候选 `EC33B6A2…FED8BE` 在 COM4；四份正常/重试保存的照片 `IMG_2604.JPG`、`IMG_2604 (1).JPG`、`IMG_2604 (2).JPG`、`IMG_2604 (3).JPG` 全部 1,016,681 B、SHA-256 `49A1D3AD…829155`。旧 `/airdrop-download` 404，无 storage/panic/WDT/ALLOC/overflow。
 
 ### 后续硬件验证重点
 
 1. 在同一镜像上完成至少三次连续 iPhone 上传→Chrome下载→哈希一致，记录每次发现/TLS/Ask/Upload 时延；本轮多次 `-80/-26624` 重试后才成功、UI出现时间不稳定。
-2. **不落盘流式候选已完成基础实机验证（2026-12-25）**：连续两轮 `IMG_2604.JPG` 1,016,681 B 经 iPhone→USB NCM `/airdrop-live`→Chrome，iPhone 显示成功、Windows 文件 SHA-256 与源一致、无 storage 写入/panic/alloc/overflow/stall。后续专项：在传输中途从浏览器取消或关闭 USB，确认 iPhone 得到失败/可重试、设备 relay 清理且不留下成功文件；再做更多轮连续/更大文件、时延统计与资源峰值。Apple 身份、Contacts Only 仍明确非目标。
-3. 设计可观测的客户端取消/断线测试（更大载荷、受控背压或关闭USB链路）并确认客户端不留下成功文件、设备能清理；当前64 KiB可被传输缓冲吸收。
+2. **不落盘流式候选实机验证完成（2026-12-25）**：连续两轮正常闭环 + iPhone 手动取消后的同周期重试 + Chrome 中途退出后的同周期重试，共四份保存文件哈希全部与源一致；取消路径均 `aborted/buffered=0`、无成功残片，无 storage 写入/panic/alloc/overflow/stall。后续可选专项：更大文件/更多轮 soak、时延统计与资源峰值。Apple 身份、Contacts Only 仍明确非目标。
+3. 应用层取消/断线测试已由上面两条日志覆盖；旧 64 KiB 落盘实验的浏览器取消仅保留为历史边界，不再外推到当前流式路径。
 4. 设计并验证上传/下载任一端断开或取消时的流式清理、背压恢复和重试；Apple 身份、Contacts Only 明确不属于本项目目标。E15/R6 的持久目录/重启相关测试仅作为实验记录保留。

@@ -93,7 +93,7 @@ Pop-Location
 
 1. **产品架构与首版实机闭环（2026-12-25）**：Receiver 产品主线**不落盘**，只做有界 RAM 的端到端流式转发，由 Windows 浏览器保存最终文件。E15/R6 raw `storage` 单文件写入、回读校验和持久目录下载仅保留为实验/诊断证据，不属于产品路径。新 `CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD` 路径用增量 chunked→dvzip/tinfl→CPIO→固定 32 KiB relay→`GET /airdrop-live`；主机 CTest 23/23、最终固件构建并烧录。真实 iPhone 隔空投送 `IMG_2604.JPG` 1,016,681 B 两轮经 USB NCM 实时保存到 Chrome，保存文件 SHA-256 `49A1D3AD…829155` 与源一致，iPhone 显示成功；主日志 `logs/r6_stream_live_round5.log`、`logs/r6_stream_live_round6_final.log`。最终候选 1,003,360 B / sha256 `EC33B6A2…FED8BE`。
 2. **已验证的关键修复**：①httpd 栈溢出（静态 1 KiB 接收缓冲 + httpd 8 KiB 栈）；②真实 iPhone 归档已完整解码后未送达 HTTP 末尾零块，新增 dvzip/CPIO 语义完成判定并立即通知消费者与回 200；③消费者断开时 TLS 空等循环及时取消回 410；④tinfl 末输入耗尽后的零输入排空和极短切片零进度等待。
-3. **仍在范围外的后续专项**：浏览器/iPhone 取消后的完整清理与重试、真实 30 秒无消费者/60 秒无进展超时、多次连续/更大文件压力与时长统计，尚未做独立专项，不当作已实机通过；发现/TLS 偶发失败与 UI 时延仍可继续优化。Apple 身份/Contacts Only 仍明确非目标。
+3. **取消/断线专项已通过，后续为压力专项**：`logs/r6_stream_cancel1.log` 验证 iPhone 手动取消后设备中止、浏览器流失败、`aborted/buffered=0` 且无成功残片，同周期重发成功；`logs/r6_stream_browser_cancel.log` 验证 Chrome 中途退出会立即触发 `consumer_abort`/`consumer_disconnect` 清理，新 Chrome 重发成功。四份保存副本哈希一致。仍可继续做更多轮/更大文件 soak、预置超时边界与发现/TLS/UI 时延专项；Apple 身份/Contacts Only 仍明确非目标。
 4. **补齐证据**：当前 E15 成功缺少设备端 Upload 阶段串口行，仅有 run49 Ask 四级、用户确认“发送成功”和 esptool 独立回读/哈希实证；后续保留完整设备日志并补集 iPhone 型号/iOS 构建号等环境信息。
 5. **身份与安全边界**：Apple 身份验证、Contacts Only、Apple 签名/证书校验、用户同意与 TransferID 绑定均未实现；不得伪造 Apple 身份、证书或验证记录，不把匿名 Everyone 自签实验等同于正式 AirDrop 兼容性。
 6. **证据纪律**：不把 TLS 握手、UI 单次出现、仅 `/Ask` 200 或 Sender 实机送达等同于完整 Receiver/最终验收；更新总览见 [README](../../README.md)、[验证矩阵](../../docs/awdl-validation.md)、[实验日志](../../docs/experiment-log.md)。
