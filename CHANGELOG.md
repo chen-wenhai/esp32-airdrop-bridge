@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-25 · 去掉“停留在接收面板/隔空投送界面”提示
+
+- **发送提示**：`iPhone 端准备` 进一步精简为“解锁并保持亮屏，在控制中心把隔空投送设为‘所有人（10 分钟）’。点击发送后，在 iPhone 弹出的提示中点击‘接受’。”，不再要求停留在接收面板。
+- **使用提示与错误文案**：使用提示改为“隔空投送选择 ESP32 Bridge；发送时请保持亮屏。”；发送错误文案中的“并停留在接收面板”“停留在隔空投送接收面板”等要求一并删除（peer_timeout、accept_timeout、正在寻找目标说明）。
+- **构建与验证**：`node --check` 通过；重新构建并烧录 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,239,936 B / sha256 `767292DA9E76E04866ED25102832A898893C7C52F6853C56EF52F29E44D47F4A`**（`logs/r9_wording_flash.log`，Hash verified）。Chrome 重新加载后无障碍树确认页面已无“停留在接收面板/停留在隔空投送”文案，发送提示与使用提示为新文案，设备待机 `consumer=false, awaiting=false`。本次仅改提示文案，未重跑完整实机流程。
+
 ## 2026-12-25 · 设备显示名改为 ESP32 Bridge，页面文案与信息顺序微调
 
 - **AirDrop 显示名改为 `ESP32 Bridge`**：重新生成 `discover_response.inc`（158→162 B）与 `ask_response.inc`（111→115 B）二进制 plist，将 `ReceiverComputerName` 从 `s3bridge` 改为 `ESP32 Bridge`（`ReceiverModelName` 仍为 `ESP32-S3`，匿名 lab profile 字段不变）；发送方向 `sender_computer_name` 同步改为 `ESP32 Bridge`。页面引导文案（首段与使用提示）也改为 `ESP32 Bridge`。底层 mDNS 主机标签 `CONFIG_BRIDGE_AIRDROP_HOSTNAME` 仍为可配置的 DNS 安全值 `s3bridge`（不作为显示名）。`tests/test_discover_response.py` 与 `tests/test_ask_response.py` 同步更新长度与期望值；CTest **24/24** 通过。

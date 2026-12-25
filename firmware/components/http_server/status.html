@@ -408,7 +408,7 @@
                 仅临时暂存在 PSRAM，不写入 Flash
               </span>
             </div>
-            <p class="send-note"><b>iPhone 端准备：</b>解锁并保持亮屏，在控制中心把隔空投送设为“所有人（10 分钟）”，停留在接收面板。点击发送后，在 iPhone 弹出的提示中点击“接受”。</p>
+            <p class="send-note"><b>iPhone 端准备：</b>解锁并保持亮屏，在控制中心把隔空投送设为“所有人（10 分钟）”。点击发送后，在 iPhone 弹出的提示中点击“接受”。</p>
           </div>
           <div class="send-status-panel">
             <div class="send-orb" id="sendOrb" data-phase="idle" aria-hidden="true"></div>
@@ -464,7 +464,7 @@
           <ul class="tips-list">
             <li><span><b>待机只监听，不预先接收。</b>保持此页面在前台打开；iPhone 开始发送后会弹出确认框。</span></li>
             <li><span><b>必须确认：</b>点击“确认接收”后才开始下载并保存到 Windows；点“拒绝”或等待超时则取消本次发送。</span></li>
-            <li><span><b>iPhone 端：</b>隔空投送选择 <code>ESP32 Bridge</code>；发送时请保持亮屏并停留在隔空投送界面。</span></li>
+            <li><span><b>iPhone 端：</b>隔空投送选择 <code>ESP32 Bridge</code>；发送时请保持亮屏。</span></li>
             <li><span><b>发送到 iPhone：</b>选择文件后点击发送，等待页面列出可接收目标，再点选一个目标开始发送。</span></li>
             <li><span><b>半双工：</b>接收等待确认或传输进行中不能发送；发送进行中也不会弹出接收确认。</span></li>
           </ul>
@@ -950,11 +950,11 @@
       function sendActive() { return SEND_BUSY.has(send.phase); }
       function sendErrorText(code) {
         switch (code) {
-          case 'peer_timeout': return '未发现可接收的 iPhone。请确认已解锁亮屏、隔空投送设为“所有人（10 分钟）”，并停留在接收面板后重试。';
+          case 'peer_timeout': return '未发现可接收的 iPhone。请确认已解锁亮屏、隔空投送设为“所有人（10 分钟）”后重试。';
           case 'target_timeout': return '等待选择发送目标超时。请重新发送并在列表中选择一个目标。';
           case 'tcp_failed': return '已发现 iPhone，但建立连接失败，请重试。';
           case 'tls_failed': return '与 iPhone 建立安全连接失败，请重试。';
-          case 'accept_timeout': return '等待 iPhone 接受超时。请确认已解锁亮屏并停留在接收面板后重试。';
+          case 'accept_timeout': return '等待 iPhone 接受超时。请确认已解锁亮屏后重试。';
           case 'ask_rejected': return 'iPhone 拒绝了这次发送，或接收端未处于可接受状态。';
           case 'upload_no_response': return 'iPhone 未确认接收完成，请重试。';
           case 'upload_failed': return 'iPhone 报告接收失败，请重试。';
@@ -985,7 +985,7 @@
           case 'staging': return { chip: '准备中', chipClass: 'busy', title: '正在准备文件…', desc: '把文件临时放入板卡 PSRAM，不会写入 Flash。', btn: '正在准备文件…' };
           case 'discovering': return send.targets.length > 0
             ? { chip: '选择目标', chipClass: 'busy', title: '请选择发送目标', desc: `发现 ${send.targets.length} 个可接收目标，点击下方目标开始发送。`, btn: '请选择目标' }
-            : { chip: '正在寻找', chipClass: 'busy', title: '正在寻找可接收的 iPhone…', desc: '请保持 iPhone 解锁亮屏并停留在隔空投送接收面板；发现后会在这里列出目标。', btn: '正在寻找目标…' };
+            : { chip: '正在寻找', chipClass: 'busy', title: '正在寻找可接收的 iPhone…', desc: '请保持 iPhone 解锁亮屏；发现后会在这里列出目标。', btn: '正在寻找目标…' };
           case 'peer_found': return { chip: '已选择目标', chipClass: 'busy', title: '已选择发送目标', desc: '正在准备与所选接收端建立连接。', btn: '正在准备连接…' };
           case 'connecting': return { chip: '连接中', chipClass: 'busy', title: '正在连接所选目标…', desc: '正在通过 AWDL 建立本地连接，请保持 iPhone 亮屏。', btn: '正在连接…' };
           case 'tls_handshake': return { chip: '连接中', chipClass: 'busy', title: '正在建立安全会话…', desc: '与 iPhone 协商加密连接，马上会显示接收提示。', btn: '正在建立连接…' };
