@@ -232,7 +232,8 @@ static void airdrop_live_worker(void *argument)
     free(job);
     bridge_http_airdrop_info_t info;
     memset(&info, 0, sizeof(info));
-    if (!provider.open(provider.context, &info) || info.name[0] == '\0' ||
+    const int sockfd = httpd_req_to_sockfd(request);
+    if (!provider.open(provider.context, sockfd, &info) || info.name[0] == '\0' ||
         info.size == 0) {
         (void)httpd_resp_send_err(request, HTTPD_404_NOT_FOUND,
                                   "No live AirDrop upload available");

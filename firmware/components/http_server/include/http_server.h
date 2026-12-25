@@ -44,7 +44,7 @@ typedef struct {
 // detaches; completed=false must cancel an in-flight producer. status_json()
 // produces the small /api/airdrop-live status payload.
 typedef bool (*bridge_http_airdrop_live_open_fn)(
-    void *context, bridge_http_airdrop_info_t *info);
+    void *context, int socket_fd, bridge_http_airdrop_info_t *info);
 typedef bool (*bridge_http_airdrop_live_send_fn)(
     void *context, bridge_http_send_chunk_fn send, void *send_context);
 typedef void (*bridge_http_airdrop_live_close_fn)(void *context, bool completed);

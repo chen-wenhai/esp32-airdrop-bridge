@@ -1,5 +1,22 @@
 # 变更记录
 
+## 2026-12-25 · 状态页自动接收：打开页面即等待、完成后自动重挂、发送前自动让路
+
+- **交互变化**：状态页打开后不再需要先点击“开始实时接收并保存到 Windows”。页面在后台用隐藏 iframe 自动挂起 `GET /airdrop-live`，实时接收区直接显示“自动接收中 / 正在等待 iPhone 发送…”；每份文件完成后约 1.6 秒自动重新挂起等待下一份。新增“自动接收”开关（默认开，`localStorage` 持久化），关闭后回到手动模式：点击按钮才挂起一次接收，完成后不自动重挂。
+- **浏览器保存方式**：接收下载从 `<a download>` 点击改为页面创建的隐藏 iframe 原生导航下载，仍由浏览器按 `Content-Disposition` 实时流式写入 Windows 下载目录，设备端仍是不落盘的固定 32 KiB 中继 + 32 KiB 字典，不新增设备缓冲。移除 iframe 会中止挂起请求，因此页面可以在反向发送前主动释放接收。
+- **发送到 iPhone 时自动让路并恢复**：`beginSend()` 先读取 `/api/airdrop-live`，若当前只是已武装等待则移除 iframe 释放 consumer，并轮询到 `consumer=false` 后才上传暂存/调用 `/api/airdrop-send/start`；若发现 iPhone 已在上传则拒绝抢占并提示等待。发送完成或失败后自动恢复自动接收；发送进行中接收按钮显示“发送任务进行中”并禁用。用户在自动等待期间仍可直接选择/拖放待发送文件。
+- **固件对端关闭检测**：`airdrop_forward_http_open(int socket_fd, ...)` 在等待上传元数据期间每 200 ms 用 `recv(fd, ..., MSG_PEEK | MSG_DONTWAIT)` 检测浏览器是否关闭了挂起的下载请求；对端关闭时立即解绑 `consumer` 并唤醒生产者，不再依赖固定 120 秒超时，也移除了 `FORWARD_OPEN_TIMEOUT_MS` 以支持页面长期自动等待。`http_server` 的 live provider 通过 `httpd_req_to_sockfd()` 把 async 请求的 socket 描述符传给 `airdrop_forward`。若对端在 `/Upload` 已开始但元数据未就绪的窗口内关闭，则中止中继避免生产者卡在满环上直到 30 秒无消费者超时。
+- **自动下载被拦截的兜底**：自动挂起 12 秒内设备始终没有收到请求时，页面进入“浏览器拦截了自动接收”状态并提示：在 Chrome 地址栏的“允许下载多个文件”提示中点“允许”，或点击“点击启用自动接收”按钮用真实用户手势重新挂起。页面状态机新增 `arming`、`external`、`blocked` 三个 UI 状态，刷新页面或多标签页时若旧连接仍短暂存在会显示“另一个页面正在等待接收”，旧连接关闭后自动接管。
+- **主机与浏览器测试**：CTest **24/24** 通过（在 `host-build` 增量构建补齐 `test_airdrop_sender_stream` 后重跑）；嵌入式脚本通过 `node --check`。无头 Chrome 159 + 本机模拟设备（完整模拟 consumer/中继/发送任务状态机）**17/17** 场景通过：页面加载自动武装且无需点击、连续两份 200,000 B / 70,000 B 文件自动保存且 SHA-256 一致、完成后自动重挂、自动等待中选择本地文件并发送时先 `LIVE-DETACH` 后 `SENDER-START` 未被 409 拒绝、发送完成后自动恢复等待、自动开关关闭不重挂/打开恢复、刷新后自动重新武装、模拟 404 拦截后 12 秒进入 blocked 且点击按钮恢复、恢复后第三份文件继续自动保存。
+- **最终固件**：`idf-build-duplex/s3_bridge_usb_ncm.bin` **1,236,256 B / sha256 `553C10300F45DC554B11B534790D8296BABB0D453368EF328834B51839ADA53B`**，已通过 COM4 烧录并 `Hash of data verified`（`logs/r8_auto_receive_flash.log`）。二进制内已确认嵌入新状态页（`airdrop-auto-receive`、`自动接收中`、`浏览器拦截了自动接收`）及新固件日志字符串；`sdkconfig` 仍为 `FORWARD=y`、`SENDER=y`，未启用 raw storage。
+- **真实设备与真实 Chrome 实测（`logs/r8_auto_receive_live.log`）**：
+  - **自动武装**：真实 Chrome 159 打开 `http://192.168.73.1/` 后未点击任何接收按钮，页面即显示“自动接收中 / 正在等待 iPhone 发送…”；设备 `/api/airdrop-live` 返回 `consumer:true`，串口记录 `AIRDROP-FORWARD-HTTP-ATTACH awaiting=upload fd=47`（启动后约 23.2 秒）。
+  - **对端关闭释放**：关闭页面“自动接收”开关后，设备记录 `AIRDROP-FORWARD-HTTP-OPEN-CANCELLED reason=peer_closed fd=47` 与 `AIRDROP-FORWARD-HTTP-DETACHED reason=peer_closed`，`/api/airdrop-live` 变为 `consumer:false`；验证了真实固件的对端关闭检测。
+  - **真实 iPhone 流式接收**：用户用 iPhone 原生隔空投送再次发送 `IMG_2604.JPG`。Chrome 保存 `IMG_2604 (7).JPG` 与 `IMG_2604 (8).JPG`，均 **1,016,681 B / SHA-256 `49A1D3AD3B326F1C9F1854D8DA3EB28F7ACE45AC38A18EDD9CCA38C548829155`**，与源完全一致。设备记录 `AIRDROP-FORWARD-FILE-START name="IMG_2604.JPG" declared=1016681`、`AIRDROP-FORWARD-HTTP-START ... state=streaming`、`AIRDROP-FORWARD-UPLOAD-COMPLETE result=ok`、`AIRDROP-LIVE-SEND-END bytes=1016681 chunks=1012`（两次分别在约 534 秒与 695 秒完成）。
+  - **自动重挂**：第二次传输完成（695.166 秒）后约 2 秒，设备日志在 697.202 秒记录新的 `AIRDROP-FORWARD-HTTP-ATTACH awaiting=upload fd=45`，`/api/airdrop-live` 为 `state:"complete", generation:3, consumer:true`，未点击接收按钮即回到等待状态。用户确认页面显示“接收完成，自动接收中”。
+  - **稳定性边界（未扩大宣称）**：iPhone→s3bridge 的 AWDL 发现/握手仍偶发波动。自动挂起状态下有两次尝试设备只完成到 `/Discover 200`，之后 iPhone 显示“已拒绝”，设备未收到 `/Ask`；同一固件在关闭自动挂起（无 consumer）时用户发送可到达 `/Ask` 与 `/Upload`（因无消费者在 32 KiB 后按预期 `FORWARD-STALL reason=no_consumer` 并中止），重新开启自动接收后发送成功。因此这两次“已拒绝”不能归因于自动接收，但本轮也未取得“新开页面后一次无人值守发送即成功”的干净首轮记录，Chrome 真实“允许下载多个文件”权限提示的交互亦未单独确认。
+  - **未重做的实机项**：本轮真实设备上验证的是自动挂起、对端关闭释放、自动重挂与自动模式下的接收成功；发送到 iPhone 时的自动让路/恢复仅由模拟 Chrome 场景覆盖，未在真实 iPhone 上重新做发送复验。用户随后选择停止测试。
+
 ## 2026-12-25 · 同固件双向 AirDrop：网页选择本地文件发送到 iPhone，保留实时接收
 
 - **范围与互斥**：在 USB CDC-NCM 实时接收固件中集成网页驱动的 Sender，同一镜像同时具备接收（`/airdrop-live` + `/api/airdrop-live`）和发送（`/api/airdrop-send/*`）能力。旧的自动发送 `hello.png` 实验任务在 USB 双向构建中不再编译；接收与发送共用 AWDL 射频和内存，按会话半双工互斥：接收消费者在线或上传进行中时拒绝启动发送，发送任务未结束时拒绝新的接收消费者。

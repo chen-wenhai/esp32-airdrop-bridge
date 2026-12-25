@@ -47,7 +47,10 @@ void airdrop_forward_upload_abort(void);
 
 // Consumer side (one USB HTTP handler at a time).
 // Waits for the next upload's file metadata, attaching the bounded relay.
-bool airdrop_forward_http_open(airdrop_forward_file_info_t *info);
+// socket_fd is only polled for peer closure while waiting (armed auto-receive
+// downloads stay pending indefinitely; a closed tab or cancelled download must
+// release the consumer promptly so the outgoing Sender can start).
+bool airdrop_forward_http_open(int socket_fd, airdrop_forward_file_info_t *info);
 airdrop_forward_read_result_t airdrop_forward_http_read(uint8_t *data, size_t capacity,
                                                         size_t *read);
 // completed=false cancels an in-flight upload (client disconnected/aborted).

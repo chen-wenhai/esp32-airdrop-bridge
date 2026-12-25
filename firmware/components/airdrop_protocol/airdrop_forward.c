@@ -1,11 +1,13 @@
 #include "airdrop_forward.h"
 
 #include <inttypes.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "sdkconfig.h"
+#include "lwip/sockets.h"
 #include "airdrop_dvzip_stream.h"
 #include "airdrop_relay.h"
 #include "esp_heap_caps.h"
@@ -22,7 +24,6 @@ enum {
     FORWARD_DICT_BYTES = 32768,
     FORWARD_NO_CONSUMER_TIMEOUT_MS = 30000,
     FORWARD_NO_PROGRESS_TIMEOUT_MS = 60000,
-    FORWARD_OPEN_TIMEOUT_MS = 120000,
     FORWARD_WAIT_SLICE_MS = 100,
 };
 
@@ -64,6 +65,28 @@ static bool relay_is_active(airdrop_relay_state_t state)
 {
     return state == AIRDROP_RELAY_OPEN || state == AIRDROP_RELAY_STREAMING ||
            state == AIRDROP_RELAY_DRAINING;
+}
+
+// The HTTP worker is not reading from the socket while it waits for upload
+// metadata, so a browser that cancels the pending download (page closed,
+// iframe removed, reload) would otherwise stay attached until the old fixed
+// open timeout expired and block outgoing Sender jobs. Peek without consuming:
+// 0 means FIN/orderly shutdown, a fatal error means the connection is gone,
+// and EAGAIN/EWOULDBLOCK simply means the peer is still waiting for headers.
+static bool forward_peer_alive(int socket_fd)
+{
+    if (socket_fd < 0) {
+        return true;
+    }
+    char peek = 0;
+    const int result = recv(socket_fd, &peek, 1, MSG_PEEK | MSG_DONTWAIT);
+    if (result == 0) {
+        return false;
+    }
+    if (result < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+        return false;
+    }
+    return true;
 }
 
 static const char *safe_basename(const char *name)
@@ -370,7 +393,7 @@ void airdrop_forward_upload_abort(void)
     }
 }
 
-bool airdrop_forward_http_open(airdrop_forward_file_info_t *info)
+bool airdrop_forward_http_open(int socket_fd, airdrop_forward_file_info_t *info)
 {
     if (info == NULL || !airdrop_forward_init()) {
         return false;
@@ -391,11 +414,10 @@ bool airdrop_forward_http_open(airdrop_forward_file_info_t *info)
     producer = forward.producer_task;
     forward_unlock();
     forward_notify(producer);
-    ESP_LOGI(TAG, "AIRDROP-FORWARD-HTTP-ATTACH awaiting=upload");
+    ESP_LOGI(TAG, "AIRDROP-FORWARD-HTTP-ATTACH awaiting=upload fd=%d", socket_fd);
 
-    const int64_t deadline_us = esp_timer_get_time() +
-                                (int64_t)FORWARD_OPEN_TIMEOUT_MS * 1000LL;
     bool ok = false;
+    bool peer_closed = false;
     for (;;) {
         bool meta_ready = false;
         airdrop_relay_state_t state = AIRDROP_RELAY_IDLE;
@@ -431,8 +453,10 @@ bool airdrop_forward_http_open(airdrop_forward_file_info_t *info)
                 break;
             }
         }
-        if (esp_timer_get_time() >= deadline_us) {
-            ESP_LOGW(TAG, "AIRDROP-FORWARD-HTTP-OPEN-TIMEOUT awaiting=upload");
+        if (!forward_peer_alive(socket_fd)) {
+            peer_closed = true;
+            ESP_LOGI(TAG, "AIRDROP-FORWARD-HTTP-OPEN-CANCELLED reason=peer_closed fd=%d",
+                     socket_fd);
             break;
         }
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200));
@@ -444,8 +468,11 @@ bool airdrop_forward_http_open(airdrop_forward_file_info_t *info)
             forward.consumer_attached = false;
             forward.consumer_task = NULL;
         }
-        if (active_at_attach && relay_is_active(forward.relay.state) &&
-            forward.relay.generation == start_generation) {
+        // This request was the only consumer. If an upload is active now
+        // (including one that started after we attached but before metadata
+        // was ready), nobody else can drain it: abort instead of leaving the
+        // producer blocked on a full ring until the no-consumer timeout.
+        if (relay_is_active(forward.relay.state)) {
             (void)airdrop_relay_abort(&forward.relay);
             abort_session = true;
         }
@@ -454,6 +481,8 @@ bool airdrop_forward_http_open(airdrop_forward_file_info_t *info)
         forward_notify(producer);
         if (abort_session) {
             ESP_LOGW(TAG, "AIRDROP-FORWARD-HTTP-OPEN-ABORTED reason=consumer_unavailable");
+        } else if (peer_closed) {
+            ESP_LOGI(TAG, "AIRDROP-FORWARD-HTTP-DETACHED reason=peer_closed");
         }
     }
     return ok;
