@@ -1,0 +1,733 @@
+#include "sdkconfig.h"
+
+#if CONFIG_BRIDGE_AIRDROP_SENDER && CONFIG_USB_NCM_AIRDROP_RECEIVER
+
+#include "airdrop_sender_service.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "airdrop_forward.h"
+#include "airdrop_sender.h"
+#include "airdrop_sender_peer.h"
+#include "airdrop_sender_session.h"
+#include "airdrop_sender_tls.h"
+#include "awdl_netif.h"
+#include "ble_airdrop.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_random.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "lwip/sockets.h"
+
+#define SENDER_PEER_TIMEOUT_MS 60000U
+#define SENDER_NAME_BYTES 64U
+
+static const char *TAG = "airdrop_sender";
+
+typedef enum {
+    SENDER_SERVICE_IDLE = 0,
+    SENDER_SERVICE_STAGING,
+    SENDER_SERVICE_STAGED,
+    SENDER_SERVICE_DISCOVERING,
+    SENDER_SERVICE_PEER_FOUND,
+    SENDER_SERVICE_CONNECTING,
+    SENDER_SERVICE_TLS_HANDSHAKE,
+    SENDER_SERVICE_WAITING_ACCEPT,
+    SENDER_SERVICE_UPLOADING,
+    SENDER_SERVICE_COMPLETE,
+    SENDER_SERVICE_FAILED,
+} sender_service_state_t;
+
+static SemaphoreHandle_t service_lock;
+static TaskHandle_t service_task;
+static portMUX_TYPE peer_lock = portMUX_INITIALIZER_UNLOCKED;
+static airdrop_sender_peer_table_t peer_table;
+static size_t query_cursor;
+static unsigned query_tick;
+static volatile bool discovery_active;
+
+static sender_service_state_t service_state = SENDER_SERVICE_IDLE;
+static uint8_t *staged_file;
+static uint32_t staged_size;
+static uint32_t staged_written;
+static char staged_name[SENDER_NAME_BYTES];
+static char staged_type[40];
+static uint32_t generation;
+static uint64_t sent_bytes;
+static char error_code[40];
+
+static const char *state_name(sender_service_state_t state)
+{
+    switch (state) {
+    case SENDER_SERVICE_IDLE:
+        return "idle";
+    case SENDER_SERVICE_STAGING:
+        return "staging";
+    case SENDER_SERVICE_STAGED:
+        return "staged";
+    case SENDER_SERVICE_DISCOVERING:
+        return "discovering";
+    case SENDER_SERVICE_PEER_FOUND:
+        return "peer_found";
+    case SENDER_SERVICE_CONNECTING:
+        return "connecting";
+    case SENDER_SERVICE_TLS_HANDSHAKE:
+        return "tls_handshake";
+    case SENDER_SERVICE_WAITING_ACCEPT:
+        return "waiting_accept";
+    case SENDER_SERVICE_UPLOADING:
+        return "uploading";
+    case SENDER_SERVICE_COMPLETE:
+        return "complete";
+    case SENDER_SERVICE_FAILED:
+        return "failed";
+    default:
+        return "unknown";
+    }
+}
+
+static bool state_is_busy(sender_service_state_t state)
+{
+    return state == SENDER_SERVICE_STAGING || state == SENDER_SERVICE_DISCOVERING ||
+           state == SENDER_SERVICE_PEER_FOUND || state == SENDER_SERVICE_CONNECTING ||
+           state == SENDER_SERVICE_TLS_HANDSHAKE || state == SENDER_SERVICE_WAITING_ACCEPT ||
+           state == SENDER_SERVICE_UPLOADING;
+}
+
+static bool state_can_replace_file(sender_service_state_t state)
+{
+    return state == SENDER_SERVICE_IDLE || state == SENDER_SERVICE_STAGED ||
+           state == SENDER_SERVICE_COMPLETE || state == SENDER_SERVICE_FAILED;
+}
+
+static bool name_char_allowed(unsigned char value)
+{
+    return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') ||
+           (value >= '0' && value <= '9') || value == '.' || value == '-' || value == '_' ||
+           value == ' ';
+}
+
+static void sanitize_name(const char *input, char *output, size_t capacity)
+{
+    if (output == NULL || capacity == 0) {
+        return;
+    }
+    size_t length = 0;
+    if (input != NULL) {
+        for (size_t i = 0; input[i] != '\0' && length + 1 < capacity; ++i) {
+            const unsigned char value = (unsigned char)input[i];
+            if (value == '/' || value == '\\' || value < 0x20 || value >= 0x7f) {
+                output[length++] = '_';
+            } else {
+                output[length++] = name_char_allowed(value) ? (char)value : '_';
+            }
+        }
+    }
+    while (length > 0 && output[length - 1] == '.') {
+        --length;
+    }
+    if (length == 0) {
+        const char *fallback = "airdrop-file.bin";
+        for (size_t i = 0; fallback[i] != '\0' && length + 1 < capacity; ++i) {
+            output[length++] = fallback[i];
+        }
+    }
+    output[length] = '\0';
+}
+
+static bool extension_is(const char *name, const char *extension)
+{
+    const char *dot = strrchr(name, '.');
+    if (dot == NULL || dot[1] == '\0') {
+        return false;
+    }
+    ++dot;
+    while (*dot != '\0' && *extension != '\0') {
+        unsigned char a = (unsigned char)*dot++;
+        unsigned char b = (unsigned char)*extension++;
+        if (a >= 'A' && a <= 'Z') {
+            a = (unsigned char)(a + ('a' - 'A'));
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b = (unsigned char)(b + ('a' - 'A'));
+        }
+        if (a != b) {
+            return false;
+        }
+    }
+    return *dot == '\0' && *extension == '\0';
+}
+
+static const char *file_type_for_name(const char *name)
+{
+    static const struct {
+        const char *extension;
+        const char *uti;
+    } types[] = {
+        {"png", "public.png"},        {"jpg", "public.jpeg"},       {"jpeg", "public.jpeg"},
+        {"heic", "public.heic"},      {"heif", "public.heif"},      {"gif", "com.compuserve.gif"},
+        {"pdf", "com.adobe.pdf"},     {"txt", "public.plain-text"}, {"md", "net.daringfireball.markdown"},
+        {"rtf", "public.rtf"},        {"csv", "public.comma-separated-values-text"},
+        {"json", "public.json"},      {"xml", "public.xml"},        {"html", "public.html"},
+        {"zip", "public.zip-archive"},{"mp4", "public.mpeg-4"},     {"mov", "com.apple.quicktime-movie"},
+        {"mp3", "public.mp3"},        {"m4a", "public.mpeg-4-audio"},{"wav", "com.microsoft.waveform-audio"},
+        {"webp", "org.webmproject.webp"}, {"bmp", "com.microsoft.bmp"}, {"tiff", "public.tiff"},
+        {"doc", "com.microsoft.word.doc"}, {"docx", "org.openxmlformats.wordprocessingml.document"},
+        {"xls", "com.microsoft.excel.xls"}, {"xlsx", "org.openxmlformats.spreadsheetml.sheet"},
+        {"ppt", "com.microsoft.powerpoint.ppt"}, {"pptx", "org.openxmlformats.presentationml.presentation"},
+    };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
+        if (extension_is(name, types[i].extension)) {
+            return types[i].uti;
+        }
+    }
+    return "public.data";
+}
+
+static void set_state(sender_service_state_t state, const char *error)
+{
+    if (service_lock == NULL) {
+        return;
+    }
+    xSemaphoreTake(service_lock, portMAX_DELAY);
+    service_state = state;
+    if (error != NULL) {
+        snprintf(error_code, sizeof(error_code), "%s", error);
+    }
+    xSemaphoreGive(service_lock);
+}
+
+static bool set_query(airdrop_mdns_query_request_t *request, const char *name, uint16_t type)
+{
+    const size_t length = strlen(name);
+    if (length == 0 || length >= sizeof(request->name)) {
+        return false;
+    }
+    memcpy(request->name, name, length + 1);
+    request->type = type;
+    request->unicast_response = false;
+    return true;
+}
+
+bool airdrop_sender_next_query(airdrop_mdns_query_request_t *request)
+{
+    if (!request || !discovery_active) {
+        return false;
+    }
+    bool have = false;
+    portENTER_CRITICAL(&peer_lock);
+    if (!discovery_active) {
+        portEXIT_CRITICAL(&peer_lock);
+        return false;
+    }
+    const size_t count = peer_table.count;
+    if (airdrop_sender_peer_select(&peer_table) != NULL) {
+        portEXIT_CRITICAL(&peer_lock);
+        return false;
+    }
+    for (size_t pass = 0; pass < AIRDROP_SENDER_MAX_PEERS && !have && count > 0; ++pass) {
+        const size_t index = (query_cursor + pass) % count;
+        const airdrop_sender_peer_t *peer = &peer_table.peers[index];
+        bool chosen = false;
+        if (!peer->has_ptr) {
+            chosen = set_query(request, "_airdrop._tcp.local", 12);
+        } else if (!peer->has_srv) {
+            chosen = set_query(request, peer->instance, 33);
+        } else if (!peer->has_txt) {
+            chosen = set_query(request, peer->instance, 16);
+        } else if (!peer->has_aaaa) {
+            chosen = set_query(request, peer->host, 28);
+        }
+        if (chosen) {
+            query_cursor = (index + 1) % count;
+            have = true;
+        }
+    }
+    if (!have && count == 0) {
+        have = set_query(request, "_airdrop._tcp.local", 12);
+    }
+    if (have) {
+        request->unicast_response = query_tick < 4U ? true : ((query_tick & 1U) == 0U);
+    }
+    ++query_tick;
+    portEXIT_CRITICAL(&peer_lock);
+    return have;
+}
+
+void airdrop_sender_observe_mdns(const airdrop_mdns_message_t *message)
+{
+    if (!message || !message->is_response || !discovery_active) {
+        return;
+    }
+    char selected[AIRDROP_SENDER_NAME_BYTES] = {0};
+    char current[AIRDROP_SENDER_NAME_BYTES] = {0};
+    bool had_complete = false;
+    bool has_complete = false;
+    size_t previous_count = 0;
+    size_t current_count = 0;
+    portENTER_CRITICAL(&peer_lock);
+    if (!discovery_active) {
+        portEXIT_CRITICAL(&peer_lock);
+        return;
+    }
+    const airdrop_sender_peer_t *before = airdrop_sender_peer_select(&peer_table);
+    if (before != NULL) {
+        had_complete = true;
+        memcpy(selected, before->instance, sizeof(selected));
+        selected[sizeof(selected) - 1] = '\0';
+    }
+    previous_count = peer_table.count;
+    airdrop_sender_peer_table_add_message(&peer_table, message);
+    current_count = peer_table.count;
+    const airdrop_sender_peer_t *after = airdrop_sender_peer_select(&peer_table);
+    if (after != NULL) {
+        has_complete = true;
+        memcpy(current, after->instance, sizeof(current));
+        current[sizeof(current) - 1] = '\0';
+    }
+    portEXIT_CRITICAL(&peer_lock);
+    if (current_count != previous_count || (has_complete && (!had_complete || strcmp(selected, current) != 0))) {
+        ESP_LOGI(TAG, "SENDER-MDNS-RX peers=%u complete=%d instance=%s",
+                 (unsigned)current_count, has_complete ? 1 : 0,
+                 has_complete ? current : "-");
+    }
+}
+
+static bool select_peer(airdrop_sender_peer_t *selected)
+{
+    bool found = false;
+    portENTER_CRITICAL(&peer_lock);
+    const airdrop_sender_peer_t *peer = airdrop_sender_peer_select(&peer_table);
+    if (peer != NULL) {
+        *selected = *peer;
+        found = true;
+    }
+    portEXIT_CRITICAL(&peer_lock);
+    return found;
+}
+
+static void stop_discovery(void)
+{
+    portENTER_CRITICAL(&peer_lock);
+    discovery_active = false;
+    portEXIT_CRITICAL(&peer_lock);
+}
+
+static void begin_discovery(void)
+{
+    portENTER_CRITICAL(&peer_lock);
+    airdrop_sender_peer_table_reset(&peer_table);
+    query_cursor = 0;
+    query_tick = 0;
+    discovery_active = true;
+    portEXIT_CRITICAL(&peer_lock);
+}
+
+static bool wait_for_peer(airdrop_sender_peer_t *selected)
+{
+    for (unsigned attempt = 0; attempt < SENDER_PEER_TIMEOUT_MS / 100U; ++attempt) {
+        if (select_peer(selected)) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    return false;
+}
+
+static int connect_tcp(const uint8_t ipv6[16], uint16_t port)
+{
+    const int fd = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+    if (fd < 0) {
+        ESP_LOGE(TAG, "SENDER-TCP socket failed errno=%d", errno);
+        return -1;
+    }
+    (void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    char address_text[64] = {0};
+    (void)airdrop_sender_format_ipv6_host(ipv6, address_text, sizeof(address_text));
+    const int scope_id = awdl_netif_get_index();
+    if (scope_id < 0) {
+        ESP_LOGE(TAG, "SENDER-TCP awdl netif index unavailable");
+        close(fd);
+        return -1;
+    }
+    struct sockaddr_in6 address;
+    memset(&address, 0, sizeof(address));
+    address.sin6_family = AF_INET6;
+    address.sin6_port = htons(port);
+    address.sin6_scope_id = (uint32_t)scope_id;
+    memcpy(address.sin6_addr.s6_addr, ipv6, 16);
+    ESP_LOGI(TAG, "SENDER-TCP connect dst=%s port=%u scope=%d link=%d ip6_state=%d", address_text,
+             (unsigned)port, scope_id, awdl_netif_link_ready() ? 1 : 0, awdl_netif_ip6_state());
+    uint8_t local_ipv6[16];
+    if (awdl_netif_local_ipv6(local_ipv6)) {
+        struct sockaddr_in6 local;
+        memset(&local, 0, sizeof(local));
+        local.sin6_family = AF_INET6;
+        local.sin6_scope_id = (uint32_t)scope_id;
+        memcpy(local.sin6_addr.s6_addr, local_ipv6, 16);
+        const int bind_result = bind(fd, (const struct sockaddr *)&local, sizeof(local));
+        ESP_LOGI(TAG, "SENDER-TCP bind result=%d errno=%d", bind_result,
+                 bind_result == 0 ? 0 : errno);
+        if (bind_result != 0) {
+            close(fd);
+            return -1;
+        }
+    }
+    const int result = connect(fd, (const struct sockaddr *)&address, sizeof(address));
+    if (result != 0 && errno != EINPROGRESS) {
+        ESP_LOGE(TAG, "SENDER-TCP connect failed errno=%d", errno);
+        close(fd);
+        return -1;
+    }
+    for (unsigned attempt = 0; attempt < 150; ++attempt) {
+        fd_set writable;
+        FD_ZERO(&writable);
+        FD_SET(fd, &writable);
+        struct timeval timeout = {.tv_sec = 0, .tv_usec = 100000};
+        const int ready = select(fd + 1, NULL, &writable, NULL, &timeout);
+        if (ready > 0 && FD_ISSET(fd, &writable)) {
+            int error = 0;
+            socklen_t error_length = sizeof(error);
+            (void)getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &error_length);
+            if (error == 0) {
+                return fd;
+            }
+            ESP_LOGE(TAG, "SENDER-TCP connect error=%d", error);
+            close(fd);
+            return -1;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    ESP_LOGE(TAG, "SENDER-TCP timeout");
+    close(fd);
+    return -1;
+}
+
+static bool report_progress(void *context, airdrop_sender_progress_event_t event,
+                            uint64_t done, uint64_t total)
+{
+    (void)context;
+    (void)total;
+    if (service_lock == NULL) {
+        return false;
+    }
+    xSemaphoreTake(service_lock, portMAX_DELAY);
+    if (event == AIRDROP_SENDER_PROGRESS_ASK_WAIT) {
+        service_state = SENDER_SERVICE_WAITING_ACCEPT;
+        sent_bytes = 0;
+    } else if (event == AIRDROP_SENDER_PROGRESS_UPLOAD_BEGIN) {
+        service_state = SENDER_SERVICE_UPLOADING;
+        sent_bytes = 0;
+    } else if (event == AIRDROP_SENDER_PROGRESS_UPLOAD_BYTES) {
+        sent_bytes = done;
+    }
+    xSemaphoreGive(service_lock);
+    return true;
+}
+
+static void sender_service_task(void *argument)
+{
+    (void)argument;
+    for (;;) {
+        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        if (service_lock == NULL) {
+            continue;
+        }
+        char name[SENDER_NAME_BYTES];
+        uint8_t *file_data = NULL;
+        uint32_t file_size = 0;
+        xSemaphoreTake(service_lock, portMAX_DELAY);
+        if (service_state == SENDER_SERVICE_DISCOVERING && staged_file != NULL && staged_size != 0) {
+            memcpy(name, staged_name, sizeof(name));
+            file_data = staged_file;
+            file_size = staged_size;
+        }
+        xSemaphoreGive(service_lock);
+        if (file_data == NULL) {
+            set_state(SENDER_SERVICE_FAILED, "no_file");
+            stop_discovery();
+            continue;
+        }
+        ESP_LOGI(TAG, "SENDER-START name=\"%s\" size=%u type=%s max=%u", name, (unsigned)file_size,
+                 file_type_for_name(name), (unsigned)AIRDROP_SENDER_SERVICE_MAX_FILE_BYTES);
+        const esp_err_t wake_result = ble_airdrop_start(CONFIG_BRIDGE_BLE_AIRDROP_DURATION_MS);
+        if (wake_result != ESP_OK) {
+            ESP_LOGW(TAG, "SENDER-BLE wake trigger result=%s", esp_err_to_name(wake_result));
+        }
+        airdrop_sender_peer_t peer;
+        if (!wait_for_peer(&peer)) {
+            stop_discovery();
+            ESP_LOGE(TAG, "SENDER-RESULT ok=0 error=peer_timeout");
+            set_state(SENDER_SERVICE_FAILED, "peer_timeout");
+            continue;
+        }
+        stop_discovery();
+        set_state(SENDER_SERVICE_PEER_FOUND, NULL);
+        char peer_address[64] = {0};
+        (void)airdrop_sender_format_ipv6_host(peer.ipv6, peer_address, sizeof(peer_address));
+        ESP_LOGI(TAG, "SENDER-PEER instance=%s host=%s ipv6=%s port=%u flags=%lu", peer.instance,
+                 peer.host, peer_address, (unsigned)peer.port, (unsigned long)peer.flags);
+        set_state(SENDER_SERVICE_CONNECTING, NULL);
+        const int fd = connect_tcp(peer.ipv6, peer.port);
+        if (fd < 0) {
+            ESP_LOGE(TAG, "SENDER-RESULT ok=0 error=tcp_failed");
+            set_state(SENDER_SERVICE_FAILED, "tcp_failed");
+            continue;
+        }
+        ESP_LOGI(TAG, "SENDER-TCP connected peer=%s port=%u", peer.host, (unsigned)peer.port);
+        set_state(SENDER_SERVICE_TLS_HANDSHAKE, NULL);
+        static airdrop_sender_tls_t tls;
+        if (!airdrop_sender_tls_open(&tls, fd, 12000)) {
+            ESP_LOGE(TAG, "SENDER-RESULT ok=0 error=tls_failed");
+            set_state(SENDER_SERVICE_FAILED, "tls_failed");
+            continue;
+        }
+        ESP_LOGI(TAG, "SENDER-TLS connected");
+        char host[64];
+        if (airdrop_sender_format_ipv6_host(peer.ipv6, host, sizeof(host)) == 0) {
+            memcpy(host, peer.host, sizeof(host));
+            host[sizeof(host) - 1] = '\0';
+        }
+        airdrop_sender_job_t job;
+        memset(&job, 0, sizeof(job));
+        job.host = host;
+        job.port = peer.port;
+        job.sender_computer_name = "s3bridge";
+        job.file_name = name;
+        job.file_type = file_type_for_name(name);
+        job.file_size = file_size;
+        job.payload = NULL;
+        job.payload_bytes = 0;
+        esp_fill_random(job.random_transfer, sizeof(job.random_transfer));
+        esp_fill_random(job.random_sender, sizeof(job.random_sender));
+        airdrop_sender_result_t result;
+        memset(&result, 0, sizeof(result));
+        const airdrop_sender_transport_t transport = airdrop_sender_tls_transport(&tls);
+        const bool ok = airdrop_sender_session_ask_upload_file(
+            &transport, &job, file_data, file_size, report_progress, NULL, &result);
+        ESP_LOGI(TAG, "SENDER-RESULT ok=%d ask=%u upload=%u transfer=%s sender=%s", ok ? 1 : 0,
+                 result.ask_status, result.upload_status, result.transfer_id, result.sender_id);
+        airdrop_sender_tls_close(&tls);
+        if (ok) {
+            if (service_lock != NULL) {
+                xSemaphoreTake(service_lock, portMAX_DELAY);
+                sent_bytes = file_size;
+                xSemaphoreGive(service_lock);
+            }
+            set_state(SENDER_SERVICE_COMPLETE, NULL);
+        } else {
+            const char *failure = "connection_lost";
+            bool was_waiting_accept = false;
+            if (service_lock != NULL) {
+                xSemaphoreTake(service_lock, portMAX_DELAY);
+                was_waiting_accept = service_state == SENDER_SERVICE_WAITING_ACCEPT;
+                xSemaphoreGive(service_lock);
+            }
+            if (result.ask_status == 0 && was_waiting_accept) {
+                failure = "accept_timeout";
+            } else if (result.ask_status != 0 && result.ask_status != 200) {
+                failure = "ask_rejected";
+            } else if (result.ask_status == 200 && result.upload_status != 200) {
+                failure = result.upload_status == 0 ? "upload_no_response" : "upload_failed";
+            }
+            set_state(SENDER_SERVICE_FAILED, failure);
+        }
+        continue;
+    }
+}
+
+bool airdrop_sender_service_init(void)
+{
+    if (service_lock != NULL) {
+        return true;
+    }
+    service_lock = xSemaphoreCreateMutex();
+    if (service_lock == NULL) {
+        return false;
+    }
+    if (xTaskCreate(sender_service_task, "airdrop_sender", 8192, NULL, 5, &service_task) != pdPASS) {
+        vSemaphoreDelete(service_lock);
+        service_lock = NULL;
+        return false;
+    }
+    service_state = SENDER_SERVICE_IDLE;
+    return true;
+}
+
+esp_err_t airdrop_sender_service_stage_begin(uint32_t size, const char *name)
+{
+    if (service_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (size == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (size > AIRDROP_SENDER_SERVICE_MAX_FILE_BYTES) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    char safe[SENDER_NAME_BYTES];
+    sanitize_name(name, safe, sizeof(safe));
+    if (service_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    uint8_t *buffer = (uint8_t *)heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (buffer == NULL && size <= 65536U) {
+        buffer = (uint8_t *)heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    if (buffer == NULL) {
+        ESP_LOGW(TAG, "SENDER-STAGE no memory size=%u", (unsigned)size);
+        return ESP_ERR_NO_MEM;
+    }
+    xSemaphoreTake(service_lock, portMAX_DELAY);
+    if (!state_can_replace_file(service_state)) {
+        xSemaphoreGive(service_lock);
+        heap_caps_free(buffer);
+        return ESP_ERR_INVALID_STATE;
+    }
+    uint8_t *old = staged_file;
+    staged_file = buffer;
+    staged_size = size;
+    staged_written = 0;
+    memcpy(staged_name, safe, sizeof(staged_name));
+    snprintf(staged_type, sizeof(staged_type), "%s", file_type_for_name(safe));
+    sent_bytes = 0;
+    error_code[0] = '\0';
+    service_state = SENDER_SERVICE_STAGING;
+    xSemaphoreGive(service_lock);
+    if (old != NULL) {
+        heap_caps_free(old);
+    }
+    ESP_LOGI(TAG, "SENDER-STAGE begin name=\"%s\" size=%u type=%s", staged_name,
+             (unsigned)staged_size, staged_type);
+    return ESP_OK;
+}
+
+esp_err_t airdrop_sender_service_stage_write(const void *data, size_t length)
+{
+    if (service_lock == NULL || data == NULL || length == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(service_lock, portMAX_DELAY);
+    esp_err_t result = ESP_OK;
+    if (service_state != SENDER_SERVICE_STAGING || staged_file == NULL ||
+        length > (size_t)staged_size - staged_written) {
+        result = ESP_ERR_INVALID_STATE;
+    } else {
+        memcpy(staged_file + staged_written, data, length);
+        staged_written += (uint32_t)length;
+    }
+    xSemaphoreGive(service_lock);
+    return result;
+}
+
+esp_err_t airdrop_sender_service_stage_finish(void)
+{
+    if (service_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    xSemaphoreTake(service_lock, portMAX_DELAY);
+    esp_err_t result = ESP_ERR_INVALID_STATE;
+    if (service_state == SENDER_SERVICE_STAGING && staged_file != NULL &&
+        staged_written == staged_size) {
+        service_state = SENDER_SERVICE_STAGED;
+        result = ESP_OK;
+    }
+    xSemaphoreGive(service_lock);
+    if (result == ESP_OK) {
+        ESP_LOGI(TAG, "SENDER-STAGE ready name=\"%s\" size=%u", staged_name, (unsigned)staged_size);
+    }
+    return result;
+}
+
+void airdrop_sender_service_stage_abort(void)
+{
+    if (service_lock == NULL) {
+        return;
+    }
+    uint8_t *old = NULL;
+    xSemaphoreTake(service_lock, portMAX_DELAY);
+    if (service_state == SENDER_SERVICE_STAGING) {
+        old = staged_file;
+        staged_file = NULL;
+        staged_size = 0;
+        staged_written = 0;
+        service_state = SENDER_SERVICE_IDLE;
+    }
+    xSemaphoreGive(service_lock);
+    if (old != NULL) {
+        heap_caps_free(old);
+        ESP_LOGW(TAG, "SENDER-STAGE aborted");
+    }
+}
+
+esp_err_t airdrop_sender_service_start(void)
+{
+    if (service_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (airdrop_forward_busy()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    xSemaphoreTake(service_lock, portMAX_DELAY);
+    esp_err_t result = ESP_OK;
+    if (!(service_state == SENDER_SERVICE_STAGED || service_state == SENDER_SERVICE_COMPLETE ||
+          service_state == SENDER_SERVICE_FAILED) || staged_file == NULL || staged_size == 0) {
+        result = ESP_ERR_INVALID_STATE;
+    } else {
+        ++generation;
+        sent_bytes = 0;
+        error_code[0] = '\0';
+        service_state = SENDER_SERVICE_DISCOVERING;
+    }
+    xSemaphoreGive(service_lock);
+    if (result == ESP_OK) {
+        begin_discovery();
+        ESP_LOGI(TAG, "SENDER-JOB start generation=%u", (unsigned)generation);
+        xTaskNotifyGive(service_task);
+    }
+    return result;
+}
+
+bool airdrop_sender_service_busy(void)
+{
+    if (service_lock == NULL) {
+        return false;
+    }
+    xSemaphoreTake(service_lock, portMAX_DELAY);
+    const bool busy = state_is_busy(service_state);
+    xSemaphoreGive(service_lock);
+    return busy;
+}
+
+bool airdrop_sender_service_status_json(char *out, size_t capacity)
+{
+    if (out == NULL || capacity == 0) {
+        return false;
+    }
+    if (service_lock == NULL) {
+        const int idle = snprintf(out, capacity,
+                                  "{\"enabled\":true,\"state\":\"idle\",\"generation\":0,"
+                                  "\"name\":\"\",\"size\":0,\"sent\":0,\"total\":0,"
+                                  "\"max_bytes\":%u,\"error\":\"\"}\n",
+                                  (unsigned)AIRDROP_SENDER_SERVICE_MAX_FILE_BYTES);
+        return idle > 0 && (size_t)idle < capacity;
+    }
+    xSemaphoreTake(service_lock, portMAX_DELAY);
+    const int written = snprintf(
+        out, capacity,
+        "{\"enabled\":true,\"state\":\"%s\",\"generation\":%u,\"name\":\"%s\","
+        "\"size\":%u,\"sent\":%llu,\"total\":%u,\"max_bytes\":%u,\"error\":\"%s\"}\n",
+        state_name(service_state), (unsigned)generation, staged_name, (unsigned)staged_size,
+        (unsigned long long)sent_bytes, (unsigned)staged_size,
+        (unsigned)AIRDROP_SENDER_SERVICE_MAX_FILE_BYTES, error_code);
+    xSemaphoreGive(service_lock);
+    return written > 0 && (size_t)written < capacity;
+}
+
+#endif

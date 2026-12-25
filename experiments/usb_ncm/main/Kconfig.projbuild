@@ -78,8 +78,19 @@ config BRIDGE_AIRDROP_NETIF
     default n
 
 config BRIDGE_AIRDROP_SENDER
-    bool "Enable experimental Sender task (off for Receiver builds)"
+    bool "Enable web-driven AirDrop Sender (ESP32 -> iPhone)"
     default n
+
+config BRIDGE_BLE_AIRDROP
+    bool "Advertise Apple Continuity AirDrop over BLE to wake an iPhone receiver"
+    default n
+    depends on BRIDGE_AIRDROP_SENDER && BT_ENABLED
+
+config BRIDGE_BLE_AIRDROP_DURATION_MS
+    int "BLE AirDrop wake advertisement duration (ms)"
+    range 1000 120000
+    default 20000
+    depends on BRIDGE_BLE_AIRDROP
 
 config BRIDGE_AIRDROP_NETIF_TX_BATCH
     bool "Transmit queued TCP frames at the start of each AWDL window"

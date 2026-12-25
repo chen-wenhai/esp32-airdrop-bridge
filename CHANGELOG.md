@@ -1,5 +1,18 @@
 # 变更记录
 
+## 2026-12-25 · 同固件双向 AirDrop：网页选择本地文件发送到 iPhone，保留实时接收
+
+- **范围与互斥**：在 USB CDC-NCM 实时接收固件中集成网页驱动的 Sender，同一镜像同时具备接收（`/airdrop-live` + `/api/airdrop-live`）和发送（`/api/airdrop-send/*`）能力。旧的自动发送 `hello.png` 实验任务在 USB 双向构建中不再编译；接收与发送共用 AWDL 射频和内存，按会话半双工互斥：接收消费者在线或上传进行中时拒绝启动发送，发送任务未结束时拒绝新的接收消费者。
+- **网页发送入口**：`status.html` 新增“发送到 iPhone”卡片，支持点击选择或拖放 Windows 本地文件，显示文件名/大小，点击后立即进入“正在寻找 iPhone…”并禁用按钮，依次反馈已发现、连接中、建立安全会话、等待 iPhone 接受、发送中（已送达字节、百分比、进度条、实时速率与计时）、发送完成（100%/再次发送）或失败原因与重试。常见错误映射为未发现 iPhone/接收面板未就绪、连接失败、安全握手失败、等待接受超时、iPhone 拒绝或上传失败。接收按钮增加 `download` 属性，避免长时间等待后失败时 Chrome 跳到原始错误页。
+- **发送后端**：新增 `airdrop_sender_service.c/.h`：浏览器通过 `POST /api/airdrop-send/file` 把所选文件分块写入 PSRAM 中的临时暂存区（最大 4 MiB，不写 Flash、不使用文件系统），`POST /api/airdrop-send/start` 启动发送，`GET /api/airdrop-send/status` 返回 `idle/staging/staged/discovering/peer_found/connecting/tls_handshake/waiting_accept/uploading/complete/failed`、generation、文件名、大小、已发送字节与错误码。上传接口使用异步请求与 8 KiB worker，主 httpd 可继续轮询状态；`max_uri_handlers` 扩为 12 以容纳新增路由。
+- **不复制整包的有界发送**：`airdrop_sender_session_ask_upload_file()` 复用既有 `/Ask` 流程，在 `/Upload` 阶段以 4 KiB 分片直接从暂存区流式写出 CPIO 文件内容（`airdrop_sender_build_cpio_header()` 生成目录/文件/TRAILER 头），不再为整个文件构造第二份 CPIO 副本；进度回调仅统计原始文件字节。TLS 响应等待延长到 45 秒以覆盖用户点“接受”的思考时间；修复 mbedTLS net 关闭后调用方重复 `close(fd)` 的所有权问题，并记录握手失败状态码。
+- **BLE 唤醒与内部 RAM**：发送开始时通过既有 Apple Continuity BLE 广播唤醒 iPhone 接收端。首次双向构建在蓝牙初始化后内部 RAM 仅剩约 12 KiB、最大连续块 7.5 KiB，AWDL 原始发送大量 `ESP_ERR_NO_MEM`，表现为 TCP/TLS 后请求发不出去、iPhone 不弹窗。最终配置让 NimBLE 仅保留 Broadcaster、关闭 GATT/SMP/central/peripheral/observer，NimBLE 主机对象使用 PSRAM，并关闭 BLE controller 的 scan/master/security/DTM 等未用功能与缩小事件池；发送后 20 秒广播窗口到期由 `ble_airdrop.c` 显式 `nimble_port_stop()` + `nimble_port_deinit()` 释放控制器。实测蓝牙初始化期间内部 RAM 约 55 KiB、最大连续块 31 KiB，清理后回到约 86 KiB，日志无 `NO_MEM`。
+- **主机测试**：新增 `tests/test_airdrop_sender_stream.c`，用脚本化传输验证 10,000 B 文件经 `/Ask → /Upload` 分块发送的请求头、TransferID、分块编码、stored dvzip 头、CPIO 内容与原单文件构造逐字节一致、进度单调且总字节正确；CTest **24/24** 通过。
+- **最终产物与实机**：`idf-build-duplex/s3_bridge_usb_ncm.bin` **1,221,632 B / sha256 `3BDF2B5766A899F97E34E38749BDE983CFC6D220A4B94ACE08E98D5DF4BC6ACC`**，经 COM4 烧录并哈希校验（`logs/r7_duplex_final_flash.log`）。
+  - **接收回归（同一最终镜像）**：Chrome 点击“开始实时接收”后真实 iPhone 发送 `IMG_2604.JPG`；`logs/r7_duplex_receive_round3.log` 记录 `AIRDROP-FORWARD-FILE-START name="IMG_2604.JPG" declared=1016681`、`AIRDROP-UPLOAD-ARCHIVE-COMPLETE`、`AIRDROP-FORWARD-UPLOAD-COMPLETE result=ok`、`AIRDROP-UPLOAD-FORWARD-OK mode=forward`、`AIRDROP-LIVE-SEND-END bytes=1016681 chunks=1011`；Chrome 保存 `IMG_2604 (6).JPG` **1,016,681 B / SHA-256 `49A1D3AD3B326F1C9F1854D8DA3EB28F7ACE45AC38A18EDD9CCA38C548829155`**，与源一致，页面显示“接收完成/100%”。
+  - **发送复验（同一最终镜像）**：`logs/r7_duplex_send_round5_final.log` 中网页上传并发送 3,000 B `r7_web_test.bin`：发现 iPhone → TCP → TLS 成功，`SENDER-RESULT ok=1 ask=200 upload=200 transfer=0CA50E46-7CE8-4116-9A9D-A16280AE5AAF`，页面显示“发送完成/100%/iPhone 已确认接收”。广播窗口到期记录 `ble_airdrop: AirDrop BLE cleanup stop=0 deinit=ESP_OK generation=1`，清理后内部 RAM 约 86 KiB。此前一轮精简 BLE 但尚未加入清理的候选上，用户也已确认 iPhone 实际收到网页发送的 `r7_trim.bin`（3,000 B，设备状态 `complete/sent=3000`）。
+  - **稳定性边界**：发送不是每次都一次成功；调试中曾出现两次 `SENDER-RESULT ok=0 error=tls_failed`，重新打开 iPhone 接收面板并重试后成功。接收发现也保留了 AWDL 波动，重试并等待后成功。双向为单文件、单任务、人工接受；未实现发送中取消、断点续传、多接收端选择、Apple 身份/Contacts Only，也未做长时/大文件压力测试。最终镜像两份日志均无 `STORAGE-`、`NO_MEM`、panic、Guru、WDT、ALLOC-FAIL、overflow 或 STALL。
+
 ## 2026-12-25 · 状态页现代化与实时进度：点击即反馈、异步下载 worker、generation 防串状态
 
 - **交互问题与根因**：旧页面只有原始链接和静态文字；点击 `/airdrop-live` 后原生下载请求占用单任务 httpd，页面无法同时轮询状态，因此“点了没变化”。新页面在点击的同步事件中立即切到等待 UI，不再等网络状态回来。

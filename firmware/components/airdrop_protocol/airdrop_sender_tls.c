@@ -2,9 +2,12 @@
 
 #include <string.h>
 
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+
+static const char *TAG = "airdrop_sender_tls";
 
 static bool tls_send_all(void *context, const uint8_t *data, size_t length)
 {
@@ -33,7 +36,9 @@ static int tls_recv_some(void *context, uint8_t *data, size_t length)
     if (!client || !client->initialized || !data || length == 0) {
         return -1;
     }
-    const int64_t deadline = esp_timer_get_time() + 20000000LL;
+    // Allow enough time for the user to accept the iPhone AirDrop prompt
+    // before the Ask response arrives.
+    const int64_t deadline = esp_timer_get_time() + 45000000LL;
     while (esp_timer_get_time() < deadline) {
         const int status = mbedtls_ssl_read(&client->ssl, data, length);
         if (status > 0) {
@@ -88,6 +93,7 @@ bool airdrop_sender_tls_open(airdrop_sender_tls_t *client, int fd, uint32_t time
         }
     }
     if (status != 0) {
+        ESP_LOGE(TAG, "SENDER-TLS handshake failed status=-0x%04X", (unsigned)(-status));
         mbedtls_ssl_free(&client->ssl);
         mbedtls_ssl_config_free(&client->config);
         mbedtls_net_free(&client->net);

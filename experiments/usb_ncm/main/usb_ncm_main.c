@@ -18,6 +18,9 @@
 #if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
 #include "airdrop_forward.h"
 #endif
+#if CONFIG_BRIDGE_AIRDROP_SENDER
+#include "airdrop_sender_service.h"
+#endif
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -85,6 +88,12 @@ static bool airdrop_live_open(void *context, bridge_http_airdrop_info_t *info)
     if (info == NULL) {
         return false;
     }
+#if CONFIG_BRIDGE_AIRDROP_SENDER
+    if (airdrop_sender_service_busy()) {
+        ESP_LOGW(TAG, "AIRDROP-LIVE-OPEN rejected: sender busy");
+        return false;
+    }
+#endif
     airdrop_forward_file_info_t file;
     memset(&file, 0, sizeof(file));
     if (!airdrop_forward_http_open(&file)) {
@@ -238,6 +247,9 @@ void app_main(void)
     ESP_ERROR_CHECK(tinyusb_net_init(&ncm_config));
 #if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
     ESP_ERROR_CHECK(airdrop_forward_init() ? ESP_OK : ESP_ERR_NO_MEM);
+#if CONFIG_BRIDGE_AIRDROP_SENDER
+    ESP_ERROR_CHECK(airdrop_sender_service_init() ? ESP_OK : ESP_ERR_NO_MEM);
+#endif
     ESP_ERROR_CHECK(bridge_http_server_start_with_providers(NULL, NULL, &airdrop_live));
 #else
     ESP_ERROR_CHECK(bridge_http_server_start_with_airdrop(NULL, &airdrop_downloads));
@@ -284,6 +296,11 @@ void app_main(void)
                   BRIDGE_HTTP_AIRDROP_PATH,
 #endif
              (unsigned)wifi_channel, (unsigned)CONFIG_BRIDGE_AIRDROP_PORT);
+#if CONFIG_BRIDGE_AIRDROP_SENDER
+    ESP_LOGI(TAG, "AirDrop Sender ready: web-driven, BLE wake=%u ms, PSRAM staging max=%u B",
+             (unsigned)CONFIG_BRIDGE_BLE_AIRDROP_DURATION_MS,
+             (unsigned)AIRDROP_SENDER_SERVICE_MAX_FILE_BYTES);
+#endif
 #endif
 
     while (true) {
@@ -319,11 +336,14 @@ void app_main(void)
                  (unsigned long)netif_counts.neighbors_refreshed,
                  (unsigned long)netif_counts.neighbor_failed);
 #endif
-        ESP_LOGI(TAG, "heap=%u B min_heap=%u B largest_internal_block=%u B",
+        ESP_LOGI(TAG, "heap=%u B min_heap=%u B largest_internal_block=%u B "
+                      "internal_free=%u B internal_min=%u B",
                  (unsigned)esp_get_free_heap_size(),
                  (unsigned)esp_get_minimum_free_heap_size(),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL |
-                                                            MALLOC_CAP_8BIT));
+                                                            MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 #if CONFIG_SPIRAM
         ESP_LOGI(TAG, "psram total=%u B free=%u B largest=%u B",
                  (unsigned)heap_caps_get_total_size(MALLOC_CAP_SPIRAM),

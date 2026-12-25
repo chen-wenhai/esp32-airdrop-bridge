@@ -187,6 +187,45 @@
     .legacy p { margin: 7px 0; color: #536b7c; font-size: 12.5px; word-break: break-all; }
     .legacy a { color: #0b766f; font-weight: 700; }
     .legacy small { color: #728796; font-size: 11px; word-break: break-all; }
+    .btn-primary:disabled, .btn-primary.is-blocked { opacity: .55; cursor: not-allowed; transform: none; filter: none; box-shadow: 0 10px 18px -16px rgba(30, 58, 82, .5); }
+    .send-card { margin-top: 18px; padding: 26px 28px 24px; }
+    .send-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+    .send-head .section-heading { margin-bottom: 0; }
+    .send-grid { display: grid; grid-template-columns: minmax(0, 1.06fr) minmax(0, .94fr); gap: 22px; align-items: stretch; }
+    .send-compose { min-width: 0; display: flex; flex-direction: column; }
+    .file-picker {
+      display: flex; align-items: center; gap: 14px; width: 100%; padding: 18px 18px; cursor: pointer;
+      border-radius: 18px; border: 1.5px dashed rgba(14, 116, 144, .34);
+      background: linear-gradient(145deg, rgba(240, 251, 250, .82), rgba(241, 248, 255, .82));
+      transition: .18s ease; min-width: 0;
+    }
+    .file-picker:hover, .file-picker.dragover { border-color: rgba(14, 116, 144, .72); background: linear-gradient(145deg, #effcf9, #e8f4ff); box-shadow: 0 10px 24px -20px rgba(14, 116, 144, .55); }
+    .file-picker.is-disabled { opacity: .55; cursor: not-allowed; pointer-events: none; }
+    .file-picker-icon { width: 42px; height: 42px; flex: 0 0 42px; display: grid; place-items: center; border-radius: 13px; color: #fff; background: linear-gradient(140deg, #0f766e, #0284c7); box-shadow: 0 10px 20px -12px rgba(8, 145, 178, .7); }
+    .file-picker-icon svg { width: 22px; height: 22px; }
+    .file-picker-text { min-width: 0; }
+    .file-picker-text strong { display: block; color: #163b4c; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .file-picker-text small { display: block; margin-top: 4px; color: #6b8392; font-size: 11.5px; line-height: 1.5; }
+    .send-actions { margin-top: 16px; }
+    .send-btn { min-height: 48px; padding: 0 21px; font-size: 14px; }
+    .send-note { margin: 14px 0 0; color: #617889; font-size: 12px; line-height: 1.65; }
+    .send-note b { color: #1e4758; }
+    .send-status-panel { min-width: 0; padding: 20px 20px 18px; border-radius: 19px; border: 1px solid rgba(213, 226, 233, .9); background: linear-gradient(160deg, rgba(242, 251, 250, .72), rgba(244, 249, 255, .66)); display: flex; flex-direction: column; align-items: center; }
+    .send-orb { width: 74px; height: 74px; display: grid; place-items: center; border-radius: 50%; color: #0f766e; background: linear-gradient(145deg, #ffffff, #e9fbfa); border: 1px solid rgba(13, 148, 136, .2); box-shadow: 0 16px 28px -18px rgba(13, 148, 136, .55), inset 0 1px 0 #fff; transition: .25s ease; }
+    .send-orb svg { width: 31px; height: 31px; }
+    .send-orb[data-phase="staging"], .send-orb[data-phase="discovering"], .send-orb[data-phase="waiting_accept"] { color: #0369a1; background: linear-gradient(145deg, #f7fdff, #e0f3ff); border-color: rgba(14, 165, 233, .26); animation: sendPulse 1.7s ease-in-out infinite; }
+    .send-orb[data-phase="uploading"], .send-orb[data-phase="peer_found"], .send-orb[data-phase="connecting"], .send-orb[data-phase="tls_handshake"] { color: #047857; background: linear-gradient(145deg, #f5fff9, #dffbed); border-color: rgba(16, 185, 129, .3); animation: sendPulse 1.25s ease-in-out infinite; }
+    .send-orb[data-phase="complete"] { color: #fff; background: linear-gradient(140deg, #10b981, #059669); border-color: transparent; box-shadow: 0 16px 30px -14px rgba(5, 150, 105, .65); }
+    .send-orb[data-phase="failed"] { color: #b45309; background: linear-gradient(145deg, #fffdf7, #fff2d8); border-color: rgba(245, 158, 11, .32); }
+    .send-status-copy { text-align: center; margin-top: 12px; min-height: 66px; }
+    .send-status-copy h3 { margin: 0; color: #173746; font-size: 17px; font-weight: 780; letter-spacing: -.02em; }
+    .send-status-copy p { margin: 6px auto 0; max-width: 390px; color: #617889; font-size: 12px; line-height: 1.65; }
+    .send-progress { width: 100%; margin-top: 14px; }
+    .send-progress .percent { font-size: 16px; }
+    .send-progress .progress-track { margin: 10px 0 9px; }
+    .send-progress .metrics span { font-size: 10px; }
+    .send-progress .metrics b { font-size: 11px; }
+    @keyframes sendPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
     .toast { position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 16px); padding: 10px 15px; max-width: min(90vw, 480px); border-radius: 12px; background: #102b3b; color: #fff; font-size: 12.5px; box-shadow: 0 16px 30px -12px rgba(10, 30, 44, .6); opacity: 0; pointer-events: none; transition: .22s ease; z-index: 5; }
     .toast.show { transform: translate(-50%, 0); opacity: 1; }
     .page-footer { display: flex; justify-content: center; align-items: center; gap: 8px; margin-top: 24px; color: #8193a0; font-size: 11.5px; text-align: center; }
@@ -199,6 +238,7 @@
       .hero-copy { border-right: 0; border-bottom: 1px solid rgba(219, 230, 236, .8); padding: 30px 26px 26px; }
       .telemetry { padding: 24px 26px; }
       .grid { grid-template-columns: 1fr; }
+      .send-grid { grid-template-columns: 1fr; }
     }
     @media (max-width: 560px) {
       .shell { width: min(100% - 24px, 1100px); padding-top: 16px; }
@@ -219,6 +259,11 @@
       .metrics { gap: 4px; }
       .metrics b { font-size: 10.5px; }
       .device-card, .tips-card { padding: 20px; }
+      .send-card { padding: 20px; }
+      .send-head { align-items: flex-start; }
+      .send-actions { align-items: stretch; }
+      .send-btn { width: 100%; }
+      .send-status-panel { padding: 18px 16px 16px; }
       .state-visual { padding: 15px 0 10px; }
       .radar { width: 116px; height: 116px; }
       .radar-core { width: 68px; height: 68px; }
@@ -239,7 +284,7 @@
         </div>
         <div>
           <strong>S3 AirDrop Bridge</strong>
-          <span>ESP32-S3 · 本地实时中转</span>
+          <span>ESP32-S3 · 双向本地实时中转</span>
         </div>
       </div>
       <div class="pill" id="connPill"><span class="dot"></span><span id="connText">正在检查设备…</span></div>
@@ -262,7 +307,7 @@
           </ol>
 
           <div class="cta-row">
-            <a class="btn-primary" id="receiveBtn" href="/airdrop-live" role="button">
+            <a class="btn-primary" id="receiveBtn" href="/airdrop-live" download role="button">
               <span class="btn-icon" id="btnIcon" aria-hidden="true"></span>
               <span id="btnLabel">开始实时接收</span>
             </a>
@@ -311,6 +356,60 @@
         </div>
       </section>
 
+      <section class="card send-card" aria-labelledby="sendTitle">
+        <div class="send-head">
+          <div class="section-heading">
+            <span class="icon-badge" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7.5 8.5 4.5-4.5 4.5 4.5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></span>
+            <h2 id="sendTitle">发送到 iPhone</h2>
+          </div>
+          <span class="state-chip" id="sendChip">等待选择</span>
+        </div>
+        <div class="send-grid">
+          <div class="send-compose">
+            <label class="file-picker" id="filePicker" for="fileInput">
+              <span class="file-picker-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V5"/><path d="m8 9 4-4 4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></span>
+              <span class="file-picker-text">
+                <strong id="filePickTitle">选择 Windows 本地文件</strong>
+                <small id="filePickHint">点击选择或拖放文件到这里 · 最大 4 MB</small>
+              </span>
+              <input id="fileInput" type="file" hidden>
+            </label>
+            <div class="cta-row send-actions">
+              <button class="btn-primary send-btn" id="sendBtn" type="button" disabled>
+                <span class="btn-icon" id="sendBtnIcon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7.5 8.5 4.5-4.5 4.5 4.5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></span>
+                <span id="sendBtnLabel">发送到 iPhone</span>
+              </button>
+              <span class="secure-note">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+                仅临时暂存在 PSRAM，不写入 Flash
+              </span>
+            </div>
+            <p class="send-note"><b>iPhone 端准备：</b>解锁并保持亮屏，在控制中心把隔空投送设为“所有人（10 分钟）”，停留在接收面板并关闭分享表单。点击发送后，在 iPhone 弹出的提示中点击“接受”。</p>
+          </div>
+          <div class="send-status-panel">
+            <div class="send-orb" id="sendOrb" data-phase="idle" aria-hidden="true"></div>
+            <div class="send-status-copy" aria-live="polite" aria-atomic="true">
+              <h3 id="sendStateTitle">准备发送</h3>
+              <p id="sendStateDesc">先选择文件，再点击“发送到 iPhone”。</p>
+            </div>
+            <div class="wait-timer" id="sendTimer" hidden><span class="mini-spinner" aria-hidden="true"></span><span id="sendTimerText">已等待 00:00</span></div>
+            <div class="progress-wrap send-progress" id="sendProgressWrap" hidden>
+              <div class="file-row">
+                <div class="file-badge" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></svg></div>
+                <div class="file-text"><strong id="sendFileName">等待选择文件</strong><small id="sendFileMeta">发送到 iPhone</small></div>
+                <span class="percent" id="sendPercent">0%</span>
+              </div>
+              <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="sendProgressTrack"><div class="progress-bar" id="sendProgressBar"></div></div>
+              <div class="metrics">
+                <div><span id="sendSentLabel">已送达</span><b id="sendSent">0 B</b></div>
+                <div><span>文件大小</span><b id="sendTotal">—</b></div>
+                <div><span>实时速率</span><b id="sendSpeed">—</b></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section class="grid" aria-label="设备信息与使用提示">
         <div class="card device-card">
           <div class="section-heading">
@@ -328,7 +427,7 @@
           </div>
           <div class="project-note">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4.6 2.9 8.2 7 10 4.1-1.8 7-5.4 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg>
-            <span>固定 32 KiB 中继缓冲 · 原始文件不存入 ESP32 · 断线后可重新接收</span>
+            <span>接收使用固定 32 KiB 中继 · 发送文件仅临时暂存 PSRAM · 均不写入 Flash</span>
           </div>
         </div>
 
@@ -358,7 +457,7 @@
 
     <footer class="page-footer">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4.6 2.9 8.2 7 10 4.1-1.8 7-5.4 7-10V6l-7-3Z"/></svg>
-      <span>ESP32-S3 AirDrop Bridge · 离线本地传输 · 无云端中转</span>
+      <span>ESP32-S3 AirDrop Bridge · 双向离线本地传输 · 无云端中转</span>
     </footer>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -478,8 +577,10 @@
         $('btnLabel').textContent = meta.btn;
         $('btnIcon').innerHTML = active ? SPINNER : DOWNLOAD_ICON;
         const btn = $('receiveBtn');
+        const blockedBySend = sendActive();
         btn.classList.toggle('is-busy', active);
-        btn.setAttribute('aria-disabled', active ? 'true' : 'false');
+        btn.classList.toggle('is-blocked', blockedBySend && !active);
+        btn.setAttribute('aria-disabled', active || blockedBySend ? 'true' : 'false');
 
         const size = Number(status.size || 0);
         const delivered = Number(status.delivered || 0);
@@ -609,8 +710,9 @@
       }
 
       $('receiveBtn').addEventListener('click', event => {
-        if (busy() || view.requested) {
+        if (busy() || view.requested || sendActive()) {
           event.preventDefault();
+          if (sendActive()) toast('发送任务进行中，请等待完成后再接收');
           return;
         }
         // Update the visible state synchronously before the native download
@@ -659,6 +761,404 @@
           setTimeout(pollLive, delay);
         }
       }
+
+      const SEND_BUSY = new Set(['staging', 'discovering', 'peer_found', 'connecting', 'tls_handshake', 'waiting_accept', 'uploading']);
+      const SEND_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7.5 8.5 4.5-4.5 4.5 4.5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>';
+      const SEND_ICONS = {
+        idle: SEND_ICON,
+        selected: SEND_ICON,
+        staging: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7.5 8.5 4.5-4.5 4.5 4.5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>',
+        discovering: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18h.01"/><path d="M8.5 14.5a5 5 0 0 1 7 0"/><path d="M5.5 11.5a9.2 9.2 0 0 1 13 0"/><path d="M2.5 8.5a13.4 13.4 0 0 1 19 0"/></svg>',
+        peer_found: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7h8"/><path d="M8 17h8"/><path d="M7 7v10"/><path d="M17 7v10"/><path d="M5 10h2v4H5z"/><path d="M17 10h2v4h-2z"/></svg>',
+        connecting: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7h8"/><path d="M8 17h8"/><path d="M7 7v10"/><path d="M17 7v10"/><path d="M5 10h2v4H5z"/><path d="M17 10h2v4h-2z"/></svg>',
+        tls_handshake: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
+        waiting_accept: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="3" width="12" height="18" rx="2.5"/><path d="M10 18h4"/><path d="M12 7v4"/><path d="M12 14h.01"/></svg>',
+        uploading: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7.5 8.5 4.5-4.5 4.5 4.5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>',
+        complete: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+        failed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5"/><path d="M12 17h.01"/><path d="M10.3 3.7 2.5 17.2A2 2 0 0 0 4.2 20h15.6a2 2 0 0 0 1.7-2.8L13.7 3.7a2 2 0 0 0-3.4 0Z"/></svg>'
+      };
+      const send = {
+        phase: 'idle', localFile: null, backendReady: false, remoteName: '', remoteSize: 0,
+        uploadPercent: 0, uploadedBytes: 0, maxBytes: 4 * 1024 * 1024, error: '', localError: '',
+        ignoreRemoteTerminal: false, startedAt: 0, speed: null, lastSample: null, last: null,
+        polling: false, xhr: null, requestErrors: 0
+      };
+
+      function sendActive() { return SEND_BUSY.has(send.phase); }
+      function sendErrorText(code) {
+        switch (code) {
+          case 'peer_timeout': return '未发现可接收的 iPhone。请确认已解锁亮屏、隔空投送设为“所有人（10 分钟）”，并停留在接收面板后重试。';
+          case 'tcp_failed': return '已发现 iPhone，但建立连接失败，请重试。';
+          case 'tls_failed': return '与 iPhone 建立安全连接失败，请重试。';
+          case 'accept_timeout': return '等待 iPhone 接受超时。请确认已解锁亮屏并停留在接收面板后重试。';
+          case 'ask_rejected': return 'iPhone 拒绝了这次发送，或接收端未处于可接受状态。';
+          case 'upload_no_response': return 'iPhone 未确认接收完成，请重试。';
+          case 'upload_failed': return 'iPhone 报告接收失败，请重试。';
+          case 'connection_lost': return '与 iPhone 的连接中断，请重试。';
+          case 'file_too_large': return `文件超过发送上限 ${formatBytes(send.maxBytes)}。`;
+          case 'no_memory': return '板卡 PSRAM 空间不足，无法暂存该文件。';
+          case 'sender_busy': case 'busy_or_no_file': return '已有发送任务正在进行，或文件尚未准备好。';
+          case 'upload_interrupted': case 'upload_timeout': case 'stage_write_failed': case 'stage_finish_failed': return '文件上传到板卡失败，请重试。';
+          default: return '发送失败，请检查 iPhone 状态后重试。';
+        }
+      }
+      function sendDisplayName() {
+        if (send.localFile && !send.backendReady) return send.localFile.name;
+        return send.remoteName || (send.localFile ? send.localFile.name : '');
+      }
+      function sendDisplaySize() {
+        if (send.localFile && !send.backendReady) return send.localFile.size;
+        return Number(send.remoteSize || (send.localFile ? send.localFile.size : 0) || 0);
+      }
+      function sendCanStart() {
+        return !sendActive() && !busy() && !view.requested && ((send.localFile && !send.backendReady) || send.backendReady);
+      }
+      function sendMeta(phase) {
+        const name = sendDisplayName();
+        const total = sendDisplaySize();
+        switch (phase) {
+          case 'selected': return { chip: '已选择', chipClass: 'busy', title: '准备发送到 iPhone', desc: `已选择 ${formatBytes(total)} 的文件，点击下方按钮开始发送。`, btn: '发送到 iPhone' };
+          case 'staging': return { chip: '准备中', chipClass: 'busy', title: '正在准备文件…', desc: '把文件临时放入板卡 PSRAM，不会写入 Flash。', btn: '正在准备文件…' };
+          case 'discovering': return { chip: '正在寻找', chipClass: 'busy', title: '正在寻找 iPhone…', desc: '请保持 iPhone 解锁亮屏并停留在隔空投送接收面板。', btn: '正在寻找 iPhone…' };
+          case 'peer_found': return { chip: '已发现', chipClass: 'busy', title: '已发现 iPhone', desc: '正在准备与接收端建立连接。', btn: '正在准备连接…' };
+          case 'connecting': return { chip: '连接中', chipClass: 'busy', title: '正在连接 iPhone…', desc: '正在通过 AWDL 建立本地连接，请保持亮屏。', btn: '正在连接…' };
+          case 'tls_handshake': return { chip: '连接中', chipClass: 'busy', title: '正在建立安全会话…', desc: '与 iPhone 协商加密连接，马上会显示接收提示。', btn: '正在建立连接…' };
+          case 'waiting_accept': return { chip: '等待接受', chipClass: 'busy', title: '等待 iPhone 接受…', desc: '请在 iPhone 的隔空投送弹窗中点击“接受”。', btn: '等待 iPhone 接受…' };
+          case 'uploading': return { chip: '发送中', chipClass: 'stream', title: '正在发送到 iPhone', desc: '文件正通过 AWDL 发往 iPhone，请保持亮屏并停留在接收界面。', btn: '正在发送…' };
+          case 'complete': return { chip: '已发送', chipClass: 'done', title: '发送完成', desc: `iPhone 已确认接收 ${name || '文件'}（${formatBytes(total)}）。`, btn: '再次发送' };
+          case 'failed': return { chip: '发送失败', chipClass: 'err', title: '未能发送', desc: send.localError || sendErrorText(send.error), btn: '重试发送' };
+          default: return { chip: '等待选择', chipClass: '', title: '准备发送', desc: '先选择文件，再点击“发送到 iPhone”。', btn: '发送到 iPhone' };
+        }
+      }
+
+      function renderSend() {
+        const phase = send.phase;
+        const meta = sendMeta(phase);
+        const active = sendActive();
+        const receiveActive = busy() || view.requested;
+        const name = sendDisplayName();
+        const total = sendDisplaySize();
+        const status = send.last || {};
+        const sent = Number(status.sent || 0);
+        $('sendChip').textContent = meta.chip;
+        $('sendChip').className = `state-chip ${meta.chipClass}`.trim();
+        $('sendOrb').dataset.phase = phase;
+        $('sendOrb').innerHTML = SEND_ICONS[phase] || SEND_ICONS.idle;
+        $('sendStateTitle').textContent = meta.title;
+        $('sendStateDesc').textContent = meta.desc;
+        $('sendBtnLabel').textContent = meta.btn;
+        $('sendBtnIcon').innerHTML = active ? SPINNER : SEND_ICON;
+        const sendBtn = $('sendBtn');
+        sendBtn.classList.toggle('is-busy', active);
+        sendBtn.disabled = !sendCanStart();
+        sendBtn.setAttribute('aria-disabled', sendBtn.disabled ? 'true' : 'false');
+        const pickerDisabled = active || receiveActive;
+        $('filePicker').classList.toggle('is-disabled', pickerDisabled);
+        $('fileInput').disabled = pickerDisabled;
+        $('filePickTitle').textContent = name || '选择 Windows 本地文件';
+        $('filePickHint').textContent = name ? `${formatBytes(total)} · 点击可重新选择文件` : `点击选择或拖放文件到这里 · 最大 ${formatBytes(send.maxBytes)}`;
+        const hasProgress = Boolean(name) && phase !== 'idle';
+        $('sendProgressWrap').hidden = !hasProgress;
+        if (hasProgress) {
+          let percent = 0;
+          let sentValue = 0;
+          let speedText = '—';
+          if (phase === 'staging') {
+            percent = Math.max(0, Math.min(100, send.uploadPercent || 0));
+            sentValue = send.uploadedBytes || 0;
+            speedText = '上传中';
+          } else if (phase === 'uploading') {
+            sentValue = sent;
+            percent = total > 0 ? Math.floor(Math.max(0, Math.min(1, sent / total)) * 100) : 0;
+            if (percent >= 100) percent = 99;
+            speedText = formatRate(send.speed);
+          } else if (phase === 'complete') {
+            percent = 100;
+            sentValue = total;
+            speedText = '已完成';
+          } else if (phase === 'failed') {
+            sentValue = sent;
+            percent = total > 0 ? Math.floor(Math.max(0, Math.min(1, sent / total)) * 100) : 0;
+            speedText = '—';
+          }
+          $('sendFileName').textContent = name || '正在准备文件…';
+          $('sendFileMeta').textContent = phase === 'complete' ? `已发送到 iPhone · ${formatBytes(total)}` : phase === 'staging' ? '正在上传到板卡 · PSRAM 暂存' : phase === 'failed' ? '发送未完成' : '发送到 iPhone · 经 AWDL/TLS';
+          $('sendPercent').textContent = `${percent}%`;
+          $('sendProgressBar').style.width = `${percent}%`;
+          $('sendProgressBar').classList.toggle('busy', phase === 'staging' || phase === 'uploading');
+          $('sendProgressTrack').setAttribute('aria-valuenow', String(percent));
+          $('sendSentLabel').textContent = phase === 'staging' ? '已上传到板卡' : '已送达';
+          $('sendSent').textContent = formatBytes(Math.max(0, sentValue));
+          $('sendTotal').textContent = total > 0 ? formatBytes(total) : '—';
+          $('sendSpeed').textContent = speedText;
+        }
+        $('sendTimer').hidden = !active;
+        if (active) {
+          const elapsed = send.startedAt ? Date.now() - send.startedAt : 0;
+          $('sendTimerText').textContent = (phase === 'staging' ? '正在准备 ' : phase === 'uploading' ? '本次已用 ' : '已等待 ') + formatDuration(elapsed);
+        }
+      }
+
+      function tickSendTimer() {
+        if (!sendActive()) return;
+        const elapsed = send.startedAt ? Date.now() - send.startedAt : 0;
+        $('sendTimerText').textContent = (send.phase === 'staging' ? '正在准备 ' : send.phase === 'uploading' ? '本次已用 ' : '已等待 ') + formatDuration(elapsed);
+      }
+      setInterval(tickSendTimer, 500);
+
+      function adoptSendStatus(status) {
+        if (!status || !status.enabled) return;
+        send.last = status;
+        if (Number(status.max_bytes) > 0) send.maxBytes = Number(status.max_bytes);
+        const state = status.state;
+        const activeStates = ['discovering', 'peer_found', 'connecting', 'tls_handshake', 'waiting_accept', 'uploading'];
+        if (send.phase === 'staging' && send.xhr) return;
+        if (send.phase === 'selected' && send.localFile && !send.backendReady) return;
+        if (send.ignoreRemoteTerminal && !activeStates.includes(state) && state !== 'staging') return;
+        if (['staged', 'complete', 'failed'].includes(state) && Number(status.size) > 0) {
+          send.backendReady = true;
+          send.remoteName = status.name || send.remoteName;
+          send.remoteSize = Number(status.size || 0);
+        }
+        if (state === 'staging' && !send.localFile) {
+          send.phase = 'staging';
+          send.startedAt = send.startedAt || Date.now();
+          send.uploadPercent = 0;
+        } else if (state === 'staged') {
+          if (!sendActive()) {
+            send.phase = 'selected';
+            send.startedAt = 0;
+            send.speed = null;
+            send.lastSample = null;
+          }
+        } else if (activeStates.includes(state)) {
+          if (send.phase !== state && send.phase !== 'staging') {
+            send.speed = state === 'uploading' ? send.speed : null;
+            send.lastSample = null;
+          }
+          send.phase = state;
+          send.startedAt = send.startedAt || Date.now();
+          send.localError = '';
+          if (state === 'uploading') {
+            const now = Date.now();
+            const sent = Number(status.sent || 0);
+            if (send.lastSample) {
+              const dt = now - send.lastSample.t;
+              if (dt >= 420) {
+                const instant = Math.max(0, (sent - send.lastSample.sent) * 1000 / dt);
+                send.speed = send.speed === null ? instant : send.speed * 0.62 + instant * 0.38;
+                send.lastSample = { t: now, sent };
+              }
+            } else {
+              send.lastSample = { t: now, sent };
+            }
+          }
+        } else if (state === 'complete') {
+          send.phase = 'complete';
+          send.startedAt = 0;
+          send.speed = null;
+          send.lastSample = null;
+          send.error = '';
+          send.localError = '';
+        } else if (state === 'failed') {
+          send.phase = 'failed';
+          send.startedAt = 0;
+          send.speed = null;
+          send.lastSample = null;
+          send.error = status.error || '';
+          send.localError = '';
+        } else if (state === 'idle' && !send.localFile) {
+          send.phase = 'idle';
+          send.backendReady = false;
+          send.remoteName = '';
+          send.remoteSize = 0;
+          send.startedAt = 0;
+          send.speed = null;
+        }
+      }
+
+      async function pollSend() {
+        if (send.polling) return;
+        send.polling = true;
+        let delay = sendActive() || send.phase === 'staging' ? 350 : 1200;
+        try {
+          const response = await fetch('/api/airdrop-send/status', { cache: 'no-store', signal: AbortSignal.timeout(2800) });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const status = await response.json();
+          send.requestErrors = 0;
+          adoptSendStatus(status);
+          renderSend();
+        } catch (error) {
+          send.requestErrors++;
+          if (sendActive() && send.phase !== 'staging' && send.requestErrors >= 3) {
+            send.phase = 'failed';
+            send.localError = '无法读取发送进度，请检查 USB 连接后重试。';
+            send.startedAt = 0;
+            send.speed = null;
+            renderSend();
+          }
+          delay = 800;
+        } finally {
+          send.polling = false;
+          setTimeout(pollSend, delay);
+        }
+      }
+
+      function chooseSendFile(file) {
+        if (!file || sendActive()) return;
+        if (busy() || view.requested) {
+          toast('接收任务进行中，请等待完成后再选择发送文件');
+          return;
+        }
+        if (file.size === 0) {
+          toast('请选择非空文件');
+          return;
+        }
+        if (file.size > send.maxBytes) {
+          toast(`文件超过发送上限 ${formatBytes(send.maxBytes)}`);
+          return;
+        }
+        send.localFile = file;
+        send.phase = 'selected';
+        send.backendReady = false;
+        send.remoteName = '';
+        send.remoteSize = 0;
+        send.uploadPercent = 0;
+        send.uploadedBytes = 0;
+        send.error = '';
+        send.localError = '';
+        send.ignoreRemoteTerminal = true;
+        send.startedAt = 0;
+        send.speed = null;
+        send.lastSample = null;
+        renderSend();
+      }
+
+      async function startBackendSend() {
+        send.phase = 'discovering';
+        send.startedAt = Date.now();
+        send.speed = null;
+        send.lastSample = null;
+        send.error = '';
+        send.localError = '';
+        send.requestErrors = 0;
+        renderSend();
+        try {
+          const response = await fetch('/api/airdrop-send/start', { method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(5000) });
+          let data = null;
+          try { data = await response.json(); } catch {}
+          if (!response.ok || !data || !data.ok) {
+            send.phase = 'failed';
+            send.localError = response.status === 409 ? '发送任务未启动：可能正在接收文件或已有发送任务。' : '发送任务启动失败，请重试。';
+            send.startedAt = 0;
+            renderSend();
+            return;
+          }
+          setTimeout(pollSend, 60);
+        } catch (error) {
+          send.phase = 'failed';
+          send.localError = '发送任务启动失败，请检查 USB 连接后重试。';
+          send.startedAt = 0;
+          renderSend();
+        }
+      }
+
+      function uploadAndStart() {
+        const file = send.localFile;
+        if (!file || sendActive()) return;
+        if (busy() || view.requested) {
+          toast('请先结束接收任务再发送文件');
+          return;
+        }
+        if (file.size === 0 || file.size > send.maxBytes) {
+          toast(file.size === 0 ? '请选择非空文件' : `文件超过发送上限 ${formatBytes(send.maxBytes)}`);
+          return;
+        }
+        send.phase = 'staging';
+        send.uploadPercent = 0;
+        send.uploadedBytes = 0;
+        send.backendReady = false;
+        send.ignoreRemoteTerminal = false;
+        send.error = '';
+        send.localError = '';
+        send.startedAt = Date.now();
+        send.speed = null;
+        send.lastSample = null;
+        send.requestErrors = 0;
+        renderSend();
+        const xhr = new XMLHttpRequest();
+        send.xhr = xhr;
+        const uploadFailed = message => {
+          send.xhr = null;
+          send.phase = 'failed';
+          send.localError = message;
+          send.ignoreRemoteTerminal = true;
+          send.startedAt = 0;
+          send.speed = null;
+          renderSend();
+        };
+        xhr.open('POST', '/api/airdrop-send/file', true);
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
+        xhr.upload.onprogress = event => {
+          if (event.lengthComputable && event.total > 0) {
+            send.uploadPercent = Math.max(0, Math.min(100, Math.floor(event.loaded * 100 / event.total)));
+            send.uploadedBytes = event.loaded;
+            renderSend();
+          }
+        };
+        xhr.onerror = () => uploadFailed('文件上传到板卡失败，请检查 USB 连接后重试。');
+        xhr.onabort = () => uploadFailed('文件上传到板卡已中止，请重试。');
+        xhr.onload = async () => {
+          send.xhr = null;
+          let data = null;
+          try { data = JSON.parse(xhr.responseText || '{}'); } catch {}
+          if (xhr.status !== 200 || !data || !data.ok) {
+            const message = xhr.status === 413 ? `文件超过发送上限 ${formatBytes(send.maxBytes)}。` : xhr.status === 409 ? '已有发送任务或文件上传正在进行，请稍后重试。' : '文件上传到板卡失败，请重试。';
+            uploadFailed(message);
+            return;
+          }
+          send.uploadPercent = 100;
+          send.uploadedBytes = file.size;
+          send.backendReady = true;
+          send.remoteName = file.name;
+          send.remoteSize = file.size;
+          send.ignoreRemoteTerminal = false;
+          await startBackendSend();
+        };
+        xhr.send(file);
+      }
+
+      $('fileInput').addEventListener('change', event => {
+        const file = event.target.files && event.target.files[0];
+        event.target.value = '';
+        chooseSendFile(file);
+      });
+      ['dragenter', 'dragover'].forEach(type => $('filePicker').addEventListener(type, event => {
+        event.preventDefault();
+        if (!sendActive() && !busy()) $('filePicker').classList.add('dragover');
+      }));
+      ['dragleave', 'drop'].forEach(type => $('filePicker').addEventListener(type, event => {
+        event.preventDefault();
+        $('filePicker').classList.remove('dragover');
+      }));
+      $('filePicker').addEventListener('drop', event => {
+        const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+        chooseSendFile(file);
+      });
+      $('sendBtn').addEventListener('click', () => {
+        if (sendActive() || busy() || view.requested) {
+          if (busy() || view.requested) toast('接收任务进行中，请等待完成后再发送');
+          return;
+        }
+        if (send.backendReady) {
+          startBackendSend();
+        } else if (send.localFile) {
+          uploadAndStart();
+        } else {
+          toast('请先选择要发送的文件');
+        }
+      });
 
       function formatMaybeBytes(bytes) {
         if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
@@ -710,13 +1210,16 @@
       $('refreshBtn').addEventListener('click', () => {
         refreshDevice();
         pollLive();
+        pollSend();
         checkLegacy();
       });
 
       render();
+      renderSend();
       refreshDevice();
       checkLegacy();
       pollLive();
+      pollSend();
       setInterval(() => {
         if (!document.hidden) refreshDevice();
       }, 8000);

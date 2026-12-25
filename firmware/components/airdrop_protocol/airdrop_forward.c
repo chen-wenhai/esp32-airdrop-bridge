@@ -555,3 +555,15 @@ bool airdrop_forward_status_json(char *out, size_t capacity)
         consumer_attached ? "true" : "false");
     return length > 0 && (size_t)length < capacity;
 }
+
+bool airdrop_forward_busy(void)
+{
+    if (!forward.initialized) {
+        return false;
+    }
+    forward_lock();
+    const bool busy = forward.upload_active || forward.consumer_attached ||
+                      relay_is_active(forward.relay.state);
+    forward_unlock();
+    return busy;
+}

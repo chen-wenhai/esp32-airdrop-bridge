@@ -97,6 +97,13 @@ size_t airdrop_sender_build_single_file_cpio(uint8_t *output, size_t capacity,
                                              const char *file_name, const uint8_t *data,
                                              size_t data_bytes);
 
+// Builds one ODC CPIO entry header plus its NUL-terminated name. The file data
+// (if any) follows separately, which lets the Sender stream a file from RAM
+// without building a second full-size archive copy. Returns 0 on invalid
+// arguments or insufficient capacity.
+size_t airdrop_sender_build_cpio_header(uint8_t *output, size_t capacity, const char *name,
+                                        unsigned mode, size_t data_bytes, unsigned inode);
+
 // Parses an HTTP status line ("HTTP/1.1 200 OK...") and returns the status code,
 // or 0 when no valid status line is present.
 unsigned airdrop_sender_parse_http_status(const uint8_t *response, size_t length);

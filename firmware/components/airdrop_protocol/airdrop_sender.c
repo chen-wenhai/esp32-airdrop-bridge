@@ -413,10 +413,12 @@ size_t airdrop_sender_wrap_dvzip_stored(uint8_t *output, size_t capacity,
     return 4 + payload_bytes;
 }
 
-static size_t append_odc_entry(uint8_t *output, size_t capacity, size_t position,
-                               const char *name, unsigned mode, const uint8_t *data,
-                               size_t data_bytes, unsigned inode)
+size_t airdrop_sender_build_cpio_header(uint8_t *output, size_t capacity, const char *name,
+                                        unsigned mode, size_t data_bytes, unsigned inode)
 {
+    if (!output || !name || name[0] == '\0') {
+        return 0;
+    }
     const size_t name_length = strlen(name);
     const size_t namesize = name_length + 1;
     char header[80];
@@ -436,16 +438,31 @@ static size_t append_odc_entry(uint8_t *output, size_t capacity, size_t position
         return 0;
     }
 #endif
-    const size_t total = 76U + namesize + data_bytes;
-    if (total > capacity - position) {
+    const size_t total = 76U + namesize;
+    if (total > capacity) {
         return 0;
     }
-    memcpy(output + position, header, 76);
-    position += 76;
-    memcpy(output + position, name, name_length);
-    position += name_length;
-    output[position++] = '\0';
+    memcpy(output, header, 76);
+    memcpy(output + 76, name, name_length);
+    output[76 + name_length] = '\0';
+    return total;
+}
+
+static size_t append_odc_entry(uint8_t *output, size_t capacity, size_t position,
+                               const char *name, unsigned mode, const uint8_t *data,
+                               size_t data_bytes, unsigned inode)
+{
+    const size_t header_length =
+        airdrop_sender_build_cpio_header(output + position, capacity - position, name, mode,
+                                         data_bytes, inode);
+    if (header_length == 0) {
+        return 0;
+    }
+    position += header_length;
     if (data_bytes != 0) {
+        if (data_bytes > capacity - position) {
+            return 0;
+        }
         memcpy(output + position, data, data_bytes);
         position += data_bytes;
     }

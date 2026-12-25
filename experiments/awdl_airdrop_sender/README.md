@@ -2,6 +2,8 @@
 
 本实验在 `awdl_airdrop_tls` 的 AWDL 收发、AirDrop mDNS 广告与 Receiver TLS 监听之上，启用最小 Sender 任务，并启用 Apple Continuity BLE AirDrop 唤醒广播与 Wi-Fi/BLE 共存。**已实机端到端通过**：ESP32-S3 向 iPhone 发送内置 69 B `hello.png`，iPhone 显示原生接收提示，用户接受后文件到达。
 
+> **2026-12-25 更新**：本目录记录的独立自动发送 `hello.png` 实验是最早的原型；新的产品路径已集成到 USB NCM 实时接收固件（`experiments/usb_ncm`，构建目录 `idf-build-duplex`），同一固件支持接收与网页发送。浏览器选择本地文件（最大 4 MiB，暂存 PSRAM）后由板卡经 AWDL/TLS 发送，并显示寻找/连接/等待接受/进度/成功或失败。该双向最终镜像已在真实 iPhone 上通过网页发送 3,000 B 文件和接收 `IMG_2604.JPG` 回归；详情与边界见 [USB NCM 双向章节](../usb_ncm/README.md#同固件双向-airdrop-与网页发送2026-12-25-最终双向固件已烧录并实机通过)。下文独立实验的构建、日志与边界仅作为历史原型记录。
+
 ## 实机成功的条件
 
 - 目标 iPhone（已实测 iOS 26.x）解锁、保持亮屏；

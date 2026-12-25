@@ -1,0 +1,39 @@
+# Duplex (Receiver + web-driven Sender) overlay, layered after usb_r6_stream.
+# The Receiver remains the product no-storage live relay. The Sender stages
+# only the browser-selected file in PSRAM and streams it over AWDL/TLS; no
+# outgoing file is written to Flash.
+CONFIG_BRIDGE_AIRDROP_SENDER=y
+CONFIG_BRIDGE_BLE_AIRDROP=y
+CONFIG_BRIDGE_BLE_AIRDROP_DURATION_MS=20000
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+# The duplex bridge only needs non-connectable BLE advertising for the
+# Apple Continuity wake hint. Keep NimBLE in broadcaster-only mode, allocate
+# its host objects from PSRAM, and shrink controller/event pools so the
+# Wi-Fi/AWDL raw TX path keeps enough internal RAM for frames.
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+# CONFIG_BT_NIMBLE_ROLE_CENTRAL is not set
+# CONFIG_BT_NIMBLE_ROLE_PERIPHERAL is not set
+# CONFIG_BT_NIMBLE_ROLE_OBSERVER is not set
+CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y
+# CONFIG_BT_NIMBLE_SECURITY_ENABLE is not set
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=2
+CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=2
+CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT=1
+CONFIG_BT_NIMBLE_TRANSPORT_EVT_COUNT=8
+CONFIG_BT_NIMBLE_TRANSPORT_EVT_DISCARD_COUNT=2
+CONFIG_BT_CTRL_BLE_MAX_ACT=1
+# CONFIG_BT_CTRL_DTM_ENABLE is not set
+# CONFIG_BT_CTRL_BLE_MASTER is not set
+# CONFIG_BT_CTRL_BLE_SCAN is not set
+# CONFIG_BT_CTRL_BLE_SECURITY_ENABLE is not set
+# CONFIG_BT_CTRL_BLE_ADV_REPORT_FLOW_CTRL_SUPP is not set
+# CONFIG_BT_CTRL_BLE_SCAN_DUPL is not set
+# CONFIG_BT_CTRL_LE_PING_EN is not set
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+CONFIG_BRIDGE_AWDL_ECHO_GROUPS=0
+# Internal RAM is already tight in the Receiver build. mbedTLS allocations
+# (including the Sender TLS client and Receiver listener) may use PSRAM;
+# the small CPU-only TLS buffers do not need DMA-capable internal memory.
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y

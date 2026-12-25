@@ -1,5 +1,7 @@
 #include "http_server.h"
 
+#include "sdkconfig.h"
+
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,6 +11,10 @@
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+
+#if CONFIG_BRIDGE_AIRDROP_SENDER
+#include "airdrop_sender_service.h"
+#endif
 
 static const char *TAG = "http_server";
 
@@ -294,6 +300,207 @@ static esp_err_t serve_airdrop_live_download(httpd_req_t *request)
     return ESP_OK;
 }
 
+#if CONFIG_BRIDGE_AIRDROP_SENDER
+#define SENDER_FILE_URI "/api/airdrop-send/file"
+#define SENDER_START_URI "/api/airdrop-send/start"
+#define SENDER_STATUS_URI "/api/airdrop-send/status"
+#define SENDER_MAX_NAME_BYTES 192U
+
+static esp_err_t sender_send_json(httpd_req_t *request, const char *status, const char *json)
+{
+    httpd_resp_set_status(request, status);
+    httpd_resp_set_type(request, "application/json");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(request, json);
+}
+
+static int sender_hex_digit(char value)
+{
+    if (value >= '0' && value <= '9') {
+        return value - '0';
+    }
+    if (value >= 'a' && value <= 'f') {
+        return value - 'a' + 10;
+    }
+    if (value >= 'A' && value <= 'F') {
+        return value - 'A' + 10;
+    }
+    return -1;
+}
+
+static void sender_decode_name(const char *encoded, char *decoded, size_t capacity)
+{
+    size_t used = 0;
+    if (encoded != NULL && capacity != 0) {
+        for (size_t index = 0; encoded[index] != '\0' && used + 1 < capacity;) {
+            unsigned char value = (unsigned char)encoded[index];
+            if (value == '%' && encoded[index + 1] != '\0' && encoded[index + 2] != '\0') {
+                const int high = sender_hex_digit(encoded[index + 1]);
+                const int low = sender_hex_digit(encoded[index + 2]);
+                if (high >= 0 && low >= 0) {
+                    value = (unsigned char)((high << 4) | low);
+                    index += 3;
+                } else {
+                    ++index;
+                }
+            } else {
+                ++index;
+            }
+            decoded[used++] = (char)value;
+        }
+    }
+    decoded[used] = '\0';
+}
+
+static esp_err_t serve_sender_status(httpd_req_t *request)
+{
+    char json[512];
+    if (!airdrop_sender_service_status_json(json, sizeof(json))) {
+        return sender_send_json(request, "500 Internal Server Error",
+                                "{\"enabled\":false,\"error\":\"status_failed\"}\n");
+    }
+    return sender_send_json(request, "200 OK", json);
+}
+
+static esp_err_t serve_sender_start(httpd_req_t *request)
+{
+    const esp_err_t result = airdrop_sender_service_start();
+    if (result == ESP_OK) {
+        return sender_send_json(request, "200 OK", "{\"ok\":true}\n");
+    }
+    if (result == ESP_ERR_INVALID_STATE) {
+        return sender_send_json(request, "409 Conflict",
+                                "{\"ok\":false,\"error\":\"busy_or_no_file\"}\n");
+    }
+    return sender_send_json(request, "500 Internal Server Error",
+                            "{\"ok\":false,\"error\":\"start_failed\"}\n");
+}
+
+typedef struct {
+    httpd_req_t *request;
+} sender_upload_job_t;
+
+static void sender_upload_worker(void *argument)
+{
+    sender_upload_job_t *job = (sender_upload_job_t *)argument;
+    httpd_req_t *request = job->request;
+    free(job);
+    uint8_t *buffer = (uint8_t *)malloc(2048);
+    if (buffer == NULL) {
+        (void)sender_send_json(request, "500 Internal Server Error",
+                               "{\"ok\":false,\"error\":\"no_memory\"}\n");
+        goto done;
+    }
+    char length_text[24];
+    const size_t length_header = httpd_req_get_hdr_value_len(request, "Content-Length");
+    if (length_header == 0 || length_header >= sizeof(length_text) ||
+        httpd_req_get_hdr_value_str(request, "Content-Length", length_text, sizeof(length_text)) !=
+            ESP_OK) {
+        (void)sender_send_json(request, "411 Length Required",
+                               "{\"ok\":false,\"error\":\"length_required\"}\n");
+        goto release_buffer;
+    }
+    char *end = NULL;
+    const unsigned long parsed_length = strtoul(length_text, &end, 10);
+    if (end == length_text || *end != '\0' || parsed_length == 0 ||
+        parsed_length > AIRDROP_SENDER_SERVICE_MAX_FILE_BYTES) {
+        (void)sender_send_json(request, "413 Payload Too Large",
+                               "{\"ok\":false,\"error\":\"file_too_large\"}\n");
+        goto release_buffer;
+    }
+    const size_t encoded_header = httpd_req_get_hdr_value_len(request, "X-File-Name");
+    if (encoded_header == 0 || encoded_header >= SENDER_MAX_NAME_BYTES) {
+        (void)sender_send_json(request, "400 Bad Request",
+                               "{\"ok\":false,\"error\":\"missing_file_name\"}\n");
+        goto release_buffer;
+    }
+    char encoded_name[SENDER_MAX_NAME_BYTES];
+    if (httpd_req_get_hdr_value_str(request, "X-File-Name", encoded_name,
+                                    sizeof(encoded_name)) != ESP_OK) {
+        (void)sender_send_json(request, "400 Bad Request",
+                               "{\"ok\":false,\"error\":\"missing_file_name\"}\n");
+        goto release_buffer;
+    }
+    char decoded_name[SENDER_MAX_NAME_BYTES];
+    sender_decode_name(encoded_name, decoded_name, sizeof(decoded_name));
+    esp_err_t stage_result =
+        airdrop_sender_service_stage_begin((uint32_t)parsed_length, decoded_name);
+    if (stage_result != ESP_OK) {
+        const char *status = stage_result == ESP_ERR_INVALID_SIZE ? "413 Payload Too Large" :
+                             stage_result == ESP_ERR_INVALID_STATE ? "409 Conflict" :
+                                                                    "500 Internal Server Error";
+        const char *error = stage_result == ESP_ERR_NO_MEM ? "no_memory" :
+                            stage_result == ESP_ERR_INVALID_STATE ? "sender_busy" : "stage_failed";
+        char json[96];
+        snprintf(json, sizeof(json), "{\"ok\":false,\"error\":\"%s\"}\n", error);
+        (void)sender_send_json(request, status, json);
+        goto release_buffer;
+    }
+    size_t remaining = (size_t)parsed_length;
+    unsigned timeouts = 0;
+    while (remaining > 0) {
+        const size_t request_bytes = remaining < 2048U ? remaining : 2048U;
+        const int received = httpd_req_recv(request, (char *)buffer, request_bytes);
+        if (received == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++timeouts > 5U) {
+                airdrop_sender_service_stage_abort();
+                (void)sender_send_json(request, "408 Request Timeout",
+                                       "{\"ok\":false,\"error\":\"upload_timeout\"}\n");
+                goto release_buffer;
+            }
+            continue;
+        }
+        if (received <= 0) {
+            airdrop_sender_service_stage_abort();
+            (void)sender_send_json(request, "400 Bad Request",
+                                   "{\"ok\":false,\"error\":\"upload_interrupted\"}\n");
+            goto release_buffer;
+        }
+        timeouts = 0;
+        if (airdrop_sender_service_stage_write(buffer, (size_t)received) != ESP_OK) {
+            airdrop_sender_service_stage_abort();
+            (void)sender_send_json(request, "500 Internal Server Error",
+                                   "{\"ok\":false,\"error\":\"stage_write_failed\"}\n");
+            goto release_buffer;
+        }
+        remaining -= (size_t)received;
+    }
+    if (airdrop_sender_service_stage_finish() != ESP_OK) {
+        airdrop_sender_service_stage_abort();
+        (void)sender_send_json(request, "500 Internal Server Error",
+                               "{\"ok\":false,\"error\":\"stage_finish_failed\"}\n");
+        goto release_buffer;
+    }
+    (void)sender_send_json(request, "200 OK", "{\"ok\":true}\n");
+release_buffer:
+    free(buffer);
+done:
+    (void)httpd_req_async_handler_complete(request);
+    vTaskDelete(NULL);
+}
+
+static esp_err_t serve_sender_file(httpd_req_t *request)
+{
+    httpd_req_t *async_request = NULL;
+    esp_err_t result = httpd_req_async_handler_begin(request, &async_request);
+    if (result != ESP_OK) {
+        return result;
+    }
+    sender_upload_job_t *job = (sender_upload_job_t *)calloc(1, sizeof(*job));
+    if (job == NULL) {
+        (void)httpd_req_async_handler_complete(async_request);
+        return ESP_ERR_NO_MEM;
+    }
+    job->request = async_request;
+    if (xTaskCreate(sender_upload_worker, "sender_upload", 8192, job, 5, NULL) != pdPASS) {
+        free(job);
+        (void)httpd_req_async_handler_complete(async_request);
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+#endif
+
 esp_err_t bridge_http_server_start_with_providers(
     bridge_http_ap_clients_fn ap_clients,
     const bridge_http_airdrop_provider_t *airdrop,
@@ -331,6 +538,10 @@ esp_err_t bridge_http_server_start_with_providers(
     config.stack_size = 8192;
     config.max_open_sockets = 10;
     config.lru_purge_enable = true;
+#if CONFIG_BRIDGE_AIRDROP_SENDER
+    // Existing receiver routes plus status/start/file for the web Sender.
+    config.max_uri_handlers = 12;
+#endif
     httpd_handle_t server;
     esp_err_t result = httpd_start(&server, &config);
     if (result != ESP_OK) {
@@ -343,6 +554,20 @@ esp_err_t bridge_http_server_start_with_providers(
             return result;
         }
     }
+#if CONFIG_BRIDGE_AIRDROP_SENDER
+    const httpd_uri_t sender_routes[] = {
+        {.uri = SENDER_STATUS_URI, .method = HTTP_GET, .handler = serve_sender_status},
+        {.uri = SENDER_START_URI, .method = HTTP_POST, .handler = serve_sender_start},
+        {.uri = SENDER_FILE_URI, .method = HTTP_POST, .handler = serve_sender_file},
+    };
+    for (size_t index = 0; index < sizeof(sender_routes) / sizeof(sender_routes[0]); ++index) {
+        result = httpd_register_uri_handler(server, &sender_routes[index]);
+        if (result != ESP_OK) {
+            httpd_stop(server);
+            return result;
+        }
+    }
+#endif
     return ESP_OK;
 }
 

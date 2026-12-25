@@ -5,7 +5,7 @@
 #include <string.h>
 
 #include "sdkconfig.h"
-#if CONFIG_BRIDGE_AIRDROP_SENDER
+#if CONFIG_BRIDGE_AIRDROP_SENDER && !CONFIG_USB_NCM_AIRDROP_RECEIVER
 #include "airdrop_sender.h"
 #include "airdrop_sender_peer.h"
 #include "airdrop_sender_session.h"
@@ -308,7 +308,7 @@ void airdrop_sender_task_start(void)
     started = true;
     ESP_LOGI(TAG, "SENDER started (ESP32 -> iPhone native AirDrop)");
 }
-#else
+#elif !CONFIG_USB_NCM_AIRDROP_RECEIVER
 void airdrop_sender_observe_mdns(const airdrop_mdns_message_t *message)
 {
     (void)message;

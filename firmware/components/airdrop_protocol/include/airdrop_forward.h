@@ -56,3 +56,7 @@ void airdrop_forward_http_close(bool completed);
 // "enabled":true for the live-forward provider. Returns false if the forward
 // adapter has not been initialized.
 bool airdrop_forward_status_json(char *out, size_t capacity);
+
+// True while an upload or a waiting HTTP consumer owns the live relay. The
+// duplex Sender refuses to start a new outgoing transfer during this window.
+bool airdrop_forward_busy(void);

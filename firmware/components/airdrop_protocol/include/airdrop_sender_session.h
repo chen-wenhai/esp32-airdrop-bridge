@@ -45,12 +45,34 @@ typedef struct {
     airdrop_sender_ask_response_t ask_response;
 } airdrop_sender_result_t;
 
+typedef enum {
+    AIRDROP_SENDER_PROGRESS_ASK_WAIT = 1,
+    AIRDROP_SENDER_PROGRESS_UPLOAD_BEGIN,
+    AIRDROP_SENDER_PROGRESS_UPLOAD_BYTES,
+} airdrop_sender_progress_event_t;
+
+// Reports sender progress to the UI adapter. done/total count original file
+// bytes only. Returning false requests cancellation.
+typedef bool (*airdrop_sender_progress_fn)(void *context,
+                                           airdrop_sender_progress_event_t event,
+                                           uint64_t done, uint64_t total);
+
 // Runs Ask -> Upload on transport. Returns true only when Ask returned 200
 // with usable ReceiverPseudonym/ReceiverPushToken and Upload returned 200.
 // result (optional) is filled with statuses, identifiers and Ask fields.
 bool airdrop_sender_session_ask_upload(const airdrop_sender_transport_t *transport,
                                        const airdrop_sender_job_t *job,
                                        airdrop_sender_result_t *result);
+
+// Same Ask -> Upload exchange, but streams one CPIO file entry directly from
+// file_data in bounded HTTP chunks instead of requiring one contiguous CPIO
+// copy in job->payload. job->payload is ignored. progress is optional.
+bool airdrop_sender_session_ask_upload_file(const airdrop_sender_transport_t *transport,
+                                            const airdrop_sender_job_t *job,
+                                            const uint8_t *file_data, size_t file_bytes,
+                                            airdrop_sender_progress_fn progress,
+                                            void *progress_context,
+                                            airdrop_sender_result_t *result);
 
 // Optional Discover probe on a separate transport/connection. Sends
 // POST /Discover with the 42-byte empty binary plist and checks for HTTP 200.
