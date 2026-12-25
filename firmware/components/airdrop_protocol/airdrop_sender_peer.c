@@ -134,6 +134,12 @@ void airdrop_sender_peer_table_add_message(airdrop_sender_peer_table_t *table,
     }
 }
 
+bool airdrop_sender_peer_complete(const airdrop_sender_peer_t *peer)
+{
+    return peer != NULL && peer->has_ptr && peer->has_srv && peer->has_txt &&
+           peer->has_aaaa && peer->port != 0;
+}
+
 const airdrop_sender_peer_t *airdrop_sender_peer_select(const airdrop_sender_peer_table_t *table)
 {
     if (!table) {
@@ -141,8 +147,7 @@ const airdrop_sender_peer_t *airdrop_sender_peer_select(const airdrop_sender_pee
     }
     for (size_t i = 0; i < table->count; ++i) {
         const airdrop_sender_peer_t *peer = &table->peers[i];
-        if (peer->has_ptr && peer->has_srv && peer->has_txt && peer->has_aaaa &&
-            peer->port != 0) {
+        if (airdrop_sender_peer_complete(peer)) {
             return peer;
         }
     }

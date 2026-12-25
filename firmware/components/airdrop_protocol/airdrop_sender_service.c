@@ -51,6 +51,8 @@ static airdrop_sender_peer_table_t peer_table;
 static size_t query_cursor;
 static unsigned query_tick;
 static volatile bool discovery_active;
+static bool target_selected;
+static airdrop_sender_peer_t selected_target_peer;
 
 static sender_service_state_t service_state = SENDER_SERVICE_IDLE;
 static uint8_t *staged_file;
@@ -299,19 +301,6 @@ void airdrop_sender_observe_mdns(const airdrop_mdns_message_t *message)
     }
 }
 
-static bool select_peer(airdrop_sender_peer_t *selected)
-{
-    bool found = false;
-    portENTER_CRITICAL(&peer_lock);
-    const airdrop_sender_peer_t *peer = airdrop_sender_peer_select(&peer_table);
-    if (peer != NULL) {
-        *selected = *peer;
-        found = true;
-    }
-    portEXIT_CRITICAL(&peer_lock);
-    return found;
-}
-
 static void stop_discovery(void)
 {
     portENTER_CRITICAL(&peer_lock);
@@ -323,16 +312,27 @@ static void begin_discovery(void)
 {
     portENTER_CRITICAL(&peer_lock);
     airdrop_sender_peer_table_reset(&peer_table);
+    target_selected = false;
+    memset(&selected_target_peer, 0, sizeof(selected_target_peer));
     query_cursor = 0;
     query_tick = 0;
     discovery_active = true;
     portEXIT_CRITICAL(&peer_lock);
 }
 
-static bool wait_for_peer(airdrop_sender_peer_t *selected)
+// Keeps mDNS discovery running while the browser lists complete targets and
+// waits for the user to pick one. Nothing is connected until the user selects.
+static bool wait_for_selected_peer(airdrop_sender_peer_t *selected)
 {
     for (unsigned attempt = 0; attempt < SENDER_PEER_TIMEOUT_MS / 100U; ++attempt) {
-        if (select_peer(selected)) {
+        bool chosen = false;
+        portENTER_CRITICAL(&peer_lock);
+        if (target_selected) {
+            *selected = selected_target_peer;
+            chosen = true;
+        }
+        portEXIT_CRITICAL(&peer_lock);
+        if (chosen) {
             return true;
         }
         vTaskDelay(pdMS_TO_TICKS(100));
@@ -461,10 +461,20 @@ static void sender_service_task(void *argument)
             ESP_LOGW(TAG, "SENDER-BLE wake trigger result=%s", esp_err_to_name(wake_result));
         }
         airdrop_sender_peer_t peer;
-        if (!wait_for_peer(&peer)) {
+        if (!wait_for_selected_peer(&peer)) {
+            bool had_candidates = false;
+            portENTER_CRITICAL(&peer_lock);
+            for (size_t i = 0; i < peer_table.count; ++i) {
+                if (airdrop_sender_peer_complete(&peer_table.peers[i])) {
+                    had_candidates = true;
+                    break;
+                }
+            }
+            portEXIT_CRITICAL(&peer_lock);
             stop_discovery();
-            ESP_LOGE(TAG, "SENDER-RESULT ok=0 error=peer_timeout");
-            set_state(SENDER_SERVICE_FAILED, "peer_timeout");
+            const char *failure = had_candidates ? "target_timeout" : "peer_timeout";
+            ESP_LOGE(TAG, "SENDER-RESULT ok=0 error=%s", failure);
+            set_state(SENDER_SERVICE_FAILED, failure);
             continue;
         }
         stop_discovery();
@@ -694,6 +704,34 @@ esp_err_t airdrop_sender_service_start(void)
     return result;
 }
 
+esp_err_t airdrop_sender_service_select_target(int target_id)
+{
+    if (service_lock == NULL || target_id < 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(service_lock, portMAX_DELAY);
+    const bool discovering = service_state == SENDER_SERVICE_DISCOVERING;
+    xSemaphoreGive(service_lock);
+    if (!discovering) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    bool ok = false;
+    portENTER_CRITICAL(&peer_lock);
+    if (discovery_active && (size_t)target_id < peer_table.count &&
+        airdrop_sender_peer_complete(&peer_table.peers[target_id])) {
+        selected_target_peer = peer_table.peers[target_id];
+        target_selected = true;
+        ok = true;
+    }
+    portEXIT_CRITICAL(&peer_lock);
+    if (!ok) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    ESP_LOGI(TAG, "SENDER-TARGET selected id=%d instance=%s", target_id,
+             selected_target_peer.instance);
+    return ESP_OK;
+}
+
 bool airdrop_sender_service_busy(void)
 {
     if (service_lock == NULL) {
@@ -714,20 +752,78 @@ bool airdrop_sender_service_status_json(char *out, size_t capacity)
         const int idle = snprintf(out, capacity,
                                   "{\"enabled\":true,\"state\":\"idle\",\"generation\":0,"
                                   "\"name\":\"\",\"size\":0,\"sent\":0,\"total\":0,"
-                                  "\"max_bytes\":%u,\"error\":\"\"}\n",
-                                  (unsigned)AIRDROP_SENDER_SERVICE_MAX_FILE_BYTES);
+                                  "\"max_bytes\":%u,\"error\":\"\",\"targets\":[],"
+                                  "\"target_timeout_ms\":%u}\n",
+                                  (unsigned)AIRDROP_SENDER_SERVICE_MAX_FILE_BYTES,
+                                  (unsigned)SENDER_PEER_TIMEOUT_MS);
         return idle > 0 && (size_t)idle < capacity;
     }
     xSemaphoreTake(service_lock, portMAX_DELAY);
-    const int written = snprintf(
+    const sender_service_state_t state = service_state;
+    const unsigned saved_generation = generation;
+    const uint32_t saved_size = staged_size;
+    const uint64_t saved_sent = sent_bytes;
+    char saved_name[SENDER_NAME_BYTES];
+    char saved_error[40];
+    memcpy(saved_name, staged_name, sizeof(saved_name));
+    memcpy(saved_error, error_code, sizeof(saved_error));
+    xSemaphoreGive(service_lock);
+
+    airdrop_sender_peer_table_t snapshot;
+    memset(&snapshot, 0, sizeof(snapshot));
+    if (state == SENDER_SERVICE_DISCOVERING) {
+        portENTER_CRITICAL(&peer_lock);
+        snapshot = peer_table;
+        portEXIT_CRITICAL(&peer_lock);
+    }
+    int written = snprintf(
         out, capacity,
         "{\"enabled\":true,\"state\":\"%s\",\"generation\":%u,\"name\":\"%s\","
-        "\"size\":%u,\"sent\":%llu,\"total\":%u,\"max_bytes\":%u,\"error\":\"%s\"}\n",
-        state_name(service_state), (unsigned)generation, staged_name, (unsigned)staged_size,
-        (unsigned long long)sent_bytes, (unsigned)staged_size,
-        (unsigned)AIRDROP_SENDER_SERVICE_MAX_FILE_BYTES, error_code);
-    xSemaphoreGive(service_lock);
-    return written > 0 && (size_t)written < capacity;
+        "\"size\":%u,\"sent\":%llu,\"total\":%u,\"max_bytes\":%u,\"error\":\"%s\","
+        "\"targets\":[",
+        state_name(state), saved_generation, saved_name, (unsigned)saved_size,
+        (unsigned long long)saved_sent, (unsigned)saved_size,
+        (unsigned)AIRDROP_SENDER_SERVICE_MAX_FILE_BYTES, saved_error);
+    if (written <= 0 || (size_t)written >= capacity) {
+        return false;
+    }
+    size_t used = (size_t)written;
+    bool first = true;
+    for (size_t i = 0; i < snapshot.count; ++i) {
+        const airdrop_sender_peer_t *peer = &snapshot.peers[i];
+        if (!airdrop_sender_peer_complete(peer)) {
+            continue;
+        }
+        char display[64];
+        size_t display_length = 0;
+        const char *suffix = strstr(peer->instance, "._airdrop");
+        const size_t source_limit = suffix != NULL ? (size_t)(suffix - peer->instance)
+                                                   : strlen(peer->instance);
+        for (size_t c = 0; c < source_limit && display_length + 1 < sizeof(display); ++c) {
+            const unsigned char value = (unsigned char)peer->instance[c];
+            const bool safe = (value >= 'a' && value <= 'z') ||
+                              (value >= 'A' && value <= 'Z') ||
+                              (value >= '0' && value <= '9') ||
+                              value == '.' || value == '-' || value == '_' || value == ' ';
+            display[display_length++] = safe ? (char)value : '_';
+        }
+        display[display_length] = '\0';
+        if (display_length == 0) {
+            snprintf(display, sizeof(display), "receiver-%u", (unsigned)i);
+        }
+        const int appended = snprintf(out + used, capacity - used,
+                                      "%s{\"id\":%u,\"name\":\"%s\"}",
+                                      first ? "" : ",", (unsigned)i, display);
+        if (appended <= 0 || (size_t)appended >= capacity - used) {
+            return false;
+        }
+        used += (size_t)appended;
+        first = false;
+    }
+    const int tail = snprintf(out + used, capacity - used,
+                              "],\"target_timeout_ms\":%u}\n",
+                              (unsigned)SENDER_PEER_TIMEOUT_MS);
+    return tail > 0 && (size_t)tail < capacity - used;
 }
 
 #endif

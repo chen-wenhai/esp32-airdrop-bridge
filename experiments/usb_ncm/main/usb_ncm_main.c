@@ -168,12 +168,19 @@ static bool airdrop_live_status(void *context, char *output, size_t capacity)
     return airdrop_forward_status_json(output, capacity);
 }
 
+static bool airdrop_live_decline(void *context)
+{
+    (void)context;
+    return airdrop_forward_decline_pending();
+}
+
 static const bridge_http_airdrop_live_provider_t airdrop_live = {
     .context = NULL,
     .open = airdrop_live_open,
     .send = airdrop_live_send,
     .close = airdrop_live_close,
     .status_json = airdrop_live_status,
+    .decline = airdrop_live_decline,
 };
 #endif
 

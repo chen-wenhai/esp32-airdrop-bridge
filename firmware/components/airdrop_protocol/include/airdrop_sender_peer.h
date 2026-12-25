@@ -40,6 +40,9 @@ void airdrop_sender_peer_table_reset(airdrop_sender_peer_table_t *table);
 void airdrop_sender_peer_table_add_message(airdrop_sender_peer_table_t *table,
                                            const airdrop_mdns_message_t *message);
 
+// True when PTR, SRV, TXT and AAAA have all been observed and the port is set.
+bool airdrop_sender_peer_complete(const airdrop_sender_peer_t *peer);
+
 // Returns the first complete receiver endpoint, or NULL when none is complete.
 const airdrop_sender_peer_t *airdrop_sender_peer_select(const airdrop_sender_peer_table_t *table);
 

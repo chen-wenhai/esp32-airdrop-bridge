@@ -27,6 +27,13 @@ void airdrop_sender_service_stage_abort(void);
 // is using the radio/relay.
 esp_err_t airdrop_sender_service_start(void);
 
+// During SENDER_SERVICE_DISCOVERING, choose one of the complete targets listed
+// in the status JSON ("targets":[{"id":..,"name":".."}]). The service task
+// stops discovery and connects only to this target. Returns ESP_ERR_NOT_FOUND
+// when the id is unknown/incomplete and ESP_ERR_INVALID_STATE when no send is
+// discovering targets.
+esp_err_t airdrop_sender_service_select_target(int target_id);
+
 // True while staging or sending (also used to prevent a concurrent receive).
 bool airdrop_sender_service_busy(void);
 

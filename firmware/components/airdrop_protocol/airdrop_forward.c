@@ -24,6 +24,10 @@ enum {
     FORWARD_DICT_BYTES = 32768,
     FORWARD_NO_CONSUMER_TIMEOUT_MS = 30000,
     FORWARD_NO_PROGRESS_TIMEOUT_MS = 60000,
+    // How long the upload may wait after its file metadata arrived for the
+    // browser user to press "confirm receive". No file bytes are accumulated
+    // during this wait: the TLS producer is parked on the first data chunk.
+    FORWARD_CONFIRM_TIMEOUT_MS = 120000,
     FORWARD_WAIT_SLICE_MS = 100,
 };
 
@@ -196,6 +200,34 @@ static bool forward_wait_for_space(const uint8_t *data, size_t length)
     return true;
 }
 
+// First main-file chunk: wait until the browser confirms and attaches its
+// download consumer. The producer stays here without writing payload bytes,
+// so a small file cannot finish (and report success to the iPhone) before the
+// Windows user explicitly confirmed it. No complete file is buffered.
+static bool forward_wait_for_consumer(void)
+{
+    const int64_t started_us = esp_timer_get_time();
+    for (;;) {
+        forward_lock();
+        const bool consumer_attached = forward.consumer_attached;
+        const airdrop_relay_state_t state = forward.relay.state;
+        forward_unlock();
+        if (consumer_attached) {
+            return true;
+        }
+        if (!relay_is_active(state)) {
+            return false;
+        }
+        if (esp_timer_get_time() - started_us >=
+            (int64_t)FORWARD_CONFIRM_TIMEOUT_MS * 1000LL) {
+            ESP_LOGW(TAG, "AIRDROP-FORWARD-CONFIRM-TIMEOUT reason=no_confirmation elapsed_ms=%u",
+                     (unsigned)FORWARD_CONFIRM_TIMEOUT_MS);
+            return false;
+        }
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(FORWARD_WAIT_SLICE_MS));
+    }
+}
+
 static bool airdrop_forward_sink(void *context, const char *name,
                                  size_t declared_size, const uint8_t *data, size_t length)
 {
@@ -245,6 +277,12 @@ static bool airdrop_forward_sink(void *context, const char *name,
         ESP_LOGI(TAG, "AIRDROP-FORWARD-FILE-START name=\"%s\" declared=%u ring=%u",
                  base, (unsigned)declared_size, (unsigned)FORWARD_RING_BYTES);
         forward_notify(consumer);
+        if (!forward_wait_for_consumer()) {
+            ESP_LOGW(TAG, "AIRDROP-FORWARD-CONFIRM-FAIL name=\"%s\" result=declined_or_timeout",
+                     base);
+            return false;
+        }
+        ESP_LOGI(TAG, "AIRDROP-FORWARD-CONFIRMED name=\"%s\"", base);
     }
     return forward_wait_for_space(data, length);
 }
@@ -368,6 +406,31 @@ bool airdrop_forward_upload_semantic_complete(void)
                            forward.relay.received == (uint64_t)forward.relay.declared_size;
     forward_unlock();
     return delivered;
+}
+
+bool airdrop_forward_decline_pending(void)
+{
+    if (!forward.initialized) {
+        return false;
+    }
+    TaskHandle_t producer = NULL;
+    bool declined = false;
+    forward_lock();
+    const bool awaiting = forward.upload_active && !forward.consumer_attached &&
+                          forward.relay.meta_ready &&
+                          (forward.relay.state == AIRDROP_RELAY_STREAMING ||
+                           forward.relay.state == AIRDROP_RELAY_DRAINING);
+    if (awaiting) {
+        (void)airdrop_relay_abort(&forward.relay);
+        producer = forward.producer_task;
+        declined = true;
+    }
+    forward_unlock();
+    forward_notify(producer);
+    if (declined) {
+        ESP_LOGW(TAG, "AIRDROP-FORWARD-DECLINED reason=user_declined");
+    }
+    return declined;
 }
 
 void airdrop_forward_upload_abort(void)
@@ -555,6 +618,9 @@ bool airdrop_forward_status_json(char *out, size_t capacity)
     airdrop_relay_snapshot(&forward.relay, &snapshot);
     const bool consumer_attached = forward.consumer_attached;
     forward_unlock();
+    const bool awaiting = snapshot.meta_ready && !consumer_attached &&
+                          (snapshot.state == AIRDROP_RELAY_STREAMING ||
+                           snapshot.state == AIRDROP_RELAY_DRAINING);
     char safe_name[96] = "";
     if (snapshot.meta_ready) {
         size_t used = 0;
@@ -575,13 +641,15 @@ bool airdrop_forward_status_json(char *out, size_t capacity)
         "\"generation\":%u,"
         "\"available\":%s,\"name\":\"%s\",\"size\":%u,"
         "\"buffered\":%u,\"received\":%" PRIu64 ",\"delivered\":%" PRIu64 ","
-        "\"consumer\":%s}\n",
+        "\"consumer\":%s,\"awaiting\":%s,\"accept_timeout_ms\":%u}\n",
         airdrop_relay_state_name(snapshot.state),
         (unsigned)snapshot.generation,
         snapshot.meta_ready ? "true" : "false", safe_name,
         (unsigned)snapshot.size, (unsigned)snapshot.buffered,
         snapshot.received, snapshot.delivered,
-        consumer_attached ? "true" : "false");
+        consumer_attached ? "true" : "false",
+        awaiting ? "true" : "false",
+        (unsigned)FORWARD_CONFIRM_TIMEOUT_MS);
     return length > 0 && (size_t)length < capacity;
 }
 

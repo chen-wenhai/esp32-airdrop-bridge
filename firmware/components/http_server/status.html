@@ -108,12 +108,6 @@
     .btn-spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, .32); border-top-color: #fff; animation: spin .75s linear infinite; }
     .secure-note { color: var(--muted); font-size: 12px; display: inline-flex; align-items: center; gap: 6px; }
     .secure-note svg { width: 14px; height: 14px; color: #0f9b8e; }
-    .auto-switch { display: inline-flex; align-items: center; gap: 8px; padding: 7px 11px; border-radius: 999px; background: rgba(255, 255, 255, .72); border: 1px solid rgba(13, 148, 136, .2); color: #3d5767; font-size: 12.5px; font-weight: 650; cursor: pointer; user-select: none; }
-    .auto-switch input { appearance: none; -webkit-appearance: none; position: relative; width: 30px; height: 18px; margin: 0; border-radius: 999px; background: #cbd5e1; cursor: pointer; transition: background .18s ease; }
-    .auto-switch input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(15, 23, 42, .25); transition: transform .18s ease; }
-    .auto-switch input:checked { background: #0d9488; }
-    .auto-switch input:checked::after { transform: translateX(12px); }
-    .auto-switch input:focus-visible { outline: 2px solid rgba(37, 99, 235, .45); outline-offset: 2px; }
     .hint-line { display: flex; align-items: flex-start; gap: 9px; margin-top: 20px; color: #5c7181; font-size: 12px; line-height: 1.6; }
     .hint-line svg { flex: 0 0 15px; width: 15px; height: 15px; margin-top: 2px; color: #0d9488; }
     .telemetry { padding: 28px 30px 26px; display: flex; flex-direction: column; background: linear-gradient(160deg, rgba(240, 251, 250, .66), rgba(244, 249, 255, .58)); min-width: 0; }
@@ -231,7 +225,34 @@
     .send-progress .progress-track { margin: 10px 0 9px; }
     .send-progress .metrics span { font-size: 10px; }
     .send-progress .metrics b { font-size: 11px; }
+    .target-list { width: 100%; margin-top: 14px; display: grid; gap: 8px; text-align: left; }
+    .target-list[hidden] { display: none; }
+    .target-list-title { margin: 0; color: #536b7c; font-size: 11.5px; font-weight: 700; }
+    .target-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding: 11px 13px; border-radius: 12px; border: 1px solid rgba(13, 148, 136, .2); background: rgba(255, 255, 255, .82); color: #143546; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; transition: .15s ease; text-align: left; }
+    .target-item:hover { border-color: rgba(8, 145, 178, .55); background: #fff; box-shadow: 0 10px 20px -16px rgba(8, 145, 178, .55); }
+    .target-item small { display: block; margin-top: 2px; color: #6b8392; font-size: 10.5px; font-weight: 500; }
+    .target-item .target-arrow { color: #0b766f; font-size: 16px; }
     @keyframes sendPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+    .confirm-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 20px; background: rgba(8, 28, 42, .58); backdrop-filter: blur(5px); }
+    .confirm-backdrop[hidden] { display: none; }
+    .confirm-card { width: min(92vw, 440px); padding: 28px 26px 22px; border-radius: 24px; background: #fff; box-shadow: 0 34px 80px -24px rgba(6, 26, 42, .65), 0 0 0 1px rgba(255, 255, 255, .6); text-align: center; animation: confirmIn .2s ease-out; }
+    @keyframes confirmIn { from { transform: translateY(10px) scale(.97); opacity: 0; } to { transform: none; opacity: 1; } }
+    .confirm-icon { width: 64px; height: 64px; margin: 0 auto 14px; display: grid; place-items: center; border-radius: 50%; color: #fff; background: linear-gradient(140deg, #0f766e, #0891b2 60%, #2563eb); box-shadow: 0 18px 30px -14px rgba(8, 145, 178, .7); }
+    .confirm-icon svg { width: 30px; height: 30px; }
+    .confirm-kicker { margin: 0; color: #0b766f; font-size: 12px; font-weight: 750; letter-spacing: .06em; }
+    .confirm-card h2 { margin: 8px 0 4px; color: #143546; font-size: 22px; font-weight: 800; letter-spacing: -.02em; }
+    .confirm-file { margin: 12px 0 0; padding: 13px 14px; border-radius: 14px; background: linear-gradient(145deg, #f1fbfa, #eff7ff); border: 1px solid rgba(13, 148, 136, .16); }
+    .confirm-file strong { display: block; color: #12384a; font-size: 15px; font-weight: 750; overflow-wrap: anywhere; }
+    .confirm-file small { display: block; margin-top: 4px; color: #5f7889; font-size: 12px; }
+    .confirm-countdown { margin: 12px 0 0; color: #5f7889; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .confirm-countdown.warn { color: #b45309; font-weight: 700; }
+    .confirm-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 18px; }
+    .confirm-btn { min-height: 46px; padding: 0 16px; border-radius: 13px; border: 1px solid transparent; font: inherit; font-size: 14px; font-weight: 750; cursor: pointer; transition: transform .15s ease, box-shadow .15s ease, filter .15s ease; }
+    .confirm-btn:hover { transform: translateY(-1px); }
+    .confirm-btn.accept { color: #fff; background: linear-gradient(135deg, #0f766e, #0891b2 60%, #2563eb); box-shadow: 0 14px 24px -14px rgba(8, 145, 178, .8); }
+    .confirm-btn.decline { color: #5b6f7e; background: #f1f5f8; border-color: #dbe5ec; }
+    .confirm-btn:disabled { opacity: .55; cursor: default; transform: none; }
+    .confirm-note { margin: 12px 0 0; color: #7a8d9b; font-size: 11.5px; line-height: 1.55; }
     .toast { position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 16px); padding: 10px 15px; max-width: min(90vw, 480px); border-radius: 12px; background: #102b3b; color: #fff; font-size: 12.5px; box-shadow: 0 16px 30px -12px rgba(10, 30, 44, .6); opacity: 0; pointer-events: none; transition: .22s ease; z-index: 5; }
     .toast.show { transform: translate(-50%, 0); opacity: 1; }
     .page-footer { display: flex; justify-content: center; align-items: center; gap: 8px; margin-top: 24px; color: #8193a0; font-size: 11.5px; text-align: center; }
@@ -307,20 +328,16 @@
           <p class="lead">iPhone 通过原生隔空投送把文件发给 <strong>s3bridge</strong>，数据经 ESP32 直接流进 Windows 浏览器。设备只保留固定内存缓冲，不把完整文件写入 Flash。</p>
 
           <ol class="steps" id="steps" aria-label="接收步骤">
-            <li data-step="1"><span class="step-num"><span>1</span></span><div><b id="step1Title">自动进入等待</b><small id="step1Hint">打开页面即准备接收</small></div></li>
-            <li data-step="2"><span class="step-num"><span>2</span></span><div><b>从 iPhone 发送</b><small>选择 s3bridge 发送</small></div></li>
-            <li data-step="3"><span class="step-num"><span>3</span></span><div><b>自动保存到 Windows</b><small>实时写入下载目录</small></div></li>
+            <li data-step="1"><span class="step-num"><span>1</span></span><div><b id="step1Title">待机监听</b><small id="step1Hint">保持页面打开</small></div></li>
+            <li data-step="2"><span class="step-num"><span>2</span></span><div><b>iPhone 发送并确认</b><small>在浏览器点确认接收</small></div></li>
+            <li data-step="3"><span class="step-num"><span>3</span></span><div><b>保存到 Windows</b><small>实时写入下载目录</small></div></li>
           </ol>
 
           <div class="cta-row">
             <button class="btn-primary" id="receiveBtn" type="button">
               <span class="btn-icon" id="btnIcon" aria-hidden="true"></span>
-              <span id="btnLabel">开始实时接收</span>
+              <span id="btnLabel">待机监听中</span>
             </button>
-            <label class="auto-switch" for="autoToggle" title="打开页面后自动等待接收；发送到 iPhone 时自动暂停，发送结束后恢复">
-              <input id="autoToggle" type="checkbox" checked>
-              <span>自动接收</span>
-            </label>
             <span class="secure-note">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
               仅经本机 USB 网络传输
@@ -328,7 +345,7 @@
           </div>
           <div class="hint-line">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>
-            <span id="receiveHint">保持此页面打开即可，无需每次点击接收。发送到 iPhone 时会自动让路，发送结束后自动恢复等待。</span>
+            <span id="receiveHint">保持页面打开。待机时只监听状态、不预先接收；iPhone 发起隔空投送后，必须在这里点击“确认接收”才会开始保存。</span>
           </div>
         </div>
 
@@ -344,8 +361,8 @@
             </div>
           </div>
           <div class="state-copy" aria-live="polite" aria-atomic="true">
-            <h2 id="stateTitle">准备就绪</h2>
-            <p id="stateDesc">页面会自动进入等待状态，无需点击接收按钮。</p>
+            <h2 id="stateTitle">等待 iPhone 发送…</h2>
+            <p id="stateDesc">保持此页面打开。iPhone 开始发送后会弹出确认，点击“确认接收”后才开始保存文件。</p>
           </div>
           <div class="wait-timer" id="waitTimer" hidden><span class="mini-spinner" aria-hidden="true"></span><span id="timerText">已等待 00:00</span></div>
           <div class="progress-wrap" id="progressWrap" hidden>
@@ -403,6 +420,7 @@
               <p id="sendStateDesc">先选择文件，再点击“发送到 iPhone”。</p>
             </div>
             <div class="wait-timer" id="sendTimer" hidden><span class="mini-spinner" aria-hidden="true"></span><span id="sendTimerText">已等待 00:00</span></div>
+            <div class="target-list" id="sendTargets" hidden></div>
             <div class="progress-wrap send-progress" id="sendProgressWrap" hidden>
               <div class="file-row">
                 <div class="file-badge" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></svg></div>
@@ -447,11 +465,11 @@
             <h2>使用提示</h2>
           </div>
           <ul class="tips-list">
-            <li><span><b>打开页面即自动接收。</b>保持页面打开，无需每次点击；从 iPhone 发送后文件会自动保存到 Windows 下载目录。</span></li>
-            <li><span><b>iPhone 端：</b>隔空投送选择 <code>s3bridge</code>，确保接收设置为“所有人（10 分钟）”。</span></li>
-            <li><span><b>浏览器提示：</b>Chrome 询问“是否允许下载多个文件”时请点击“允许”，否则后续自动接收会被浏览器拦截。</span></li>
-            <li><span><b>反向发送：</b>点击“发送到 iPhone”时自动接收会临时让路，发送结束后自动恢复等待。</span></li>
-            <li><span><b>中途取消：</b>可在 iPhone 上取消或关闭下载窗口；设备会清理本次会话，并自动恢复等待。</span></li>
+            <li><span><b>待机只监听，不预先接收。</b>保持此页面在前台打开；iPhone 开始发送后会弹出确认框。</span></li>
+            <li><span><b>必须确认：</b>点击“确认接收”后才开始下载并保存到 Windows；点“拒绝”或等待超时则取消本次发送。</span></li>
+            <li><span><b>iPhone 端：</b>隔空投送选择 <code>s3bridge</code>；发送时请保持亮屏并停留在隔空投送界面。</span></li>
+            <li><span><b>发送到 iPhone：</b>选择文件后点击发送，等待页面列出可接收目标，再点选一个目标开始发送。</span></li>
+            <li><span><b>半双工：</b>接收等待确认或传输进行中不能发送；发送进行中也不会弹出接收确认。</span></li>
           </ul>
           <a class="text-link" href="/demo-download">下载 64 KiB 测试文件验证链路
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
@@ -472,6 +490,25 @@
       <span>ESP32-S3 AirDrop Bridge · 双向离线本地传输 · 无云端中转</span>
     </footer>
   </div>
+  <div class="confirm-backdrop" id="confirmBackdrop" hidden>
+    <div class="confirm-card" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+      <div class="confirm-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg>
+      </div>
+      <p class="confirm-kicker">来自 iPhone 的隔空投送</p>
+      <h2 id="confirmTitle">iPhone 想发送文件</h2>
+      <div class="confirm-file">
+        <strong id="confirmFileName">—</strong>
+        <small id="confirmFileMeta">—</small>
+      </div>
+      <p class="confirm-countdown" id="confirmCountdown">请在 02:00 内确认</p>
+      <div class="confirm-actions">
+        <button class="confirm-btn decline" id="confirmDecline" type="button">拒绝</button>
+        <button class="confirm-btn accept" id="confirmAccept" type="button">确认接收</button>
+      </div>
+      <p class="confirm-note">只有点击“确认接收”后才会开始把文件流式保存到 Windows 下载目录；设备不保存完整文件。</p>
+    </div>
+  </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script>
@@ -490,27 +527,13 @@
       };
       const DOWNLOAD_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7.5 11 4.5 4.5L16.5 11"/><path d="M5 20h14"/></svg>';
       const SPINNER = '<span class="btn-spinner"></span>';
-      const AUTO_KEY = 'airdrop-auto-receive';
-      // How long an automatic arm attempt waits for Chrome to actually issue
-      // the pending download request before we assume it was blocked.
-      const ARM_CONFIRM_MS = 12000;
-      const BUSY = new Set(['arming', 'armed', 'connecting', 'streaming', 'draining']);
+      const BUSY = new Set(['confirm', 'connecting', 'streaming', 'draining']);
       const TRANSFER = new Set(['connecting', 'streaming', 'draining']);
-
-      function loadAutoPreference() {
-        try { return localStorage.getItem(AUTO_KEY) !== '0'; } catch (error) { return true; }
-      }
-      function saveAutoPreference(value) {
-        try { localStorage.setItem(AUTO_KEY, value ? '1' : '0'); } catch (error) { /* private mode */ }
-      }
+      const BASE_TITLE = 'S3 AirDrop Bridge · 实时接收';
 
       const view = {
-        phase: 'idle',
-        auto: loadAutoPreference(),
+        phase: 'standby',
         requested: false,
-        external: false,
-        armedAt: 0,
-        armStartedAt: 0,
         startGeneration: null,
         last: null,
         speed: null,
@@ -519,10 +542,12 @@
         polling: false,
         refreshBusy: false,
         frame: null,
-        autoTimer: 0,
-        armSeq: 0,
-        releasingForSend: false,
-        ignoreConsumerUntil: 0
+        frameSeq: 0,
+        armedAt: 0,
+        confirmStartedAt: 0,
+        confirmTimeoutMs: 120000,
+        declining: false,
+        settleTimer: 0
       };
 
       function formatBytes(bytes) {
@@ -552,42 +577,38 @@
       }
       function busy() { return BUSY.has(view.phase); }
       function transferActive() { return TRANSFER.has(view.phase); }
-      function autoArmedByUs() {
-        return view.requested && (view.phase === 'arming' || view.phase === 'armed' || view.phase === 'connecting');
-      }
+      function receiveBlocksSend() { return view.phase === 'confirm' || transferActive(); }
       function latestStatus() { return view.last || {}; }
+      function clearSettleTimer() {
+        if (view.settleTimer) {
+          clearTimeout(view.settleTimer);
+          view.settleTimer = 0;
+        }
+      }
 
       function phaseMeta(phase, status) {
         const delivered = Number(status.delivered || 0);
         const size = Number(status.size || 0);
         switch (phase) {
-          case 'arming':
-            return { chip: '正在启用', chipClass: 'busy', title: '正在开启自动接收…', desc: '如果浏览器地址栏提示“允许下载多个文件”，请点击允许；否则请点击下方按钮重新启用。', btn: '正在开启自动接收…' };
-          case 'armed':
-            return view.auto
-              ? { chip: '自动接收中', chipClass: 'busy', title: '正在等待 iPhone 发送…', desc: '无需点击。保持此页面打开，直接在 iPhone 上选择 s3bridge 发送，文件会自动保存到 Windows 下载目录。', btn: '自动接收中' }
-              : { chip: '等待发送', chipClass: 'busy', title: '正在等待 iPhone 发送…', desc: '保持此页面打开，现在可以在 iPhone 上选择 s3bridge 并发送文件。', btn: '等待 iPhone 发送…' };
-          case 'external':
-            return { chip: '其他页面接收中', chipClass: 'busy', title: '另一个页面正在等待接收', desc: '同一时间只支持一个接收页面。请关闭其他打开本页面的标签页，这里会自动接管。', btn: '由其他页面接收' };
+          case 'standby':
+            return { chip: '待机中', chipClass: 'busy', title: '等待 iPhone 发送…', desc: '保持此页面打开。iPhone 开始隔空投送后会弹出确认，点击“确认接收”后才开始保存文件。', btn: '待机监听中' };
+          case 'confirm':
+            return { chip: '等待确认', chipClass: 'warn', title: 'iPhone 想发送文件', desc: '请在下方弹窗中点击“确认接收”或“拒绝”；未确认前不会开始保存。', btn: '等待确认…' };
           case 'connecting':
-            return { chip: '已连接', chipClass: 'busy', title: 'iPhone 已连接', desc: '正在读取文件信息，马上开始实时传输。', btn: '正在准备接收…' };
+            return { chip: '已确认', chipClass: 'busy', title: '正在准备接收…', desc: '已确认接收，正在连接并把文件流式保存到 Windows 下载目录。', btn: '正在准备接收…' };
           case 'streaming':
           case 'draining':
             return { chip: phase === 'draining' ? '正在收尾' : '实时传输中', chipClass: 'stream', title: phase === 'draining' ? '正在完成接收…' : '正在实时接收', desc: '文件正从 iPhone 直接流向 Windows 下载。请保持 USB 连接与页面打开。', btn: '正在接收…' };
           case 'complete':
-            return view.auto
-              ? { chip: '已完成', chipClass: 'done', title: '接收完成', desc: '文件已自动保存到 Windows 下载目录。正在准备接收下一个文件…', btn: '再次接收' }
-              : { chip: '已完成', chipClass: 'done', title: '接收完成', desc: '文件已送达 Windows 下载。请在 Chrome 下载栏确认保存完成。', btn: '再次接收' };
+            return { chip: '已完成', chipClass: 'done', title: '接收完成', desc: '文件已保存到 Windows 下载目录。即将回到待机监听…', btn: '接收完成' };
           case 'aborted':
-            return { chip: '已中断', chipClass: 'warn', title: '传输已中断', desc: (size ? `已送达 ${formatBytes(delivered)}，共 ${formatBytes(size)}。` : '本次接收已取消或连接中断。') + (view.auto ? '正在自动恢复等待…' : '可以直接重新接收。'), btn: '重新接收' };
-          case 'blocked':
-            return { chip: '需要启用', chipClass: 'warn', title: '浏览器拦截了自动接收', desc: 'Chrome 可能限制了自动下载多个文件。请在地址栏的下载提示中点击“允许”，或点击下方按钮手动启用自动接收。', btn: '点击启用自动接收' };
+            return { chip: '已中断', chipClass: 'warn', title: '传输已中断', desc: (size ? `已送达 ${formatBytes(delivered)}，共 ${formatBytes(size)}。` : '本次接收已取消或连接中断。') + '即将回到待机监听…', btn: '已中断' };
+          case 'external':
+            return { chip: '其他页面接收中', chipClass: 'busy', title: '另一个页面正在接收文件', desc: '同一时间只支持一个接收页面；完成后这里会自动回到待机监听。', btn: '由其他页面接收' };
           case 'error':
-            return { chip: '启动失败', chipClass: 'err', title: '未能启动接收', desc: '没有连接到等待中的接收服务，请检查 USB 连接后重试。', btn: '重试接收' };
+            return { chip: '设备离线', chipClass: 'err', title: '未能读取接收状态', desc: '请检查 USB 连接；恢复后页面会自动回到待机监听。', btn: '设备连接中断' };
           default:
-            return view.auto
-              ? { chip: '准备就绪', chipClass: '', title: '即将自动开启接收…', desc: '页面会自动进入等待状态，无需点击接收按钮。', btn: '准备接收…' }
-              : { chip: '准备就绪', chipClass: '', title: '准备就绪', desc: '点击“开始实时接收”，这里会立刻变为等待状态。', btn: '开始实时接收' };
+            return { chip: '待机中', chipClass: 'busy', title: '等待 iPhone 发送…', desc: '保持此页面打开。iPhone 开始发送后会弹出确认，点击“确认接收”后才开始保存文件。', btn: '待机监听中' };
         }
       }
 
@@ -598,54 +619,74 @@
           item.classList.remove('active', 'done', 'error');
           if (phase === 'complete') {
             item.classList.add('done');
-          } else if (phase === 'aborted' || phase === 'error' || phase === 'blocked') {
-            if (step === 1) item.classList.add(phase === 'aborted' ? 'done' : 'error');
-            else if (step === 2) item.classList.add('error');
-          } else if (BUSY.has(phase)) {
+          } else if (phase === 'standby') {
+            if (step === 1) item.classList.add('active');
+          } else if (phase === 'confirm' || phase === 'external') {
             if (step === 1) item.classList.add('done');
             else if (step === 2) item.classList.add('active');
-          } else {
-            if (step === 1) item.classList.add('active');
+          } else if (phase === 'connecting' || phase === 'streaming' || phase === 'draining') {
+            if (step === 1 || step === 2) item.classList.add('done');
+            else if (step === 3) item.classList.add('active');
+          } else if (phase === 'aborted' || phase === 'error') {
+            if (step === 1) item.classList.add('done');
+            else if (step === 2) item.classList.add('error');
           }
         }
+      }
+
+      function showConfirmModal(status) {
+        $('confirmFileName').textContent = status.name || '未知文件';
+        $('confirmFileMeta').textContent = `大小 ${formatBytes(Number(status.size || 0))} · 来自 iPhone · 点击确认后才开始保存`;
+        $('confirmBackdrop').hidden = false;
+        updateCountdown();
+      }
+      function hideConfirmModal() {
+        $('confirmBackdrop').hidden = true;
+      }
+      function updateCountdown() {
+        if (view.phase !== 'confirm') return;
+        const total = Math.max(1000, Number(view.confirmTimeoutMs || 120000));
+        const elapsed = Date.now() - view.confirmStartedAt;
+        const remain = Math.max(0, total - elapsed);
+        const el = $('confirmCountdown');
+        el.textContent = remain > 0 ? `请在 ${formatDuration(remain)} 内确认，超时将自动取消` : '等待确认超时，正在取消…';
+        el.classList.toggle('warn', remain <= 15000);
+        if (remain <= 0 && !view.declining) declineReceive();
       }
 
       function render() {
         const status = latestStatus();
         const phase = view.phase;
-        const meta = phaseMeta(phase, status);
-        const active = busy();
-        const external = phase === 'external';
-        $('radar').dataset.phase = phase === 'arming' ? 'armed' : phase;
-        $('radarIcon').innerHTML = ICONS[phase === 'arming' ? 'armed' : phase] || ICONS.idle;
+        const sendBusy = sendActive() || send.reserving;
+        let meta = phaseMeta(phase, status);
+        if (sendBusy && (phase === 'standby' || phase === 'error')) {
+          meta = { chip: '发送中', chipClass: 'busy', title: '正在发送到 iPhone…', desc: '发送任务进行中，完成后自动回到待机接收。', btn: '发送任务进行中' };
+        }
+        const active = phase !== 'error' && phase !== 'external';
+        $('radar').dataset.phase = phase === 'standby' || phase === 'confirm' ? 'armed' : phase;
+        $('radarIcon').innerHTML = ICONS[phase === 'standby' ? 'armed' : phase] || ICONS.idle;
         $('stateChip').textContent = meta.chip;
         $('stateChip').className = `state-chip ${meta.chipClass}`.trim();
         $('stateTitle').textContent = meta.title;
         $('stateDesc').textContent = meta.desc;
-        const blockedBySend = sendActive();
-        $('btnLabel').textContent = blockedBySend ? '发送任务进行中' : meta.btn;
+        $('btnLabel').textContent = meta.btn;
         $('btnIcon').innerHTML = active ? SPINNER : DOWNLOAD_ICON;
         const btn = $('receiveBtn');
         btn.classList.toggle('is-busy', active);
-        btn.classList.toggle('is-blocked', (blockedBySend || external) && !active);
-        btn.disabled = active || blockedBySend || external;
-        btn.setAttribute('aria-disabled', btn.disabled ? 'true' : 'false');
-        $('step1Title').textContent = view.auto ? '自动进入等待' : '点击开始接收';
-        $('step1Hint').textContent = view.auto ? '打开页面即准备接收' : '电脑进入等待';
-        $('receiveHint').textContent = view.auto
-          ? '保持此页面打开即可，无需每次点击接收。发送到 iPhone 时会自动让路，发送结束后自动恢复等待。'
-          : '先点击按钮，再用 iPhone 发送文件。接收过程中请保持此页面打开，进度会在这里实时更新。';
+        btn.disabled = true;
+        btn.setAttribute('aria-disabled', 'true');
 
         const size = Number(status.size || 0);
         const delivered = Number(status.delivered || 0);
         const hasProgress = phase === 'streaming' || phase === 'draining' || phase === 'complete' || phase === 'aborted' || (phase === 'connecting' && size > 0);
         $('progressWrap').hidden = !hasProgress;
+        let percent = 0;
         if (hasProgress) {
-          let ratio = size > 0 ? Math.max(0, Math.min(1, delivered / size)) : 0;
-          let percent = phase === 'complete' ? 100 : Math.floor(ratio * 100);
+          const ratio = size > 0 ? Math.max(0, Math.min(1, delivered / size)) : 0;
+          percent = phase === 'complete' ? 100 : Math.floor(ratio * 100);
           if (phase === 'streaming' && percent >= 100) percent = 99;
           $('fileName').textContent = status.name || '正在等待文件…';
-          $('fileMeta').textContent = phase === 'complete' ? `已${view.auto ? '自动' : ''}保存到 Windows 下载 · ${formatBytes(size)}` : (phase === 'aborted' ? `已中断 · ${formatBytes(delivered)} / ${formatBytes(size)}` : '来自 iPhone · 不落盘 · 实时写入');
+          $('fileMeta').textContent = phase === 'complete' ? `已保存到 Windows 下载 · ${formatBytes(size)}` : (phase === 'aborted' ? `已中断 · ${formatBytes(delivered)} / ${formatBytes(size)}` : '来自 iPhone · 不落盘 · 实时写入');
           $('percent').textContent = `${percent}%`;
           $('progressBar').style.width = `${percent}%`;
           $('progressBar').classList.toggle('busy', phase === 'streaming' || phase === 'draining' || phase === 'connecting');
@@ -654,127 +695,79 @@
           $('fileSize').textContent = size > 0 ? formatBytes(size) : '—';
           $('speed').textContent = phase === 'streaming' || phase === 'draining' ? formatRate(view.speed) : (phase === 'complete' ? '已完成' : '—');
         }
-        $('waitTimer').hidden = !active;
-        if (active) {
+        const showTimer = phase === 'streaming' || phase === 'draining';
+        $('waitTimer').hidden = !showTimer;
+        if (showTimer) {
           const elapsed = view.armedAt ? Date.now() - view.armedAt : 0;
-          $('timerText').textContent = (phase === 'streaming' || phase === 'draining' ? '本次已用 ' : '已等待 ') + formatDuration(elapsed);
+          $('timerText').textContent = '本次已用 ' + formatDuration(elapsed);
         }
+        const showModal = phase === 'confirm' && !sendBusy && !view.declining;
+        if (showModal) {
+          showConfirmModal(status);
+          $('confirmAccept').disabled = false;
+          $('confirmDecline').disabled = false;
+        } else {
+          hideConfirmModal();
+        }
+        if (showModal) document.title = '【待确认】iPhone 想发送文件 · S3 AirDrop Bridge';
+        else if (phase === 'streaming' || phase === 'draining') document.title = `接收中 ${percent}% · S3 AirDrop Bridge`;
+        else if (phase === 'complete') document.title = '接收完成 · S3 AirDrop Bridge';
+        else if (sendBusy) document.title = '发送中 · S3 AirDrop Bridge';
+        else document.title = BASE_TITLE;
         setSteps(phase);
+        // Keep the send controls in sync when the receive phase changes
+        // (e.g. disable the picker/send button while a confirmation is open).
+        renderSend();
       }
 
       function tickTimer() {
-        if (!busy()) return;
-        // Avoid re-running the DOM work on every poll for the timer only.
-        const elapsed = view.armedAt ? Date.now() - view.armedAt : 0;
-        $('timerText').textContent = (view.phase === 'streaming' || view.phase === 'draining' ? '本次已用 ' : '已等待 ') + formatDuration(elapsed);
+        if (view.phase === 'confirm') {
+          updateCountdown();
+          return;
+        }
+        if (view.phase === 'streaming' || view.phase === 'draining') {
+          const elapsed = view.armedAt ? Date.now() - view.armedAt : 0;
+          $('timerText').textContent = '本次已用 ' + formatDuration(elapsed);
+        }
       }
       setInterval(tickTimer, 500);
 
-      function clearAutoTimer() {
-        if (view.autoTimer) {
-          clearTimeout(view.autoTimer);
-          view.autoTimer = 0;
-        }
-      }
-
-      function removeArmFrame() {
+      function removeFrame() {
         if (view.frame) {
           const frame = view.frame;
           view.frame = null;
           try { frame.src = 'about:blank'; } catch (error) { /* ignore */ }
           try { frame.remove(); } catch (error) { /* ignore */ }
         }
-        view.armSeq++;
+        view.frameSeq++;
       }
 
-      function disarmReceive() {
-        // Removing the hidden iframe aborts our pending GET /airdrop-live.
-        // The device sees the closed socket and detaches the consumer.
-        removeArmFrame();
-        view.requested = false;
-        view.external = false;
-        view.armedAt = 0;
-        view.armStartedAt = 0;
-        view.speed = null;
-        view.lastSample = null;
-        // The device needs one wait slice to notice the closed socket; ignore
-        // our own briefly lingering consumer flag so the UI does not flash
-        // "another page is receiving".
-        view.ignoreConsumerUntil = Date.now() + 900;
-      }
-
-      function finishRequested(nextPhase, status) {
-        removeArmFrame();
-        view.phase = nextPhase;
-        view.requested = false;
-        view.external = false;
-        view.armedAt = 0;
-        view.armStartedAt = 0;
-        view.speed = null;
-        view.lastSample = null;
-        view.last = status;
-      }
-
-      function armReceive(reason) {
-        clearAutoTimer();
-        if (reason === 'auto') {
-          if (!view.auto || view.phase === 'blocked' || view.phase === 'error') return false;
-        }
-        if (sendActive() || send.reserving || transferActive() || view.releasingForSend) return false;
-        const status = view.last;
-        if (reason === 'auto') {
-          if (!status || !status.enabled || status.consumer) return false;
-        }
-        if (view.requested || view.frame) {
-          setTimeout(pollLive, 60);
-          return true;
-        }
-        removeArmFrame();
-        view.requested = true;
-        view.external = false;
-        view.phase = 'arming';
-        view.armedAt = Date.now();
-        view.armStartedAt = Date.now();
-        view.startGeneration = status ? Number(status.generation || 0) : 0;
-        view.speed = null;
-        view.lastSample = null;
-        view.requestErrors = 0;
-        if (view.last && view.last.state !== 'streaming' && view.last.state !== 'draining' && view.last.state !== 'open') {
-          // Hide the previous file name/progress while we wait for the next one.
-          view.last = Object.assign({}, view.last, { state: 'idle', consumer: false, available: false, name: '', size: 0, delivered: 0, received: 0, buffered: 0 });
-        }
-        const frame = document.createElement('iframe');
-        frame.style.display = 'none';
-        frame.setAttribute('aria-hidden', 'true');
-        frame.tabIndex = -1;
-        frame.dataset.arm = String(view.armSeq);
-        frame.src = '/airdrop-live';
-        document.body.appendChild(frame);
-        view.frame = frame;
-        render();
-        setTimeout(pollLive, 80);
-        return true;
-      }
-
-      function scheduleAutoArm(delay) {
-        if (!view.auto || view.autoTimer || sendActive() || send.reserving || transferActive() || view.releasingForSend) return;
-        view.autoTimer = setTimeout(() => {
-          view.autoTimer = 0;
-          armReceive('auto');
+      function settleToStandby(delay) {
+        clearSettleTimer();
+        view.settleTimer = setTimeout(() => {
+          view.settleTimer = 0;
+          if (view.phase === 'complete' || view.phase === 'aborted') {
+            view.phase = 'standby';
+            view.requested = false;
+            view.armedAt = 0;
+            view.speed = null;
+            view.lastSample = null;
+            if (view.last) view.last = Object.assign({}, view.last, { awaiting: false });
+            render();
+          }
         }, delay);
       }
 
-      function maybeAutoArm() {
-        if (!view.auto || sendActive() || send.reserving || transferActive() || view.releasingForSend) return;
-        if (view.requested || view.frame) return;
-        if (view.phase === 'blocked' || view.phase === 'error' || view.phase === 'external') return;
-        const status = view.last;
-        if (!status || !status.enabled || status.consumer) return;
-        const state = status.state;
-        if (state === 'complete') { scheduleAutoArm(1600); return; }
-        if (state === 'aborted') { scheduleAutoArm(2400); return; }
-        if (state === 'idle' || state === 'open' || state === 'streaming' || state === 'draining') {
-          scheduleAutoArm(180);
+      function finishRequested(nextPhase, status) {
+        removeFrame();
+        view.phase = nextPhase;
+        view.requested = false;
+        view.armedAt = 0;
+        view.speed = null;
+        view.lastSample = null;
+        view.last = status;
+        if (nextPhase === 'complete' || nextPhase === 'aborted') {
+          settleToStandby(nextPhase === 'complete' ? 1800 : 2400);
         }
       }
 
@@ -784,146 +777,140 @@
         if (!status || !status.enabled) {
           view.phase = 'error';
           view.requested = false;
-          view.external = false;
+          hideConfirmModal();
           return;
         }
         const state = status.state;
-        const generation = Number(status.generation || 0);
         const consumer = Boolean(status.consumer);
+        const awaiting = Boolean(status.awaiting);
         if (view.requested) {
-          const genChanged = view.startGeneration === null || generation !== view.startGeneration;
-          if (genChanged && (state === 'streaming' || state === 'draining')) {
-            view.external = false;
+          if (state === 'streaming' || state === 'draining') {
             if (view.phase !== state) { view.speed = null; view.lastSample = null; }
             view.phase = state;
-          } else if (genChanged && state === 'complete') {
-            finishRequested('complete', status);
-            return;
-          } else if (genChanged && state === 'aborted') {
-            finishRequested('aborted', status);
-            return;
-          } else if (genChanged && state === 'open') {
-            view.phase = 'connecting';
-          } else if (state === 'streaming' || state === 'draining') {
-            // Same generation: this page attached to an upload already running.
-            if (view.phase !== state) { view.speed = null; view.lastSample = null; }
-            view.phase = state;
-          } else if (state === 'open') {
-            view.phase = 'connecting';
-          } else if (state === 'complete' || state === 'aborted') {
-            // Old terminal status from the previous generation: ignore it
-            // until the new download is attached and a new upload begins.
-            if (consumer) view.phase = 'armed';
-            else if (view.phase !== 'arming') view.phase = 'arming';
-          } else if (consumer) {
-            view.phase = 'armed';
             view.armedAt = view.armedAt || Date.now();
-          } else if (view.phase !== 'arming') {
-            view.phase = 'arming';
-          }
-          if (view.phase === 'arming' && Date.now() - view.armStartedAt > ARM_CONFIRM_MS) {
-            // The browser never issued the pending request: automatic
-            // downloads were most likely blocked by Chrome.
-            finishRequested('blocked', status);
-            toast('浏览器拦截了自动接收，请点击按钮重新启用');
-            return;
-          }
-          if (view.phase === 'streaming' || view.phase === 'draining') {
-            const now = Date.now();
-            const delivered = Number(status.delivered || 0);
-            if (view.lastSample) {
-              const dt = now - view.lastSample.t;
-              if (dt >= 420) {
-                const instant = Math.max(0, (delivered - view.lastSample.delivered) * 1000 / dt);
-                view.speed = view.speed === null ? instant : view.speed * 0.62 + instant * 0.38;
+            if (!consumer && awaiting && Date.now() - view.armedAt > 3500) {
+              removeFrame();
+              view.requested = false;
+              view.phase = 'confirm';
+              view.confirmStartedAt = Date.now();
+              toast('未能开始下载，请再次点击“确认接收”');
+            } else {
+              const now = Date.now();
+              const delivered = Number(status.delivered || 0);
+              if (view.lastSample) {
+                const dt = now - view.lastSample.t;
+                if (dt >= 420) {
+                  const instant = Math.max(0, (delivered - view.lastSample.delivered) * 1000 / dt);
+                  view.speed = view.speed === null ? instant : view.speed * 0.62 + instant * 0.38;
+                  view.lastSample = { t: now, delivered };
+                }
+              } else {
                 view.lastSample = { t: now, delivered };
               }
-            } else {
-              view.lastSample = { t: now, delivered };
             }
+          } else if (state === 'complete') {
+            finishRequested('complete', status);
+          } else if (state === 'aborted') {
+            finishRequested('aborted', status);
+          } else if ((state === 'open' || state === 'idle') && Date.now() - view.armedAt > 4000) {
+            removeFrame();
+            view.requested = false;
+            view.phase = 'standby';
+            toast('本次发送已结束，未能开始接收');
           }
-        } else if (state === 'streaming' || state === 'draining') {
-          view.phase = state;
-          view.external = true;
-          view.armedAt = view.armedAt || Date.now();
-          view.requested = false;
-        } else if (state === 'open') {
-          view.phase = consumer ? 'connecting' : 'idle';
-          view.external = consumer;
-        } else if (state === 'idle' && consumer) {
-          if (Date.now() < view.ignoreConsumerUntil) {
-            view.phase = 'idle';
-            view.external = false;
-          } else {
-            view.phase = 'external';
-            view.external = true;
+          return;
+        }
+        if (state === 'streaming' || state === 'draining') {
+          if (consumer) {
+            if (view.phase !== 'external') {
+              view.phase = 'external';
+              hideConfirmModal();
+            }
+          } else if (awaiting) {
+            if (view.declining) {
+              if (view.phase !== 'standby') view.phase = 'standby';
+            } else if (view.phase !== 'confirm' && view.phase !== 'external') {
+              view.phase = 'confirm';
+              view.confirmStartedAt = Date.now();
+              view.confirmTimeoutMs = Number(status.accept_timeout_ms || 120000);
+              toast('iPhone 想发送文件，请在弹窗中确认接收');
+            }
+          } else if (view.phase !== 'external') {
+            view.phase = 'standby';
           }
         } else if (state === 'complete') {
-          view.phase = 'complete';
-          view.external = false;
-          view.requested = false;
-          view.armedAt = 0;
+          if (view.phase !== 'complete' && view.phase !== 'aborted') {
+            view.phase = 'standby';
+          }
         } else if (state === 'aborted') {
-          view.phase = 'aborted';
-          view.external = false;
-          view.requested = false;
-          view.armedAt = 0;
-        } else if (!consumer) {
-          view.phase = 'idle';
-          view.external = false;
-          view.armedAt = 0;
-          view.speed = null;
-          view.lastSample = null;
+          if (view.phase === 'confirm') {
+            view.phase = 'standby';
+            toast('本次发送已取消或等待确认超时');
+          } else if (view.phase !== 'aborted') {
+            view.phase = 'standby';
+          }
+        } else if (state === 'idle' || state === 'open') {
+          if (view.phase === 'confirm') {
+            view.phase = 'standby';
+            toast('本次发送已取消或等待确认超时');
+          } else if (view.phase !== 'complete' && view.phase !== 'aborted') {
+            view.phase = 'standby';
+          }
         }
         if (previous && previous.state === 'complete' && state !== 'complete' && view.phase === 'complete') {
-          view.phase = 'idle';
+          view.phase = 'standby';
         }
       }
 
-      $('receiveBtn').addEventListener('click', event => {
-        event.preventDefault();
-        if (sendActive() || send.reserving) {
-          toast('发送任务进行中，请等待完成后再接收');
+      function acceptReceive() {
+        if (view.phase !== 'confirm' || view.declining || sendActive() || send.reserving) return;
+        const status = view.last || {};
+        if (!status.awaiting || status.consumer) {
+          toast('该发送已结束，无法接收');
           return;
         }
-        if (transferActive()) return;
-        if (view.phase === 'external') {
-          toast('另一个页面正在等待接收，请关闭其他标签页');
-          return;
-        }
-        if (autoArmedByUs()) {
-          setTimeout(pollLive, 60);
-          return;
-        }
-        // A real click is also the user gesture Chrome wants when automatic
-        // downloads are restricted; arm immediately and give synchronous feedback.
-        armReceive('manual');
-      });
-
-      $('autoToggle').checked = view.auto;
-      $('autoToggle').addEventListener('change', event => {
-        view.auto = Boolean(event.target.checked);
-        saveAutoPreference(view.auto);
-        clearAutoTimer();
-        if (!view.auto) {
-          if (view.phase === 'arming' || view.phase === 'armed' || view.phase === 'connecting') {
-            disarmReceive();
-            view.phase = 'idle';
-            setTimeout(pollLive, 60);
-          }
-        } else {
-          if (view.phase === 'blocked' || view.phase === 'error' || view.phase === 'idle') {
-            view.phase = 'idle';
-            armReceive('manual');
-          }
-        }
+        view.requested = true;
+        view.phase = 'connecting';
+        view.armedAt = Date.now();
+        view.speed = null;
+        view.lastSample = null;
+        view.requestErrors = 0;
+        clearSettleTimer();
+        hideConfirmModal();
+        const frame = document.createElement('iframe');
+        frame.style.display = 'none';
+        frame.setAttribute('aria-hidden', 'true');
+        frame.tabIndex = -1;
+        frame.dataset.receive = String(++view.frameSeq);
+        frame.src = '/airdrop-live';
+        document.body.appendChild(frame);
+        view.frame = frame;
         render();
-      });
+        setTimeout(pollLive, 60);
+      }
+
+      async function declineReceive() {
+        if (view.phase !== 'confirm' || view.declining) return;
+        view.declining = true;
+        view.phase = 'standby';
+        hideConfirmModal();
+        render();
+        try {
+          await fetch('/api/airdrop-live/decline', { method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(3000) });
+        } catch (error) { /* device may already have aborted */ }
+        toast('已拒绝本次接收');
+        setTimeout(() => { view.declining = false; }, 900);
+        setTimeout(pollLive, 80);
+      }
+
+      $('confirmAccept').addEventListener('click', acceptReceive);
+      $('confirmDecline').addEventListener('click', declineReceive);
 
       async function pollLive() {
         if (view.polling) return;
         view.polling = true;
-        let delay = busy() ? 320 : (view.phase === 'external' ? 450 : 1600);
+        let delay = view.phase === 'error' ? 2400
+          : (view.phase === 'standby' || view.phase === 'complete' || view.phase === 'aborted' || view.phase === 'external') ? 550 : 320;
         try {
           const response = await fetch('/api/airdrop-live', {
             cache: 'no-store',
@@ -934,15 +921,15 @@
           view.requestErrors = 0;
           consumeStatus(status);
           render();
-          maybeAutoArm();
         } catch (error) {
           view.requestErrors++;
-          if (view.requested && view.requestErrors >= 2 && Date.now() - view.armedAt > 2600) {
-            finishRequested('error', view.last);
+          if (view.requestErrors >= 2 && view.phase !== 'error' && !view.requested) {
+            view.phase = 'error';
+            hideConfirmModal();
             render();
-            toast('读取接收进度失败，请检查 USB 连接');
+            toast('读取接收状态失败，请检查 USB 连接');
           }
-          delay = view.requested ? 450 : 2400;
+          delay = view.requested ? 700 : 2400;
         } finally {
           view.polling = false;
           setTimeout(pollLive, delay);
@@ -968,13 +955,15 @@
         phase: 'idle', localFile: null, backendReady: false, remoteName: '', remoteSize: 0,
         uploadPercent: 0, uploadedBytes: 0, maxBytes: 4 * 1024 * 1024, error: '', localError: '',
         ignoreRemoteTerminal: false, startedAt: 0, speed: null, lastSample: null, last: null,
-        polling: false, xhr: null, requestErrors: 0, reserving: false
+        polling: false, xhr: null, requestErrors: 0, reserving: false,
+        targets: [], targetTimeoutMs: 60000, selecting: false
       };
 
       function sendActive() { return SEND_BUSY.has(send.phase); }
       function sendErrorText(code) {
         switch (code) {
           case 'peer_timeout': return '未发现可接收的 iPhone。请确认已解锁亮屏、隔空投送设为“所有人（10 分钟）”，并停留在接收面板后重试。';
+          case 'target_timeout': return '等待选择发送目标超时。请重新发送并在列表中选择一个目标。';
           case 'tcp_failed': return '已发现 iPhone，但建立连接失败，请重试。';
           case 'tls_failed': return '与 iPhone 建立安全连接失败，请重试。';
           case 'accept_timeout': return '等待 iPhone 接受超时。请确认已解锁亮屏并停留在接收面板后重试。';
@@ -998,7 +987,7 @@
         return Number(send.remoteSize || (send.localFile ? send.localFile.size : 0) || 0);
       }
       function sendCanStart() {
-        return !sendActive() && !send.reserving && !transferActive() && ((send.localFile && !send.backendReady) || send.backendReady);
+        return !sendActive() && !send.reserving && !receiveBlocksSend() && ((send.localFile && !send.backendReady) || send.backendReady);
       }
       function sendMeta(phase) {
         const name = sendDisplayName();
@@ -1006,9 +995,11 @@
         switch (phase) {
           case 'selected': return { chip: '已选择', chipClass: 'busy', title: '准备发送到 iPhone', desc: `已选择 ${formatBytes(total)} 的文件，点击下方按钮开始发送。`, btn: '发送到 iPhone' };
           case 'staging': return { chip: '准备中', chipClass: 'busy', title: '正在准备文件…', desc: '把文件临时放入板卡 PSRAM，不会写入 Flash。', btn: '正在准备文件…' };
-          case 'discovering': return { chip: '正在寻找', chipClass: 'busy', title: '正在寻找 iPhone…', desc: '请保持 iPhone 解锁亮屏并停留在隔空投送接收面板。', btn: '正在寻找 iPhone…' };
-          case 'peer_found': return { chip: '已发现', chipClass: 'busy', title: '已发现 iPhone', desc: '正在准备与接收端建立连接。', btn: '正在准备连接…' };
-          case 'connecting': return { chip: '连接中', chipClass: 'busy', title: '正在连接 iPhone…', desc: '正在通过 AWDL 建立本地连接，请保持亮屏。', btn: '正在连接…' };
+          case 'discovering': return send.targets.length > 0
+            ? { chip: '选择目标', chipClass: 'busy', title: '请选择发送目标', desc: `发现 ${send.targets.length} 个可接收目标，点击下方目标开始发送。`, btn: '请选择目标' }
+            : { chip: '正在寻找', chipClass: 'busy', title: '正在寻找可接收的 iPhone…', desc: '请保持 iPhone 解锁亮屏并停留在隔空投送接收面板；发现后会在这里列出目标。', btn: '正在寻找目标…' };
+          case 'peer_found': return { chip: '已选择目标', chipClass: 'busy', title: '已选择发送目标', desc: '正在准备与所选接收端建立连接。', btn: '正在准备连接…' };
+          case 'connecting': return { chip: '连接中', chipClass: 'busy', title: '正在连接所选目标…', desc: '正在通过 AWDL 建立本地连接，请保持 iPhone 亮屏。', btn: '正在连接…' };
           case 'tls_handshake': return { chip: '连接中', chipClass: 'busy', title: '正在建立安全会话…', desc: '与 iPhone 协商加密连接，马上会显示接收提示。', btn: '正在建立连接…' };
           case 'waiting_accept': return { chip: '等待接受', chipClass: 'busy', title: '等待 iPhone 接受…', desc: '请在 iPhone 的隔空投送弹窗中点击“接受”。', btn: '等待 iPhone 接受…' };
           case 'uploading': return { chip: '发送中', chipClass: 'stream', title: '正在发送到 iPhone', desc: '文件正通过 AWDL 发往 iPhone，请保持亮屏并停留在接收界面。', btn: '正在发送…' };
@@ -1022,9 +1013,8 @@
         const phase = send.phase;
         const meta = sendMeta(phase);
         const active = sendActive();
-        // A merely armed receive download does not block composing a send;
-        // beginSend() releases it before the sender job starts.
-        const receiveActive = transferActive() || send.reserving;
+        // Only an incoming confirmation prompt or an active receive blocks send.
+        const receiveActive = receiveBlocksSend() || send.reserving;
         const name = sendDisplayName();
         const total = sendDisplaySize();
         const status = send.last || {};
@@ -1086,6 +1076,39 @@
           const elapsed = send.startedAt ? Date.now() - send.startedAt : 0;
           $('sendTimerText').textContent = (phase === 'staging' ? '正在准备 ' : phase === 'uploading' ? '本次已用 ' : '已等待 ') + formatDuration(elapsed);
         }
+        const targets = phase === 'discovering' && Array.isArray(send.targets) ? send.targets : [];
+        const targetsBox = $('sendTargets');
+        const targetSignature = targets.map(target => `${target.id}:${target.name}`).join('|');
+        if (targetsBox.dataset.sig !== targetSignature) {
+          targetsBox.dataset.sig = targetSignature;
+          targetsBox.textContent = '';
+          if (targets.length > 0) {
+            const title = document.createElement('p');
+            title.className = 'target-list-title';
+            title.textContent = `发现 ${targets.length} 个可接收目标，请选择一个开始发送：`;
+            targetsBox.appendChild(title);
+            for (const target of targets) {
+              const button = document.createElement('button');
+              button.type = 'button';
+              button.className = 'target-item';
+              button.dataset.targetId = String(target.id);
+              const left = document.createElement('span');
+              const strong = document.createElement('strong');
+              strong.textContent = `接收端 ${target.name || ('#' + target.id)}`;
+              const small = document.createElement('small');
+              small.textContent = `AirDrop 接收端 · 目标 ${Number(target.id) + 1}`;
+              left.appendChild(strong);
+              left.appendChild(small);
+              const arrow = document.createElement('span');
+              arrow.className = 'target-arrow';
+              arrow.textContent = '发送 →';
+              button.appendChild(left);
+              button.appendChild(arrow);
+              targetsBox.appendChild(button);
+            }
+          }
+        }
+        targetsBox.hidden = targets.length === 0;
       }
 
       function tickSendTimer() {
@@ -1100,6 +1123,9 @@
         send.last = status;
         if (Number(status.max_bytes) > 0) send.maxBytes = Number(status.max_bytes);
         const state = status.state;
+        send.targets = Array.isArray(status.targets) ? status.targets : [];
+        if (Number(status.target_timeout_ms) > 0) send.targetTimeoutMs = Number(status.target_timeout_ms);
+        if (state !== 'discovering') send.selecting = false;
         const activeStates = ['discovering', 'peer_found', 'connecting', 'tls_handshake', 'waiting_accept', 'uploading'];
         if (send.phase === 'staging' && send.xhr) return;
         if (send.phase === 'selected' && send.localFile && !send.backendReady) return;
@@ -1144,6 +1170,8 @@
           }
         } else if (state === 'complete') {
           send.phase = 'complete';
+          send.targets = [];
+          send.selecting = false;
           send.startedAt = 0;
           send.speed = null;
           send.lastSample = null;
@@ -1151,6 +1179,8 @@
           send.localError = '';
         } else if (state === 'failed') {
           send.phase = 'failed';
+          send.targets = [];
+          send.selecting = false;
           send.startedAt = 0;
           send.speed = null;
           send.lastSample = null;
@@ -1177,14 +1207,6 @@
           send.requestErrors = 0;
           adoptSendStatus(status);
           renderSend();
-          if (sendActive() && view.requested && view.phase === 'arming') {
-            // Another tab already started an outgoing transfer; stop trying
-            // to arm until it finishes.
-            finishRequested('idle', view.last);
-            renderSend();
-          }
-          if (sendActive() || send.reserving) clearAutoTimer();
-          else if (send.phase === 'complete' || send.phase === 'failed') maybeAutoArm();
           render();
         } catch (error) {
           send.requestErrors++;
@@ -1204,8 +1226,8 @@
 
       function chooseSendFile(file) {
         if (!file || sendActive() || send.reserving) return;
-        if (transferActive()) {
-          toast('iPhone 正在发送文件，请等待本次接收完成后再选择');
+        if (receiveBlocksSend()) {
+          toast(view.phase === 'confirm' ? '有 iPhone 文件等待确认，请先确认或拒绝' : '正在接收文件，请等待本次接收完成后再选择');
           return;
         }
         if (file.size === 0) {
@@ -1229,11 +1251,15 @@
         send.startedAt = 0;
         send.speed = null;
         send.lastSample = null;
+        send.targets = [];
+        send.selecting = false;
         renderSend();
       }
 
       async function startBackendSend() {
         send.phase = 'discovering';
+        send.targets = [];
+        send.selecting = false;
         send.startedAt = Date.now();
         send.speed = null;
         send.lastSample = null;
@@ -1264,8 +1290,8 @@
       function uploadAndStart() {
         const file = send.localFile;
         if (!file || sendActive()) return;
-        if (transferActive()) {
-          toast('iPhone 正在发送文件，请等待本次接收完成后再发送');
+        if (receiveBlocksSend()) {
+          toast(view.phase === 'confirm' ? '有 iPhone 文件等待确认，请先确认或拒绝' : '正在接收文件，请等待本次接收完成后再发送');
           return;
         }
         if (file.size === 0 || file.size > send.maxBytes) {
@@ -1273,6 +1299,8 @@
           return;
         }
         send.phase = 'staging';
+        send.targets = [];
+        send.selecting = false;
         send.uploadPercent = 0;
         send.uploadedBytes = 0;
         send.backendReady = false;
@@ -1327,68 +1355,10 @@
         xhr.send(file);
       }
 
-      async function readLiveStatus() {
-        try {
-          const response = await fetch('/api/airdrop-live', { cache: 'no-store', signal: AbortSignal.timeout(1500) });
-          if (!response.ok) return null;
-          return await response.json();
-        } catch (error) {
-          return null;
-        }
-      }
-
-      function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
-
-      async function releaseReceiveForSend() {
-        clearAutoTimer();
-        view.releasingForSend = true;
-        try {
-          // Never cancel an upload that is already in progress.
-          const initial = await readLiveStatus();
-          if (initial && initial.enabled && (initial.state === 'open' || initial.state === 'streaming' || initial.state === 'draining')) {
-            consumeStatus(initial);
-            render();
-            return { ok: false, message: 'iPhone 正在发送文件，请等待本次接收完成后再发送到 iPhone。' };
-          }
-          if (view.requested || view.frame) {
-            disarmReceive();
-            view.phase = 'idle';
-            if (view.last) {
-              view.last = Object.assign({}, view.last, { state: 'idle', consumer: false, available: false, name: '', size: 0, delivered: 0, received: 0, buffered: 0 });
-            }
-            render();
-          }
-          const deadline = Date.now() + 3500;
-          while (Date.now() < deadline) {
-            const status = await readLiveStatus();
-            if (status && status.enabled) {
-              if (status.state === 'open' || status.state === 'streaming' || status.state === 'draining') {
-                consumeStatus(status);
-                render();
-                return { ok: false, message: 'iPhone 正在发送文件，请等待本次接收完成后再发送到 iPhone。' };
-              }
-              if (!status.consumer) {
-                view.last = status;
-                view.phase = 'idle';
-                view.requested = false;
-                view.external = false;
-                view.armedAt = 0;
-                render();
-                return { ok: true };
-              }
-            }
-            await sleep(90);
-          }
-          return { ok: false, message: '接收连接正在释放，请稍后重试发送。' };
-        } finally {
-          view.releasingForSend = false;
-        }
-      }
-
-      async function beginSend() {
+      function beginSend() {
         if (sendActive() || send.reserving) return;
-        if (transferActive()) {
-          toast('iPhone 正在发送文件，请等待本次接收完成后再发送');
+        if (receiveBlocksSend()) {
+          toast(view.phase === 'confirm' ? '有 iPhone 文件等待确认，请先确认或拒绝' : '正在接收文件，请等待本次接收完成后再发送');
           return;
         }
         if (!send.backendReady && !send.localFile) {
@@ -1400,27 +1370,43 @@
           toast(file.size === 0 ? '请选择非空文件' : `文件超过发送上限 ${formatBytes(send.maxBytes)}`);
           return;
         }
-        send.reserving = true;
-        renderSend();
-        render();
+        if (send.backendReady) startBackendSend();
+        else uploadAndStart();
+      }
+
+      $('sendTargets').addEventListener('click', async event => {
+        const button = event.target.closest('.target-item');
+        if (!button || send.phase !== 'discovering' || send.selecting) return;
+        const targetId = Number(button.dataset.targetId);
+        if (!Number.isInteger(targetId)) return;
+        send.selecting = true;
+        button.classList.add('is-selected');
         try {
-          const released = await releaseReceiveForSend();
-          if (!released.ok) {
-            toast(released.message);
+          const response = await fetch('/api/airdrop-send/select', {
+            method: 'POST',
+            cache: 'no-store',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target: targetId }),
+            signal: AbortSignal.timeout(5000)
+          });
+          let data = null;
+          try { data = await response.json(); } catch {}
+          if (!response.ok || !data || !data.ok) {
+            toast(data && data.error === 'target_unavailable' ? '该目标已不可用，请重新选择' : '目标选择失败，请重试');
+            send.selecting = false;
+            setTimeout(pollSend, 60);
             return;
           }
-          if (send.backendReady) {
-            await startBackendSend();
-          } else {
-            uploadAndStart();
-          }
-        } finally {
-          send.reserving = false;
+          send.phase = 'peer_found';
+          send.localError = '';
           renderSend();
-          render();
-          if (!sendActive()) maybeAutoArm();
+          setTimeout(pollSend, 60);
+        } catch (error) {
+          toast('目标选择失败，请检查 USB 连接后重试');
+          send.selecting = false;
+          renderSend();
         }
-      }
+      });
 
       $('fileInput').addEventListener('change', event => {
         const file = event.target.files && event.target.files[0];
@@ -1429,7 +1415,7 @@
       });
       ['dragenter', 'dragover'].forEach(type => $('filePicker').addEventListener(type, event => {
         event.preventDefault();
-        if (!sendActive() && !send.reserving && !transferActive()) $('filePicker').classList.add('dragover');
+        if (!sendActive() && !send.reserving && !receiveBlocksSend()) $('filePicker').classList.add('dragover');
       }));
       ['dragleave', 'drop'].forEach(type => $('filePicker').addEventListener(type, event => {
         event.preventDefault();
@@ -1441,8 +1427,8 @@
       });
       $('sendBtn').addEventListener('click', () => {
         if (sendActive() || send.reserving) return;
-        if (transferActive()) {
-          toast('iPhone 正在发送文件，请等待本次接收完成后再发送');
+        if (receiveBlocksSend()) {
+          toast(view.phase === 'confirm' ? '有 iPhone 文件等待确认，请先确认或拒绝' : '正在接收文件，请等待本次接收完成后再发送');
           return;
         }
         beginSend();

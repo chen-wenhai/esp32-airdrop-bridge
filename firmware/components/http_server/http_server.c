@@ -139,7 +139,7 @@ static esp_err_t serve_airdrop_status(httpd_req_t *request)
     const bool available = provider != NULL && info.size == 0 &&
                            provider->get_info(provider->context, &info) &&
                            info.size != 0;
-    char json[320];
+    char json[512];
     int length;
     if (available) {
         char hex[BRIDGE_HTTP_SHA256_BYTES * 2 + 1];
@@ -217,6 +217,20 @@ static esp_err_t serve_airdrop_live_status(httpd_req_t *request)
     httpd_resp_set_type(request, "application/json");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
     return httpd_resp_sendstr(request, json);
+}
+
+static esp_err_t serve_airdrop_live_decline(httpd_req_t *request)
+{
+    const bridge_http_airdrop_live_provider_t *provider =
+        airdrop_live_provider(request);
+    bool declined = false;
+    if (provider != NULL && provider->decline != NULL) {
+        declined = provider->decline(provider->context);
+    }
+    httpd_resp_set_type(request, "application/json");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(request, declined ? "{\"ok\":true}\n"
+                                                : "{\"ok\":false}\n");
 }
 
 typedef struct {
@@ -304,6 +318,7 @@ static esp_err_t serve_airdrop_live_download(httpd_req_t *request)
 #if CONFIG_BRIDGE_AIRDROP_SENDER
 #define SENDER_FILE_URI "/api/airdrop-send/file"
 #define SENDER_START_URI "/api/airdrop-send/start"
+#define SENDER_SELECT_URI "/api/airdrop-send/select"
 #define SENDER_STATUS_URI "/api/airdrop-send/status"
 #define SENDER_MAX_NAME_BYTES 192U
 
@@ -355,7 +370,7 @@ static void sender_decode_name(const char *encoded, char *decoded, size_t capaci
 
 static esp_err_t serve_sender_status(httpd_req_t *request)
 {
-    char json[512];
+    char json[1280];
     if (!airdrop_sender_service_status_json(json, sizeof(json))) {
         return sender_send_json(request, "500 Internal Server Error",
                                 "{\"enabled\":false,\"error\":\"status_failed\"}\n");
@@ -375,6 +390,51 @@ static esp_err_t serve_sender_start(httpd_req_t *request)
     }
     return sender_send_json(request, "500 Internal Server Error",
                             "{\"ok\":false,\"error\":\"start_failed\"}\n");
+}
+
+static esp_err_t serve_sender_select(httpd_req_t *request)
+{
+    char body[96];
+    if (request->content_len == 0 || request->content_len >= sizeof(body)) {
+        return sender_send_json(request, "400 Bad Request",
+                                "{\"ok\":false,\"error\":\"bad_target\"}\n");
+    }
+    size_t received = 0;
+    while (received < request->content_len) {
+        const int got = httpd_req_recv(request, body + received,
+                                       request->content_len - received);
+        if (got == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (got <= 0) {
+            return sender_send_json(request, "400 Bad Request",
+                                    "{\"ok\":false,\"error\":\"bad_target\"}\n");
+        }
+        received += (size_t)got;
+    }
+    body[received] = '\0';
+    const char *key = strstr(body, "\"target\"");
+    const char *colon = key != NULL ? strchr(key + 8, ':') : NULL;
+    if (colon == NULL) {
+        return sender_send_json(request, "400 Bad Request",
+                                "{\"ok\":false,\"error\":\"bad_target\"}\n");
+    }
+    char *end = NULL;
+    const long target = strtol(colon + 1, &end, 10);
+    if (end == colon + 1 || target < 0 || target > 31) {
+        return sender_send_json(request, "400 Bad Request",
+                                "{\"ok\":false,\"error\":\"bad_target\"}\n");
+    }
+    const esp_err_t result = airdrop_sender_service_select_target((int)target);
+    if (result == ESP_OK) {
+        return sender_send_json(request, "200 OK", "{\"ok\":true}\n");
+    }
+    if (result == ESP_ERR_NOT_FOUND) {
+        return sender_send_json(request, "409 Conflict",
+                                "{\"ok\":false,\"error\":\"target_unavailable\"}\n");
+    }
+    return sender_send_json(request, "409 Conflict",
+                            "{\"ok\":false,\"error\":\"not_discovering\"}\n");
 }
 
 typedef struct {
@@ -532,6 +592,8 @@ esp_err_t bridge_http_server_start_with_providers(
          .handler = serve_airdrop_live_status, .user_ctx = &active_live},
         {.uri = BRIDGE_HTTP_AIRDROP_LIVE_PATH, .method = HTTP_GET,
          .handler = serve_airdrop_live_download, .user_ctx = &active_live},
+        {.uri = BRIDGE_HTTP_AIRDROP_LIVE_DECLINE_PATH, .method = HTTP_POST,
+         .handler = serve_airdrop_live_decline, .user_ctx = &active_live},
     };
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     // Live-stream downloads are handed off to a dedicated 8 KiB worker; keep
@@ -540,8 +602,9 @@ esp_err_t bridge_http_server_start_with_providers(
     config.max_open_sockets = 10;
     config.lru_purge_enable = true;
 #if CONFIG_BRIDGE_AIRDROP_SENDER
-    // Existing receiver routes plus status/start/file for the web Sender.
-    config.max_uri_handlers = 12;
+    // Existing receiver routes plus status/start/file/select for the web
+    // Sender and the live-decline route.
+    config.max_uri_handlers = 14;
 #endif
     httpd_handle_t server;
     esp_err_t result = httpd_start(&server, &config);
@@ -559,6 +622,7 @@ esp_err_t bridge_http_server_start_with_providers(
     const httpd_uri_t sender_routes[] = {
         {.uri = SENDER_STATUS_URI, .method = HTTP_GET, .handler = serve_sender_status},
         {.uri = SENDER_START_URI, .method = HTTP_POST, .handler = serve_sender_start},
+        {.uri = SENDER_SELECT_URI, .method = HTTP_POST, .handler = serve_sender_select},
         {.uri = SENDER_FILE_URI, .method = HTTP_POST, .handler = serve_sender_file},
     };
     for (size_t index = 0; index < sizeof(sender_routes) / sizeof(sender_routes[0]); ++index) {

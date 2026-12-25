@@ -12,6 +12,7 @@ typedef esp_err_t (*bridge_http_ap_clients_fn)(unsigned *clients);
 #define BRIDGE_HTTP_AIRDROP_STATUS_PATH "/api/airdrop"
 #define BRIDGE_HTTP_AIRDROP_LIVE_PATH "/airdrop-live"
 #define BRIDGE_HTTP_AIRDROP_LIVE_STATUS_PATH "/api/airdrop-live"
+#define BRIDGE_HTTP_AIRDROP_LIVE_DECLINE_PATH "/api/airdrop-live/decline"
 #define BRIDGE_HTTP_FILE_NAME_BYTES 64
 #define BRIDGE_HTTP_SHA256_BYTES 32
 
@@ -50,6 +51,7 @@ typedef bool (*bridge_http_airdrop_live_send_fn)(
 typedef void (*bridge_http_airdrop_live_close_fn)(void *context, bool completed);
 typedef bool (*bridge_http_airdrop_live_status_fn)(
     void *context, char *output, size_t capacity);
+typedef bool (*bridge_http_airdrop_live_decline_fn)(void *context);
 
 typedef struct {
     void *context;
@@ -57,6 +59,7 @@ typedef struct {
     bridge_http_airdrop_live_send_fn send;
     bridge_http_airdrop_live_close_fn close;
     bridge_http_airdrop_live_status_fn status_json;
+    bridge_http_airdrop_live_decline_fn decline;
 } bridge_http_airdrop_live_provider_t;
 
 /* Pass NULL when serving over USB. */

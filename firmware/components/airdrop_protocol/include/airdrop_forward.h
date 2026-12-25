@@ -44,6 +44,11 @@ bool airdrop_forward_upload_semantic_complete(void);
 // AirDrop 200 response was successfully submitted.
 bool airdrop_forward_upload_complete(void);
 void airdrop_forward_upload_abort(void);
+// Rejects an upload that is waiting for the Windows user to confirm it
+// (metadata ready, no HTTP consumer attached yet). The TLS producer wakes up
+// and unwinds through its normal failure path. Returns true if a pending
+// upload was actually aborted.
+bool airdrop_forward_decline_pending(void);
 
 // Consumer side (one USB HTTP handler at a time).
 // Waits for the next upload's file metadata, attaching the bounded relay.
