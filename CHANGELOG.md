@@ -1,5 +1,10 @@
 # 变更记录
 
+## 2026-12-25 · 移除页面“下载 64 KiB 测试文件验证链路”入口
+
+- 使用提示卡片底部不再显示 `/demo-download` 测试下载链接，同时移除仅被该链接使用的 `.text-link` 样式；页面只保留接收确认、发送与设备状态相关内容。（`/demo-download` 后端路由本身未删除，仅页面不再露出入口。）
+- **构建与验证**：重新构建并烧录 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,237,552 B / sha256 `613C0B03B08F3E972956854085A9DE83F6A8EEDB332EEDFE671EB807D9D437AC`**（`logs/r9_remove_demo_link_flash.log`，Hash verified）。Chrome 重新加载后确认页面已无 `demo-download` / “64 KiB 测试文件”文案，设备待机 `consumer=false, awaiting=false`；串口监听已恢复写入 `logs/r10_manual_test.log`。本次仅改页面入口，未重跑完整实机流程。
+
 ## 2026-12-25 · 精简页面重复文案
 
 - **实时接收区**：删除步骤条下方整段重复提示（“保持页面打开。待机时只监听状态、不预先接收；…”）；待机说明精简为“保持页面打开；iPhone 发送后在此确认接收。”；已确认/传输中/完成/中断/其他页面/离线等状态说明去掉与标题、状态芯片重复的句子。
