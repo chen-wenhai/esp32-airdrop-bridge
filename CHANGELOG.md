@@ -1,5 +1,13 @@
 # 变更记录
 
+## 2026-12-25 · 状态页现代化与实时进度：点击即反馈、异步下载 worker、generation 防串状态
+
+- **交互问题与根因**：旧页面只有原始链接和静态文字；点击 `/airdrop-live` 后原生下载请求占用单任务 httpd，页面无法同时轮询状态，因此“点了没变化”。新页面在点击的同步事件中立即切到等待 UI，不再等网络状态回来。
+- **重做 `status.html`**：离线自包含、无外部 CDN/字体，现代浅色渐变卡片与响应式双栏/移动单栏布局。包含：USB 在线胶囊、三步引导、立即进入“正在等待 iPhone 发送…”的按钮/雷达动画/计时器、文件进度卡（文件名、百分比、进度条、已送达/文件大小/实时速率）、完成态绿色勾与“再次接收”、中断态提示与“重新接收”、设备概览（可用/最低堆）和使用提示。桌面 1920×1032 与约 502×813 窄窗口均实际打开检查；窄屏步骤改单列、主按钮全宽。步骤2文案缩短为“从 iPhone 发送”，避免窄列单字换行。
+- **异步实时下载 worker**：`http_server.c` 对 `GET /airdrop-live` 使用 `httpd_req_async_handler_begin()`，把请求副本交给专用 8 KiB FreeRTOS worker（`airdrop_live`，priority 5）执行阻塞等待/发送/收尾，并调用 `httpd_req_async_handler_complete()`；主 httpd 任务立即释放，可并发服务 `/api/airdrop-live` 轮询与其他请求。`httpd` 配置 `stack_size=8192`、`max_open_sockets=10`、`lru_purge_enable=true`。这使进度条与速率能在传输中持续更新，而不是完成前一直停在同一画面。
+- **状态代际**：`airdrop_forward_status_json()` 新增 `"generation"`。前端点击时记录旧 generation，只有在 generation 改变后看到 `streaming/draining/complete/aborted` 才认作本次新传输，避免上一轮的 `complete` 被误当成本次点击立即成功；也兼容刷新页面后观察其他标签页正在进行的接收。
+- **构建/实机验证**：首次新 UI 固件 `86D4C7CE…7B27DF`（1,044,416 B）烧录后，Chrome 实测：初始“准备就绪/USB 已连接”；点击后约 1 秒内 AX/截图确认“等待发送”、按钮变暗旋转、步骤1✓/步骤2高亮、计时器“已等待 00:01”；随后用户真实发送 `IMG_2604.JPG` 两次（`logs/r6_stream_ui_round1.log` 中 generation1/2，两次 `AIRDROP-LIVE-SEND-END bytes=1016681`），后台采样在活跃上传期间成功读取 `state:"streaming"` 后读到 `complete`，证明状态 API 并发可用；Chrome 页面自动更新为“接收完成/已完成”、100%、文件名与大小、三个步骤全绿、“再次接收”。保存 `IMG_2604 (4).JPG`、`IMG_2604 (5).JPG` 均 1,016,681 B、SHA-256 `49A1D3AD…829155`，无 `STORAGE-`/panic/WDT/ALLOC/overflow。最终仅修正步骤2文案后的镜像为 **1,044,416 B / sha256 `A2C443BB2CBA5B889C27CDBB9DCB43D4B711A942C3DDC779D982A613DDADE89D`**，已烧录；最终镜像上重新加载页面并确认点击后立即进入等待反馈，随后复位至干净 idle（`logs/r6_stream_ui_final_boot.log`）。最终镜像与完成两轮实机传输的验证版仅该步骤文案不同，未在最终镜像上重做真实 iPhone 传输。
+
 ## 2026-12-25 · 取消/断线清理与同周期重试专项实机通过：iPhone 取消和 Chrome 中途关闭均不留成功文件，重新发送即恢复
 
 - **提交基线**：此前连续两轮成功及最终候选（1,003,360 B / sha256 `EC33B6A2…FED8BE`）已提交为 Git `542bf3f`；本节为随后新增的专项实机证据，固件无需再改。

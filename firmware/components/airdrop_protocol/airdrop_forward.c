@@ -543,10 +543,12 @@ bool airdrop_forward_status_json(char *out, size_t capacity)
     const int length = snprintf(
         out, capacity,
         "{\"enabled\":true,\"mode\":\"live-stream\",\"state\":\"%s\","
+        "\"generation\":%u,"
         "\"available\":%s,\"name\":\"%s\",\"size\":%u,"
         "\"buffered\":%u,\"received\":%" PRIu64 ",\"delivered\":%" PRIu64 ","
         "\"consumer\":%s}\n",
         airdrop_relay_state_name(snapshot.state),
+        (unsigned)snapshot.generation,
         snapshot.meta_ready ? "true" : "false", safe_name,
         (unsigned)snapshot.size, (unsigned)snapshot.buffered,
         snapshot.received, snapshot.delivered,

@@ -1,10 +1,16 @@
 #include "http_server.h"
 
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include "demo_download.h"
+#include "esp_log.h"
 #include "esp_http_server.h"
 #include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+static const char *TAG = "http_server";
 
 extern const char status_html_start[] asm("_binary_status_html_start");
 
@@ -207,6 +213,56 @@ static esp_err_t serve_airdrop_live_status(httpd_req_t *request)
     return httpd_resp_sendstr(request, json);
 }
 
+typedef struct {
+    httpd_req_t *request;
+    bridge_http_airdrop_live_provider_t provider;
+} airdrop_live_job_t;
+
+static void airdrop_live_worker(void *argument)
+{
+    airdrop_live_job_t *job = (airdrop_live_job_t *)argument;
+    httpd_req_t *request = job->request;
+    bridge_http_airdrop_live_provider_t provider = job->provider;
+    free(job);
+    bridge_http_airdrop_info_t info;
+    memset(&info, 0, sizeof(info));
+    if (!provider.open(provider.context, &info) || info.name[0] == '\0' ||
+        info.size == 0) {
+        (void)httpd_resp_send_err(request, HTTPD_404_NOT_FOUND,
+                                  "No live AirDrop upload available");
+        goto done;
+    }
+    char safe_name[96];
+    header_filename(info.name, safe_name, sizeof(safe_name));
+    char disposition[192];
+    const int disposition_length =
+        snprintf(disposition, sizeof(disposition), "attachment; filename=\"%s\"", safe_name);
+    if (disposition_length < 0 || disposition_length >= (int)sizeof(disposition)) {
+        provider.close(provider.context, false);
+        (void)httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                  "Airdrop header serialization failed");
+        goto done;
+    }
+    if (httpd_resp_set_type(request, "application/octet-stream") != ESP_OK ||
+        httpd_resp_set_hdr(request, "Content-Disposition", disposition) != ESP_OK ||
+        httpd_resp_set_hdr(request, "X-Airdrop-Live", "1") != ESP_OK ||
+        httpd_resp_set_hdr(request, "Cache-Control", "no-store") != ESP_OK) {
+        provider.close(provider.context, false);
+        goto done;
+    }
+    if (!provider.send(provider.context, send_airdrop_chunk, request)) {
+        // Omit the terminating chunk on upstream failure: the browser must
+        // treat a cancelled/truncated upload as incomplete, never as a file.
+        provider.close(provider.context, false);
+        goto done;
+    }
+    provider.close(provider.context, true);
+    (void)httpd_resp_send_chunk(request, NULL, 0);
+done:
+    (void)httpd_req_async_handler_complete(request);
+    vTaskDelete(NULL);
+}
+
 static esp_err_t serve_airdrop_live_download(httpd_req_t *request)
 {
     const bridge_http_airdrop_live_provider_t *provider =
@@ -215,38 +271,27 @@ static esp_err_t serve_airdrop_live_download(httpd_req_t *request)
         return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND,
                                    "Live AirDrop streaming unavailable");
     }
-    bridge_http_airdrop_info_t info;
-    memset(&info, 0, sizeof(info));
-    if (!provider->open(provider->context, &info) || info.name[0] == '\0' ||
-        info.size == 0) {
-        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND,
-                                   "No live AirDrop upload available");
+    httpd_req_t *async_request = NULL;
+    esp_err_t result = httpd_req_async_handler_begin(request, &async_request);
+    if (result != ESP_OK) {
+        return result;
     }
-    char safe_name[96];
-    header_filename(info.name, safe_name, sizeof(safe_name));
-    char disposition[192];
-    const int disposition_length =
-        snprintf(disposition, sizeof(disposition), "attachment; filename=\"%s\"", safe_name);
-    if (disposition_length < 0 || disposition_length >= (int)sizeof(disposition)) {
-        provider->close(provider->context, false);
-        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR,
-                                   "Airdrop header serialization failed");
+    airdrop_live_job_t *job = (airdrop_live_job_t *)calloc(1, sizeof(*job));
+    if (job == NULL) {
+        (void)httpd_req_async_handler_complete(async_request);
+        return ESP_ERR_NO_MEM;
     }
-    if (httpd_resp_set_type(request, "application/octet-stream") != ESP_OK ||
-        httpd_resp_set_hdr(request, "Content-Disposition", disposition) != ESP_OK ||
-        httpd_resp_set_hdr(request, "X-Airdrop-Live", "1") != ESP_OK ||
-        httpd_resp_set_hdr(request, "Cache-Control", "no-store") != ESP_OK) {
-        provider->close(provider->context, false);
-        return ESP_FAIL;
+    job->request = async_request;
+    job->provider = *provider;
+    if (xTaskCreate(airdrop_live_worker, "airdrop_live", 8192, job, 5, NULL) != pdPASS) {
+        ESP_LOGW(TAG, "Unable to create live stream worker");
+        free(job);
+        (void)httpd_req_async_handler_complete(async_request);
+        return ESP_ERR_NO_MEM;
     }
-    if (!provider->send(provider->context, send_airdrop_chunk, request)) {
-        // Omit the terminating chunk on upstream failure: the browser must
-        // treat a cancelled/truncated upload as incomplete, never as a file.
-        provider->close(provider->context, false);
-        return ESP_FAIL;
-    }
-    provider->close(provider->context, true);
-    return httpd_resp_send_chunk(request, NULL, 0);
+    // The worker owns the socket/request now; the httpd task is immediately
+    // free to serve /api/airdrop-live progress polls while the file streams.
+    return ESP_OK;
 }
 
 esp_err_t bridge_http_server_start_with_providers(
@@ -281,10 +326,11 @@ esp_err_t bridge_http_server_start_with_providers(
          .handler = serve_airdrop_live_download, .user_ctx = &active_live},
     };
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    // Live-stream handlers block in the single httpd task while relaying and
-    // call into the forward adapter; keep generous headroom above the 4 KiB
-    // IDF default (the 2 KiB chunk buffer now lives in static storage).
+    // Live-stream downloads are handed off to a dedicated 8 KiB worker; keep
+    // the main httpd task at 8 KiB as well for the remaining handlers.
     config.stack_size = 8192;
+    config.max_open_sockets = 10;
+    config.lru_purge_enable = true;
     httpd_handle_t server;
     esp_err_t result = httpd_start(&server, &config);
     if (result != ESP_OK) {
