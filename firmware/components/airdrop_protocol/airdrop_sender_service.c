@@ -508,7 +508,7 @@ static void sender_service_task(void *argument)
         memset(&job, 0, sizeof(job));
         job.host = host;
         job.port = peer.port;
-        job.sender_computer_name = "s3bridge";
+        job.sender_computer_name = "ESP32 Bridge";
         job.file_name = name;
         job.file_type = file_type_for_name(name);
         job.file_size = file_size;

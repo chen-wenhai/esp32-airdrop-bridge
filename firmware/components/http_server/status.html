@@ -90,6 +90,7 @@
     .steps li.error { color: #b45309; background: #fffbeb; border-color: rgba(245, 158, 11, .36); }
     .steps li.error .step-num { color: #fff; background: #f59e0b; }
     .cta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+    .hero-copy > .cta-row { margin-top: 12px; }
     .btn-primary {
       position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 10px;
       min-height: 52px; padding: 0 23px; border-radius: 15px; border: 0; outline: 0; cursor: pointer;
@@ -325,7 +326,7 @@
             实时中转 · 不落盘
           </div>
           <h1 id="heroTitle">隔空投送到 <span class="grad">Windows</span></h1>
-          <p class="lead">iPhone 通过原生隔空投送把文件发给 <strong>s3bridge</strong>，数据经 ESP32 直接流进 Windows 浏览器。设备只保留固定内存缓冲，不把完整文件写入 Flash。</p>
+          <p class="lead">iPhone 通过原生隔空投送把文件发给 <strong>ESP32 Bridge</strong>，数据经 ESP32 直接流进 Windows 浏览器。设备只保留固定内存缓冲，不把完整文件写入 Flash。</p>
 
           <ol class="steps" id="steps" aria-label="接收步骤">
             <li data-step="1"><span class="step-num"><span>1</span></span><div><b id="step1Title">待机监听</b><small id="step1Hint">保持页面打开</small></div></li>
@@ -333,15 +334,15 @@
             <li data-step="3"><span class="step-num"><span>3</span></span><div><b>保存到 Windows</b><small>实时写入下载目录</small></div></li>
           </ol>
 
+          <div class="hint-line">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>
+            <span id="receiveHint">保持页面打开。待机时只监听状态、不预先接收；iPhone 发起隔空投送后，必须在这里点击“确认接收”才会开始保存。</span>
+          </div>
           <div class="cta-row">
             <span class="secure-note">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
               仅经本机 USB 网络传输
             </span>
-          </div>
-          <div class="hint-line">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>
-            <span id="receiveHint">保持页面打开。待机时只监听状态、不预先接收；iPhone 发起隔空投送后，必须在这里点击“确认接收”才会开始保存。</span>
           </div>
         </div>
 
@@ -407,7 +408,7 @@
                 仅临时暂存在 PSRAM，不写入 Flash
               </span>
             </div>
-            <p class="send-note"><b>iPhone 端准备：</b>解锁并保持亮屏，在控制中心把隔空投送设为“所有人（10 分钟）”，停留在接收面板并关闭分享表单。点击发送后，在 iPhone 弹出的提示中点击“接受”。</p>
+            <p class="send-note"><b>iPhone 端准备：</b>解锁并保持亮屏，在控制中心把隔空投送设为“所有人（10 分钟）”，停留在接收面板。点击发送后，在 iPhone 弹出的提示中点击“接受”。</p>
           </div>
           <div class="send-status-panel">
             <div class="send-orb" id="sendOrb" data-phase="idle" aria-hidden="true"></div>
@@ -463,7 +464,7 @@
           <ul class="tips-list">
             <li><span><b>待机只监听，不预先接收。</b>保持此页面在前台打开；iPhone 开始发送后会弹出确认框。</span></li>
             <li><span><b>必须确认：</b>点击“确认接收”后才开始下载并保存到 Windows；点“拒绝”或等待超时则取消本次发送。</span></li>
-            <li><span><b>iPhone 端：</b>隔空投送选择 <code>s3bridge</code>；发送时请保持亮屏并停留在隔空投送界面。</span></li>
+            <li><span><b>iPhone 端：</b>隔空投送选择 <code>ESP32 Bridge</code>；发送时请保持亮屏并停留在隔空投送界面。</span></li>
             <li><span><b>发送到 iPhone：</b>选择文件后点击发送，等待页面列出可接收目标，再点选一个目标开始发送。</span></li>
             <li><span><b>半双工：</b>接收等待确认或传输进行中不能发送；发送进行中也不会弹出接收确认。</span></li>
           </ul>

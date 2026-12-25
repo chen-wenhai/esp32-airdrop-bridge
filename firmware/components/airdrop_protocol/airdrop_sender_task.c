@@ -273,7 +273,7 @@ static void sender_task(void *argument)
     memset(&job, 0, sizeof(job));
     job.host = host;
     job.port = peer.port;
-    job.sender_computer_name = "s3bridge";
+    job.sender_computer_name = "ESP32 Bridge";
     job.file_name = "hello.png";
     job.file_type = "public.png";
     job.file_size = sizeof(sender_hello_png);

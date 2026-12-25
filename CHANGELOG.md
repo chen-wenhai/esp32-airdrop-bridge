@@ -1,5 +1,13 @@
 # 变更记录
 
+## 2026-12-25 · 设备显示名改为 ESP32 Bridge，页面文案与信息顺序微调
+
+- **AirDrop 显示名改为 `ESP32 Bridge`**：重新生成 `discover_response.inc`（158→162 B）与 `ask_response.inc`（111→115 B）二进制 plist，将 `ReceiverComputerName` 从 `s3bridge` 改为 `ESP32 Bridge`（`ReceiverModelName` 仍为 `ESP32-S3`，匿名 lab profile 字段不变）；发送方向 `sender_computer_name` 同步改为 `ESP32 Bridge`。页面引导文案（首段与使用提示）也改为 `ESP32 Bridge`。底层 mDNS 主机标签 `CONFIG_BRIDGE_AIRDROP_HOSTNAME` 仍为可配置的 DNS 安全值 `s3bridge`（不作为显示名）。`tests/test_discover_response.py` 与 `tests/test_ask_response.py` 同步更新长度与期望值；CTest **24/24** 通过。
+- **页面信息顺序调整**：实时接收区把提示行“保持页面打开。待机时只监听状态、不预先接收；…”移到“仅经本机 USB 网络传输”上方（`hint-line` 在前、`cta-row` 在后）。
+- **发送提示精简**：`iPhone 端准备` 去掉“并关闭分享表单”，改为“解锁并保持亮屏，在控制中心把隔空投送设为‘所有人（10 分钟）’，停留在接收面板。点击发送后，在 iPhone 弹出的提示中点击‘接受’。”
+- **设备概览刷新**：面板数据由 `refreshDevice()` 自动刷新——页面可见时每 8 秒调用 `/api/status` 更新 USB/设备在线状态、当前可用内存与最低可用内存；点击“刷新”按钮立即刷新。本次未改动该逻辑。
+- **构建与验证**：最终固件 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,240,080 B / sha256 `A031AC200496A1C73D83D3D1241A78C7F8AC925A29D35DF326C080C8DB9E218D`**，已烧录 COM4 并 `Hash of data verified`（`logs/r9_device_name_flash.log`）。`node --check` 通过；Chrome 重新加载后无障碍树确认页面显示“发给 ESP32 Bridge”、提示行在“仅经本机 USB 网络传输”之前、发送提示已删除“并关闭分享表单”，待机状态 `consumer=false, awaiting=false`。未重新执行完整 iPhone 实机发送流程；AirDrop 显示名以更新后的 Discover/Ask plist 为准。
+
 ## 2026-12-25 · 状态页界面微调：去掉品牌 S3 前缀与待机监听按钮
 
 - **品牌标题**：页面头部 `<strong>` 由 `S3 AirDrop Bridge` 改为 `AirDrop Bridge`，浏览器标题与状态标题前缀同步改为 `AirDrop Bridge`；页脚“ESP32-S3 AirDrop Bridge”硬件说明保留。

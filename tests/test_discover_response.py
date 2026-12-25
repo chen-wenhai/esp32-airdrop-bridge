@@ -13,10 +13,10 @@ def main() -> int:
     if not array:
         raise SystemExit("airdrop_discover_response array not found")
     data = bytes(int(token, 16) for token in re.findall(r"0x[0-9a-fA-F]{2}", array.group(1)))
-    assert len(data) == 158, len(data)
+    assert len(data) == 162, len(data)
     parsed = plistlib.loads(data)
     expected = {
-        "ReceiverComputerName": "s3bridge",
+        "ReceiverComputerName": "ESP32 Bridge",
         "ReceiverModelName": "ESP32-S3",
         # AirDrop carries this JSON text as raw plist Data, not as a nested plist.
         "ReceiverMediaCapabilities": b'{"Version": 1}',
@@ -24,7 +24,7 @@ def main() -> int:
     assert parsed == expected, parsed
     assert isinstance(parsed["ReceiverMediaCapabilities"], bytes)
     assert not parsed.get("ReceiverRecordData"), "anonymous lab profile must not carry Apple identity data"
-    print("discover_response_plist: 158 bytes, binary plist and media capabilities verified")
+    print("discover_response_plist: 162 bytes, binary plist and media capabilities verified")
     return 0
 
 
