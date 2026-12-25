@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-25 · 状态页界面微调：去掉品牌 S3 前缀与待机监听按钮
+
+- **品牌标题**：页面头部 `<strong>` 由 `S3 AirDrop Bridge` 改为 `AirDrop Bridge`，浏览器标题与状态标题前缀同步改为 `AirDrop Bridge`；页脚“ESP32-S3 AirDrop Bridge”硬件说明保留。
+- **移除待机监听按钮**：删除实时接收区无交互作用的“待机监听中”大按钮及其 DOM/JS 引用；待机状态仅由右侧状态卡（“待机中 / 等待 iPhone 发送…”）与步骤条表达。确认接收仍只在弹窗中的“确认接收”按钮完成，功能逻辑不变。
+- **“再次发送”说明**：发送完成后按钮显示“再次发送”不是错误——已选文件仍暂存在板卡 PSRAM 且 `backendReady=true`，该按钮用于把同一文件再次发送（重新发现并选择目标）；点击文件选择区可改选其他文件。本次未改动该行为。
+- **构建与验证**：`node --check` 通过；重新构建并烧录最终固件 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,240,016 B / sha256 `062410B2FB0AC5B366AB2BF9A2E56A07C59B78DE70ADFA7372E282FE07D16CAD`**（`logs/r9_ui_cleanup_flash.log`，Hash verified）。Chrome 重新加载后无障碍树确认页面显示“AirDrop Bridge”、无“待机监听中”按钮，实时接收状态为“待机中 / 等待 iPhone 发送…”，设备 `consumer=false, awaiting=false`。本次仅改页面文案/元素，未重做完整 iPhone 实机流程。
+
 ## 2026-12-25 · 浏览器待机确认接收 + 发送目标选择（v2）
 
 - **交互改为待机监听 + 显式确认**：删除“自动接收”开关、自动挂起 iframe 与完成后自动重挂逻辑。状态页打开后仅轮询 `/api/airdrop-live`，处于“待机中 / 等待 iPhone 发送…”，不预先成为 consumer。iPhone 发起 `/Upload` 后设备解析出文件名/大小，状态变为 `awaiting:true`，页面弹出模态确认框（文件名、大小、120 秒倒计时、`拒绝` / `确认接收`），同时把 `document.title` 改为“【待确认】iPhone 想发送文件”；只有点击“确认接收”才在点击事件中创建隐藏 iframe 发起 `/airdrop-live` 原生下载并流式保存。完成后显示约 1.8 秒“接收完成”并自动回待机；拒绝或超时则取消上传并回待机。通知仅限浏览器页面内（前台场景），未引入系统级 Toast。

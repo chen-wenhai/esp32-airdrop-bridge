@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>S3 AirDrop Bridge · 实时接收</title>
+  <title>AirDrop Bridge · 实时接收</title>
   <style>
     :root {
       --bg: #edf3f7;
@@ -310,7 +310,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18h.01"/><path d="M8.5 14.5a5 5 0 0 1 7 0"/><path d="M5.5 11.5a9.2 9.2 0 0 1 13 0"/><path d="M2.5 8.5a13.4 13.4 0 0 1 19 0"/></svg>
         </div>
         <div>
-          <strong>S3 AirDrop Bridge</strong>
+          <strong>AirDrop Bridge</strong>
           <span>ESP32-S3 · 双向本地实时中转</span>
         </div>
       </div>
@@ -334,10 +334,6 @@
           </ol>
 
           <div class="cta-row">
-            <button class="btn-primary" id="receiveBtn" type="button">
-              <span class="btn-icon" id="btnIcon" aria-hidden="true"></span>
-              <span id="btnLabel">待机监听中</span>
-            </button>
             <span class="secure-note">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
               仅经本机 USB 网络传输
@@ -525,11 +521,10 @@
         aborted: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5"/><path d="M12 17h.01"/><path d="M10.3 3.7 2.5 17.2A2 2 0 0 0 4.2 20h15.6a2 2 0 0 0 1.7-2.8L13.7 3.7a2 2 0 0 0-3.4 0Z"/></svg>',
         error: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6"/><path d="m15 9-6 6"/></svg>'
       };
-      const DOWNLOAD_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7.5 11 4.5 4.5L16.5 11"/><path d="M5 20h14"/></svg>';
       const SPINNER = '<span class="btn-spinner"></span>';
       const BUSY = new Set(['confirm', 'connecting', 'streaming', 'draining']);
       const TRANSFER = new Set(['connecting', 'streaming', 'draining']);
-      const BASE_TITLE = 'S3 AirDrop Bridge · 实时接收';
+      const BASE_TITLE = 'AirDrop Bridge · 实时接收';
 
       const view = {
         phase: 'standby',
@@ -662,20 +657,12 @@
         if (sendBusy && (phase === 'standby' || phase === 'error')) {
           meta = { chip: '发送中', chipClass: 'busy', title: '正在发送到 iPhone…', desc: '发送任务进行中，完成后自动回到待机接收。', btn: '发送任务进行中' };
         }
-        const active = phase !== 'error' && phase !== 'external';
         $('radar').dataset.phase = phase === 'standby' || phase === 'confirm' ? 'armed' : phase;
         $('radarIcon').innerHTML = ICONS[phase === 'standby' ? 'armed' : phase] || ICONS.idle;
         $('stateChip').textContent = meta.chip;
         $('stateChip').className = `state-chip ${meta.chipClass}`.trim();
         $('stateTitle').textContent = meta.title;
         $('stateDesc').textContent = meta.desc;
-        $('btnLabel').textContent = meta.btn;
-        $('btnIcon').innerHTML = active ? SPINNER : DOWNLOAD_ICON;
-        const btn = $('receiveBtn');
-        btn.classList.toggle('is-busy', active);
-        btn.disabled = true;
-        btn.setAttribute('aria-disabled', 'true');
-
         const size = Number(status.size || 0);
         const delivered = Number(status.delivered || 0);
         const hasProgress = phase === 'streaming' || phase === 'draining' || phase === 'complete' || phase === 'aborted' || (phase === 'connecting' && size > 0);
@@ -709,10 +696,10 @@
         } else {
           hideConfirmModal();
         }
-        if (showModal) document.title = '【待确认】iPhone 想发送文件 · S3 AirDrop Bridge';
-        else if (phase === 'streaming' || phase === 'draining') document.title = `接收中 ${percent}% · S3 AirDrop Bridge`;
-        else if (phase === 'complete') document.title = '接收完成 · S3 AirDrop Bridge';
-        else if (sendBusy) document.title = '发送中 · S3 AirDrop Bridge';
+        if (showModal) document.title = '【待确认】iPhone 想发送文件 · AirDrop Bridge';
+        else if (phase === 'streaming' || phase === 'draining') document.title = `接收中 ${percent}% · AirDrop Bridge`;
+        else if (phase === 'complete') document.title = '接收完成 · AirDrop Bridge';
+        else if (sendBusy) document.title = '发送中 · AirDrop Bridge';
         else document.title = BASE_TITLE;
         setSteps(phase);
         // Keep the send controls in sync when the receive phase changes
