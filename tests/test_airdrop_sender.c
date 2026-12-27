@@ -46,6 +46,48 @@ static void test_ids(void)
     CHECK(strcmp(sender_id, "0123456789ab") == 0);
 }
 
+static void test_file_name_sanitize(void)
+{
+    char output[AIRDROP_SENDER_FILE_NAME_BYTES];
+    static const char utf8_name[] =
+        "\xE6\xB5\x8B\xE8\xAF\x95\xE6\x96\x87\xE4\xBB\xB6\xF0\x9F\x93\x84.txt";
+    static const char utf8_input[] =
+        "\xE6\x8A\xA5\xE5\x91\x8A/2026:\xE6\x9C\x80\xE7\xBB\x88?.txt";
+    static const char utf8_expected[] =
+        "\xE6\x8A\xA5\xE5\x91\x8A_2026_\xE6\x9C\x80\xE7\xBB\x88_.txt";
+    static const char c1_input[] = "a\x01" "b\xC2\x85" "c.txt";
+    static const char invalid_input[] = "bad\xFF" "name.txt";
+
+    airdrop_sender_sanitize_file_name(utf8_name, output, sizeof(output));
+    CHECK(strcmp(output, utf8_name) == 0);
+
+    airdrop_sender_sanitize_file_name(utf8_input, output, sizeof(output));
+    CHECK(strcmp(output, utf8_expected) == 0);
+
+    airdrop_sender_sanitize_file_name(c1_input, output, sizeof(output));
+    CHECK(strcmp(output, "a_b_c.txt") == 0);
+
+    airdrop_sender_sanitize_file_name(invalid_input, output, sizeof(output));
+    CHECK(strcmp(output, "bad_name.txt") == 0);
+
+    airdrop_sender_sanitize_file_name("...", output, sizeof(output));
+    CHECK(strcmp(output, "airdrop-file.bin") == 0);
+    airdrop_sender_sanitize_file_name(NULL, output, sizeof(output));
+    CHECK(strcmp(output, "airdrop-file.bin") == 0);
+
+    // 100 three-byte UTF-8 characters + ".txt" must truncate at a valid
+    // codepoint boundary when only 255 bytes fit.
+    char long_input[400];
+    static const char chinese_char[] = "\xE4\xB8\xAD";
+    for (size_t i = 0; i < 100; ++i) {
+        memcpy(long_input + i * 3, chinese_char, 3);
+    }
+    memcpy(long_input + 300, ".txt", 5);
+    airdrop_sender_sanitize_file_name(long_input, output, sizeof(output));
+    CHECK(strlen(output) == 255);
+    CHECK(memcmp(output + 252, chinese_char, 3) == 0);
+}
+
 static void test_discover_body(void)
 {
     uint8_t body[64];
@@ -133,6 +175,25 @@ static void test_heads(void)
     CHECK(contains(head, length, "TransferID: 1BE2D7FB-3F6E-4ED3-AF50-0D778B3A674A\r\n"));
     CHECK(contains(head, length, "Transfer-Encoding: chunked\r\n"));
     CHECK(airdrop_sender_build_upload_head(head, sizeof(head), 0, "psn", "tok", "UUID") == 0);
+}
+
+static void test_ask_body_utf8(void)
+{
+    static const char utf8_name[] =
+        "\xE6\xB5\x8B\xE8\xAF\x95\xE6\x96\x87\xE4\xBB\xB6\xF0\x9F\x93\x84.txt";
+    uint8_t body[2048];
+    const size_t length = airdrop_sender_build_ask_body(
+        body, sizeof(body), utf8_name, "public.plain-text", 123, "ESP32 Bridge",
+        "0123456789ab", "1BE2D7FB-3F6E-4ED3-AF50-0D778B3A674A");
+    CHECK(length > 300 && length < sizeof(body));
+    CHECK(memcmp(body, "bplist00", 8) == 0);
+    CHECK(!contains(body, length, utf8_name));
+
+    FILE *dump = fopen("sender_ask_body_utf8.bin", "wb");
+    if (dump != NULL) {
+        (void)fwrite(body, 1, length, dump);
+        fclose(dump);
+    }
 }
 
 static void test_framing_and_status(void)
@@ -233,8 +294,10 @@ static void test_cpio_build(void)
 int main(void)
 {
     test_ids();
+    test_file_name_sanitize();
     test_discover_body();
     test_ask_body();
+    test_ask_body_utf8();
     test_heads();
     test_framing_and_status();
     test_state_machine();

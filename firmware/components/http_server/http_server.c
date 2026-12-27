@@ -299,7 +299,7 @@ static esp_err_t serve_airdrop_live_download(httpd_req_t *request)
 #define SENDER_START_URI "/api/airdrop-send/start"
 #define SENDER_SELECT_URI "/api/airdrop-send/select"
 #define SENDER_STATUS_URI "/api/airdrop-send/status"
-#define SENDER_MAX_NAME_BYTES 192U
+#define SENDER_MAX_NAME_BYTES AIRDROP_SENDER_ENCODED_NAME_BYTES
 
 static esp_err_t sender_send_json(httpd_req_t *request, const char *status, const char *json)
 {
@@ -323,28 +323,44 @@ static int sender_hex_digit(char value)
     return -1;
 }
 
-static void sender_decode_name(const char *encoded, char *decoded, size_t capacity)
+static bool sender_decode_name(const char *encoded, char *decoded, size_t capacity,
+                               bool *too_long)
 {
     size_t used = 0;
-    if (encoded != NULL && capacity != 0) {
-        for (size_t index = 0; encoded[index] != '\0' && used + 1 < capacity;) {
-            unsigned char value = (unsigned char)encoded[index];
-            if (value == '%' && encoded[index + 1] != '\0' && encoded[index + 2] != '\0') {
-                const int high = sender_hex_digit(encoded[index + 1]);
-                const int low = sender_hex_digit(encoded[index + 2]);
-                if (high >= 0 && low >= 0) {
-                    value = (unsigned char)((high << 4) | low);
-                    index += 3;
-                } else {
-                    ++index;
-                }
+    if (too_long != NULL) {
+        *too_long = false;
+    }
+    if (encoded == NULL || decoded == NULL || capacity == 0) {
+        return false;
+    }
+    for (size_t index = 0; encoded[index] != '\0';) {
+        unsigned char value = (unsigned char)encoded[index];
+        if (value == '%' && encoded[index + 1] != '\0' && encoded[index + 2] != '\0') {
+            const int high = sender_hex_digit(encoded[index + 1]);
+            const int low = sender_hex_digit(encoded[index + 2]);
+            if (high >= 0 && low >= 0) {
+                value = (unsigned char)((high << 4) | low);
+                index += 3;
             } else {
                 ++index;
             }
-            decoded[used++] = (char)value;
+        } else {
+            ++index;
         }
+        if (value == 0) {
+            // A decoded NUL would silently truncate the C string later.
+            return false;
+        }
+        if (used + 1 >= capacity) {
+            if (too_long != NULL) {
+                *too_long = true;
+            }
+            return false;
+        }
+        decoded[used++] = (char)value;
     }
     decoded[used] = '\0';
+    return true;
 }
 
 static esp_err_t serve_sender_status(httpd_req_t *request)
@@ -449,9 +465,14 @@ static void sender_upload_worker(void *argument)
         goto release_buffer;
     }
     const size_t encoded_header = httpd_req_get_hdr_value_len(request, "X-File-Name");
-    if (encoded_header == 0 || encoded_header >= SENDER_MAX_NAME_BYTES) {
+    if (encoded_header == 0) {
         (void)sender_send_json(request, "400 Bad Request",
                                "{\"ok\":false,\"error\":\"missing_file_name\"}\n");
+        goto release_buffer;
+    }
+    if (encoded_header >= SENDER_MAX_NAME_BYTES) {
+        (void)sender_send_json(request, "400 Bad Request",
+                               "{\"ok\":false,\"error\":\"file_name_too_long\"}\n");
         goto release_buffer;
     }
     char encoded_name[SENDER_MAX_NAME_BYTES];
@@ -461,8 +482,14 @@ static void sender_upload_worker(void *argument)
                                "{\"ok\":false,\"error\":\"missing_file_name\"}\n");
         goto release_buffer;
     }
-    char decoded_name[SENDER_MAX_NAME_BYTES];
-    sender_decode_name(encoded_name, decoded_name, sizeof(decoded_name));
+    char decoded_name[AIRDROP_SENDER_FILE_NAME_BYTES];
+    bool name_too_long = false;
+    if (!sender_decode_name(encoded_name, decoded_name, sizeof(decoded_name), &name_too_long)) {
+        (void)sender_send_json(request, "400 Bad Request",
+                               name_too_long ? "{\"ok\":false,\"error\":\"file_name_too_long\"}\n"
+                                             : "{\"ok\":false,\"error\":\"bad_file_name\"}\n");
+        goto release_buffer;
+    }
     esp_err_t stage_result =
         airdrop_sender_service_stage_begin((uint32_t)parsed_length, decoded_name);
     if (stage_result != ESP_OK) {
@@ -577,6 +604,11 @@ esp_err_t bridge_http_server_start_with_providers(
     // Live-stream downloads are handed off to a dedicated 8 KiB worker; keep
     // the main httpd task at 8 KiB as well for the remaining handlers.
     config.stack_size = 8192;
+    // Long UTF-8 file names arrive percent-encoded in X-File-Name. The
+    // default 1024-byte header budget is too small for Chrome's request
+    // headers plus up to 768 encoded name characters. httpd grows this
+    // scratch buffer on demand, so short requests keep their old footprint.
+    config.max_req_hdr_len = 2048;
     config.max_open_sockets = 10;
     config.lru_purge_enable = true;
 #if CONFIG_BRIDGE_AIRDROP_SENDER

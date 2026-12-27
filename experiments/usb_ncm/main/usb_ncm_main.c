@@ -117,14 +117,12 @@ static bool airdrop_live_send(void *context, bridge_http_send_chunk_fn send,
     if (send == NULL) {
         return false;
     }
-    // usb_ncm_main's HTTP handlers run in the small esp_http_server task.
-    // Keep the relay's read buffer out of that stack (the first live-board
-    // trial overflowed httpd at 4 KiB stack with a 2 KiB local array).
-    static uint8_t chunk[1024];
-    static uint64_t live_sent_total;
-    static unsigned live_chunks;
-    live_sent_total = 0;
-    live_chunks = 0;
+    // This callback runs in the dedicated 8 KiB live-stream worker, not the
+    // main httpd task. Keep the read buffer and counters automatic so two
+    // callers can never share mutable state; 1 KiB fits the worker stack.
+    uint8_t chunk[1024];
+    uint64_t live_sent_total = 0;
+    unsigned live_chunks = 0;
     for (;;) {
         size_t got = 0;
         const airdrop_forward_read_result_t result =

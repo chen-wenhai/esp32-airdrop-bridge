@@ -20,9 +20,15 @@ typedef struct {
     void *context;
     // Returns true when all bytes were written to the transport.
     bool (*send)(void *context, const uint8_t *data, size_t length);
-    // Returns >0 bytes read, 0 on EOF/error, <0 on transient error.
+    // Returns >0 bytes read, 0 on EOF/peer close, AIRDROP_SENDER_RECV_TIMEOUT
+    // on a read timeout, or AIRDROP_SENDER_RECV_ERROR on a fatal transport
+    // error. The distinct timeout/error values let the Sender report a
+    // receiver RST/EOF as connection_lost instead of accept_timeout.
     int (*recv)(void *context, uint8_t *data, size_t length);
 } airdrop_sender_transport_t;
+
+#define AIRDROP_SENDER_RECV_TIMEOUT (-1)
+#define AIRDROP_SENDER_RECV_ERROR (-2)
 
 typedef struct {
     const char *host;  // Host header value, e.g. "[fe80::1]" or "uuid.local"
@@ -37,11 +43,25 @@ typedef struct {
     uint8_t random_sender[6];
 } airdrop_sender_job_t;
 
+typedef enum {
+    AIRDROP_SENDER_FAILURE_NONE = 0,
+    AIRDROP_SENDER_FAILURE_ASK_TIMEOUT,
+    AIRDROP_SENDER_FAILURE_ASK_CLOSED,
+    AIRDROP_SENDER_FAILURE_ASK_ERROR,
+    AIRDROP_SENDER_FAILURE_UPLOAD_TIMEOUT,
+    AIRDROP_SENDER_FAILURE_UPLOAD_CLOSED,
+    AIRDROP_SENDER_FAILURE_UPLOAD_ERROR,
+    AIRDROP_SENDER_FAILURE_RESPONSE_INVALID,
+    AIRDROP_SENDER_FAILURE_SEND_FAILED,
+    AIRDROP_SENDER_FAILURE_PROGRESS_CANCELLED,
+} airdrop_sender_failure_t;
+
 typedef struct {
     char transfer_id[37];
     char sender_id[13];
     unsigned ask_status;
     unsigned upload_status;
+    airdrop_sender_failure_t failure;
     airdrop_sender_ask_response_t ask_response;
 } airdrop_sender_result_t;
 

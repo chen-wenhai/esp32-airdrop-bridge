@@ -5,6 +5,112 @@
 
 #define PLIST_MAX_OBJECTS 128U
 
+static bool utf8_decode_one(const uint8_t *input, size_t available, uint32_t *codepoint,
+                            size_t *consumed)
+{
+    if (input == NULL || available == 0 || codepoint == NULL || consumed == NULL) {
+        return false;
+    }
+    const uint8_t first = input[0];
+    if (first < 0x80U) {
+        *codepoint = first;
+        *consumed = 1;
+        return true;
+    }
+    if (first >= 0xC2U && first <= 0xDFU) {
+        if (available < 2 || (input[1] & 0xC0U) != 0x80U) {
+            return false;
+        }
+        *codepoint = ((uint32_t)(first & 0x1FU) << 6) | (uint32_t)(input[1] & 0x3FU);
+        *consumed = 2;
+        return true;
+    }
+    if (first >= 0xE0U && first <= 0xEFU) {
+        if (available < 3 || (input[1] & 0xC0U) != 0x80U || (input[2] & 0xC0U) != 0x80U ||
+            (first == 0xE0U && input[1] < 0xA0U) || (first == 0xEDU && input[1] >= 0xA0U)) {
+            return false;
+        }
+        *codepoint = ((uint32_t)(first & 0x0FU) << 12) |
+                     ((uint32_t)(input[1] & 0x3FU) << 6) | (uint32_t)(input[2] & 0x3FU);
+        *consumed = 3;
+        return true;
+    }
+    if (first >= 0xF0U && first <= 0xF4U) {
+        if (available < 4 || (input[1] & 0xC0U) != 0x80U ||
+            (input[2] & 0xC0U) != 0x80U || (input[3] & 0xC0U) != 0x80U ||
+            (first == 0xF0U && input[1] < 0x90U) || (first == 0xF4U && input[1] >= 0x90U)) {
+            return false;
+        }
+        *codepoint = ((uint32_t)(first & 0x07U) << 18) |
+                     ((uint32_t)(input[1] & 0x3FU) << 12) |
+                     ((uint32_t)(input[2] & 0x3FU) << 6) | (uint32_t)(input[3] & 0x3FU);
+        *consumed = 4;
+        return true;
+    }
+    return false;
+}
+
+static bool ascii_name_char_allowed(uint32_t value)
+{
+    return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') ||
+           (value >= '0' && value <= '9') || value == '.' || value == '-' || value == '_' ||
+           value == ' ';
+}
+
+void airdrop_sender_sanitize_file_name(const char *input, char *output, size_t capacity)
+{
+    if (output == NULL || capacity == 0) {
+        return;
+    }
+    const uint8_t *bytes = (const uint8_t *)(input != NULL ? input : "");
+    const size_t input_length = strlen((const char *)bytes);
+    size_t length = 0;
+    size_t position = 0;
+    while (position < input_length) {
+        uint32_t codepoint = 0;
+        size_t consumed = 0;
+        if (!utf8_decode_one(bytes + position, input_length - position, &codepoint, &consumed)) {
+            // Invalid byte: replace one byte at a time so subsequent valid
+            // UTF-8 sequences in the same input still survive.
+            consumed = 1;
+            if (length + 1 >= capacity) {
+                break;
+            }
+            output[length++] = '_';
+            position += consumed;
+            continue;
+        }
+        if (codepoint < 0x20U || (codepoint >= 0x7FU && codepoint <= 0x9FU)) {
+            if (length + 1 >= capacity) {
+                break;
+            }
+            output[length++] = '_';
+        } else if (codepoint < 0x80U) {
+            if (length + 1 >= capacity) {
+                break;
+            }
+            output[length++] = ascii_name_char_allowed(codepoint) ? (char)codepoint : '_';
+        } else {
+            if (length + consumed >= capacity) {
+                break;
+            }
+            memcpy(output + length, bytes + position, consumed);
+            length += consumed;
+        }
+        position += consumed;
+    }
+    while (length > 0 && output[length - 1] == '.') {
+        --length;
+    }
+    if (length == 0) {
+        static const char fallback[] = "airdrop-file.bin";
+        for (size_t i = 0; fallback[i] != '\0' && length + 1 < capacity; ++i) {
+            output[length++] = fallback[i];
+        }
+    }
+    output[length] = '\0';
+}
+
 typedef struct {
     uint8_t *output;
     size_t capacity;
@@ -43,9 +149,8 @@ static size_t pw_mark(plist_writer_t *w)
     return index;
 }
 
-static size_t pw_ascii(plist_writer_t *w, const char *text)
+static void pw_ascii_body(plist_writer_t *w, const char *text)
 {
-    const size_t index = pw_mark(w);
     const size_t length = strlen(text);
     if (length < 15) {
         pw_byte(w, (uint8_t)(0x50U | length));
@@ -53,11 +158,89 @@ static size_t pw_ascii(plist_writer_t *w, const char *text)
         pw_byte(w, 0x5f);
         pw_byte(w, 0x10);
         pw_byte(w, (uint8_t)length);
+    } else if (length <= 0xFFFFU) {
+        pw_byte(w, 0x5f);
+        pw_byte(w, 0x11);
+        pw_byte(w, (uint8_t)(length >> 8));
+        pw_byte(w, (uint8_t)length);
+    } else {
+        w->failed = true;
+        return;
+    }
+    pw_bytes(w, text, length);
+}
+
+static size_t pw_ascii(plist_writer_t *w, const char *text)
+{
+    const size_t index = pw_mark(w);
+    pw_ascii_body(w, text);
+    return index;
+}
+
+// Writes a binary-plist string. Pure ASCII keeps the compact ASCII marker;
+// valid non-ASCII UTF-8 is converted to the UTF-16BE form (marker 0x6) that
+// Apple's binary plist readers expect for localized file names.
+static size_t pw_text(plist_writer_t *w, const char *text)
+{
+    const size_t index = pw_mark(w);
+    const size_t length = strlen(text);
+    bool ascii = true;
+    for (size_t i = 0; i < length; ++i) {
+        if ((unsigned char)text[i] >= 0x80U) {
+            ascii = false;
+            break;
+        }
+    }
+    if (ascii) {
+        pw_ascii_body(w, text);
+        return index;
+    }
+    size_t units = 0;
+    for (size_t position = 0; position < length;) {
+        uint32_t codepoint = 0;
+        size_t consumed = 0;
+        if (!utf8_decode_one((const uint8_t *)text + position, length - position, &codepoint,
+                             &consumed)) {
+            w->failed = true;
+            return index;
+        }
+        units += codepoint >= 0x10000U ? 2U : 1U;
+        position += consumed;
+    }
+    if (units < 15) {
+        pw_byte(w, (uint8_t)(0x60U | units));
+    } else if (units < 256) {
+        pw_byte(w, 0x6f);
+        pw_byte(w, 0x10);
+        pw_byte(w, (uint8_t)units);
+    } else if (units <= 0xFFFFU) {
+        pw_byte(w, 0x6f);
+        pw_byte(w, 0x11);
+        pw_byte(w, (uint8_t)(units >> 8));
+        pw_byte(w, (uint8_t)units);
     } else {
         w->failed = true;
         return index;
     }
-    pw_bytes(w, text, length);
+    for (size_t position = 0; position < length;) {
+        uint32_t codepoint = 0;
+        size_t consumed = 0;
+        (void)utf8_decode_one((const uint8_t *)text + position, length - position, &codepoint,
+                              &consumed);
+        if (codepoint < 0x10000U) {
+            pw_byte(w, (uint8_t)(codepoint >> 8));
+            pw_byte(w, (uint8_t)codepoint);
+        } else {
+            const uint32_t surrogate = codepoint - 0x10000U;
+            const uint16_t high = (uint16_t)(0xD800U + (surrogate >> 10));
+            const uint16_t low = (uint16_t)(0xDC00U + (surrogate & 0x3FFU));
+            pw_byte(w, (uint8_t)(high >> 8));
+            pw_byte(w, (uint8_t)high);
+            pw_byte(w, (uint8_t)(low >> 8));
+            pw_byte(w, (uint8_t)low);
+        }
+        position += consumed;
+    }
     return index;
 }
 
@@ -229,7 +412,7 @@ size_t airdrop_sender_build_ask_body(uint8_t *output, size_t capacity,
         sender_computer_name[0] == '\0' || sender_id[0] == '\0' || transfer_id[0] == '\0') {
         return 0;
     }
-    char bom_path[128];
+    char bom_path[3U + AIRDROP_SENDER_FILE_NAME_BYTES];
     const int bom_length = snprintf(bom_path, sizeof(bom_path), "./%s", file_name);
     if (bom_length <= 0 || (size_t)bom_length >= sizeof(bom_path)) {
         return 0;
@@ -255,8 +438,8 @@ size_t airdrop_sender_build_ask_body(uint8_t *output, size_t capacity,
     const size_t key_id = pw_ascii(&w, "id");
     const size_t key_files_inner = pw_ascii(&w, "files");
 
-    const size_t val_bom_path = pw_ascii(&w, bom_path);
-    const size_t val_name = pw_ascii(&w, file_name);
+    const size_t val_bom_path = pw_text(&w, bom_path);
+    const size_t val_name = pw_text(&w, file_name);
     const size_t val_size = pw_uint(&w, file_size);
     const size_t val_type = pw_ascii(&w, file_type);
     const size_t val_sender_name = pw_ascii(&w, sender_computer_name);

@@ -26,7 +26,6 @@
 #include "lwip/sockets.h"
 
 #define SENDER_PEER_TIMEOUT_MS 60000U
-#define SENDER_NAME_BYTES 64U
 
 static const char *TAG = "airdrop_sender";
 
@@ -58,8 +57,7 @@ static sender_service_state_t service_state = SENDER_SERVICE_IDLE;
 static uint8_t *staged_file;
 static uint32_t staged_size;
 static uint32_t staged_written;
-static char staged_name[SENDER_NAME_BYTES];
-static char staged_type[40];
+static char staged_name[AIRDROP_SENDER_FILE_NAME_BYTES];
 static uint32_t generation;
 static uint64_t sent_bytes;
 static char error_code[40];
@@ -106,41 +104,6 @@ static bool state_can_replace_file(sender_service_state_t state)
 {
     return state == SENDER_SERVICE_IDLE || state == SENDER_SERVICE_STAGED ||
            state == SENDER_SERVICE_COMPLETE || state == SENDER_SERVICE_FAILED;
-}
-
-static bool name_char_allowed(unsigned char value)
-{
-    return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') ||
-           (value >= '0' && value <= '9') || value == '.' || value == '-' || value == '_' ||
-           value == ' ';
-}
-
-static void sanitize_name(const char *input, char *output, size_t capacity)
-{
-    if (output == NULL || capacity == 0) {
-        return;
-    }
-    size_t length = 0;
-    if (input != NULL) {
-        for (size_t i = 0; input[i] != '\0' && length + 1 < capacity; ++i) {
-            const unsigned char value = (unsigned char)input[i];
-            if (value == '/' || value == '\\' || value < 0x20 || value >= 0x7f) {
-                output[length++] = '_';
-            } else {
-                output[length++] = name_char_allowed(value) ? (char)value : '_';
-            }
-        }
-    }
-    while (length > 0 && output[length - 1] == '.') {
-        --length;
-    }
-    if (length == 0) {
-        const char *fallback = "airdrop-file.bin";
-        for (size_t i = 0; fallback[i] != '\0' && length + 1 < capacity; ++i) {
-            output[length++] = fallback[i];
-        }
-    }
-    output[length] = '\0';
 }
 
 static bool extension_is(const char *name, const char *extension)
@@ -456,10 +419,7 @@ static void sender_service_task(void *argument)
     (void)argument;
     for (;;) {
         (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        if (service_lock == NULL) {
-            continue;
-        }
-        char name[SENDER_NAME_BYTES];
+        char name[AIRDROP_SENDER_FILE_NAME_BYTES];
         uint8_t *file_data = NULL;
         uint32_t file_size = 0;
         xSemaphoreTake(service_lock, portMAX_DELAY);
@@ -541,30 +501,39 @@ static void sender_service_task(void *argument)
         const airdrop_sender_transport_t transport = airdrop_sender_tls_transport(&tls);
         const bool ok = airdrop_sender_session_ask_upload_file(
             &transport, &job, file_data, file_size, report_progress, NULL, &result);
-        ESP_LOGI(TAG, "SENDER-RESULT ok=%d ask=%u upload=%u transfer=%s sender=%s", ok ? 1 : 0,
-                 result.ask_status, result.upload_status, result.transfer_id, result.sender_id);
+        ESP_LOGI(TAG,
+                 "SENDER-RESULT ok=%d ask=%u upload=%u failure=%d transfer=%s sender=%s",
+                 ok ? 1 : 0, result.ask_status, result.upload_status, (int)result.failure,
+                 result.transfer_id, result.sender_id);
         airdrop_sender_tls_close(&tls);
         if (ok) {
-            if (service_lock != NULL) {
-                xSemaphoreTake(service_lock, portMAX_DELAY);
-                sent_bytes = file_size;
-                xSemaphoreGive(service_lock);
-            }
+            xSemaphoreTake(service_lock, portMAX_DELAY);
+            sent_bytes = file_size;
+            xSemaphoreGive(service_lock);
             set_state(SENDER_SERVICE_COMPLETE, NULL);
         } else {
             const char *failure = "connection_lost";
-            bool was_waiting_accept = false;
-            if (service_lock != NULL) {
-                xSemaphoreTake(service_lock, portMAX_DELAY);
-                was_waiting_accept = service_state == SENDER_SERVICE_WAITING_ACCEPT;
-                xSemaphoreGive(service_lock);
-            }
+            xSemaphoreTake(service_lock, portMAX_DELAY);
+            const bool was_waiting_accept = service_state == SENDER_SERVICE_WAITING_ACCEPT;
+            xSemaphoreGive(service_lock);
             if (result.ask_status == 0 && was_waiting_accept) {
-                failure = "accept_timeout";
+                // Only a real read timeout is accept_timeout. EOF/RST/TLS read
+                // failures during the wait are reported as connection_lost.
+                failure = result.failure == AIRDROP_SENDER_FAILURE_ASK_TIMEOUT
+                              ? "accept_timeout"
+                              : "connection_lost";
             } else if (result.ask_status != 0 && result.ask_status != 200) {
                 failure = "ask_rejected";
             } else if (result.ask_status == 200 && result.upload_status != 200) {
-                failure = result.upload_status == 0 ? "upload_no_response" : "upload_failed";
+                if (result.upload_status != 0) {
+                    failure = "upload_failed";
+                } else if (result.failure == AIRDROP_SENDER_FAILURE_UPLOAD_CLOSED ||
+                           result.failure == AIRDROP_SENDER_FAILURE_UPLOAD_ERROR ||
+                           result.failure == AIRDROP_SENDER_FAILURE_SEND_FAILED) {
+                    failure = "connection_lost";
+                } else {
+                    failure = "upload_no_response";
+                }
             }
             set_state(SENDER_SERVICE_FAILED, failure);
         }
@@ -601,8 +570,8 @@ esp_err_t airdrop_sender_service_stage_begin(uint32_t size, const char *name)
     if (size > AIRDROP_SENDER_SERVICE_MAX_FILE_BYTES) {
         return ESP_ERR_INVALID_SIZE;
     }
-    char safe[SENDER_NAME_BYTES];
-    sanitize_name(name, safe, sizeof(safe));
+    char safe[AIRDROP_SENDER_FILE_NAME_BYTES];
+    airdrop_sender_sanitize_file_name(name, safe, sizeof(safe));
     // Check replaceability before touching the heap: a busy sender must not
     // report no_memory (or cause fragmentation) just because it tried to
     // allocate a file buffer while it could not accept one.
@@ -635,7 +604,6 @@ esp_err_t airdrop_sender_service_stage_begin(uint32_t size, const char *name)
     staged_size = size;
     staged_written = 0;
     memcpy(staged_name, safe, sizeof(staged_name));
-    snprintf(staged_type, sizeof(staged_type), "%s", file_type_for_name(safe));
     sent_bytes = 0;
     error_code[0] = '\0';
     service_state = SENDER_SERVICE_STAGING;
@@ -818,7 +786,7 @@ bool airdrop_sender_service_status_json(char *out, size_t capacity)
     const unsigned saved_generation = generation;
     const uint32_t saved_size = staged_size;
     const uint64_t saved_sent = sent_bytes;
-    char saved_name[SENDER_NAME_BYTES];
+    char saved_name[AIRDROP_SENDER_FILE_NAME_BYTES];
     char saved_error[40];
     memcpy(saved_name, staged_name, sizeof(saved_name));
     memcpy(saved_error, error_code, sizeof(saved_error));

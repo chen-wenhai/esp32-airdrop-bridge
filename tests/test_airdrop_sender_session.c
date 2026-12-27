@@ -48,6 +48,8 @@ typedef struct {
     unsigned ask_send_count;
     unsigned recv_calls;
     unsigned recv_chunk_limit;
+    int recv_failure_code;
+    int upload_recv_failure_code;
     bool discover_mode;
     bool upload_started;
     bool upload_final_sent;
@@ -93,6 +95,9 @@ static bool mock_send(void *context, const uint8_t *data, size_t length)
         mock->recv_source = mock->upload_response;
         mock->recv_len = mock->upload_response_len;
         mock->recv_pos = 0;
+        if (mock->upload_recv_failure_code != 0) {
+            mock->recv_failure_code = mock->upload_recv_failure_code;
+        }
     }
     return true;
 }
@@ -120,6 +125,9 @@ static int mock_recv(void *context, uint8_t *data, size_t length)
             airdrop_sender_session_discover(&inner_transport, "[fe80::9]", 8770,
                                             &inner_status) &&
             inner_status == 200;
+    }
+    if (mock->recv_failure_code != 0) {
+        return mock->recv_failure_code;
     }
     if (!mock->recv_source || mock->recv_pos >= mock->recv_len) {
         return 0;
@@ -374,6 +382,63 @@ static void test_response_read_reentrant(void)
     CHECK(strcmp(result.ask_response.receiver_computer_name, "iPhone") == 0);
 }
 
+static void test_ask_read_failures(void)
+{
+    static const struct {
+        int recv_code;
+        size_t response_len;
+        airdrop_sender_failure_t expected;
+    } cases[] = {
+        {AIRDROP_SENDER_RECV_TIMEOUT, 0, AIRDROP_SENDER_FAILURE_ASK_TIMEOUT},
+        {0, 0, AIRDROP_SENDER_FAILURE_ASK_CLOSED},
+        {AIRDROP_SENDER_RECV_ERROR, 0, AIRDROP_SENDER_FAILURE_ASK_ERROR},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        mock_t mock;
+        init_mock(&mock);
+        mock.ask_response_len = cases[i].response_len;
+        mock.recv_failure_code = cases[i].recv_code;
+        airdrop_sender_job_t job;
+        fill_job(&job);
+        airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv};
+        airdrop_sender_result_t result;
+        memset(&result, 0, sizeof(result));
+        CHECK(!airdrop_sender_session_ask_upload(&transport, &job, &result));
+        CHECK(result.ask_status == 0);
+        CHECK(result.upload_status == 0);
+        CHECK(result.failure == cases[i].expected);
+        CHECK(mock.send_count == 2);
+    }
+}
+
+static void test_upload_read_failures(void)
+{
+    static const struct {
+        int recv_code;
+        airdrop_sender_failure_t expected;
+    } cases[] = {
+        {AIRDROP_SENDER_RECV_TIMEOUT, AIRDROP_SENDER_FAILURE_UPLOAD_TIMEOUT},
+        {0, AIRDROP_SENDER_FAILURE_UPLOAD_CLOSED},
+        {AIRDROP_SENDER_RECV_ERROR, AIRDROP_SENDER_FAILURE_UPLOAD_ERROR},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        mock_t mock;
+        init_mock(&mock);
+        mock.upload_response_len = 0;
+        mock.upload_recv_failure_code = cases[i].recv_code;
+        airdrop_sender_job_t job;
+        fill_job(&job);
+        airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv};
+        airdrop_sender_result_t result;
+        memset(&result, 0, sizeof(result));
+        CHECK(!airdrop_sender_session_ask_upload(&transport, &job, &result));
+        CHECK(result.ask_status == 200);
+        CHECK(result.upload_status == 0);
+        CHECK(result.failure == cases[i].expected);
+        CHECK(mock.upload_final_sent);
+    }
+}
+
 static void test_discover(void)
 {
     mock_t mock;
@@ -420,6 +485,8 @@ int main(void)
     test_content_length_overflow();
     test_content_length_too_large();
     test_response_read_reentrant();
+    test_ask_read_failures();
+    test_upload_read_failures();
     test_discover();
     test_declined();
     if (failures != 0) {

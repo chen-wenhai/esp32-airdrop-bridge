@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "airdrop_forward.h"
+#include "airdrop_sender.h"
 #include "esp_err.h"
 
 // Web-driven Sender used by the USB NCM duplex firmware. The selected local

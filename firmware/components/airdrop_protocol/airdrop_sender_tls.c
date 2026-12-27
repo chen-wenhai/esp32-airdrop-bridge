@@ -29,7 +29,9 @@ static bool tls_send_all(void *context, const uint8_t *data, size_t length)
         if (status > 0) {
             written += (size_t)status;
         } else if (status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) {
-            vTaskDelay(pdMS_TO_TICKS(10));
+            // CONFIG_FREERTOS_HZ=1000: one tick keeps WANT_READ/WANT_WRITE
+            // latency at ~1 ms instead of 10 ms without busy-spinning.
+            vTaskDelay(1);
         } else {
             ESP_LOGW(TAG, "SENDER-TLS-WRITE-FAIL status=-0x%04X written=%u/%u",
                      (unsigned)(-status), (unsigned)written, (unsigned)length);
@@ -47,7 +49,7 @@ static int tls_recv_some(void *context, uint8_t *data, size_t length)
 {
     airdrop_sender_tls_t *client = context;
     if (!client || !client->initialized || !data || length == 0) {
-        return -1;
+        return AIRDROP_SENDER_RECV_ERROR;
     }
     // Allow enough time for the user to accept the iPhone AirDrop prompt
     // before the Ask response arrives.
@@ -58,7 +60,7 @@ static int tls_recv_some(void *context, uint8_t *data, size_t length)
             return status;
         }
         if (status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) {
-            vTaskDelay(pdMS_TO_TICKS(10));
+            vTaskDelay(1);
             continue;
         }
         if (status == 0 || status == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
@@ -66,10 +68,10 @@ static int tls_recv_some(void *context, uint8_t *data, size_t length)
             return 0;
         }
         ESP_LOGW(TAG, "SENDER-TLS-READ-FAIL status=-0x%04X", (unsigned)(-status));
-        return -1;
+        return AIRDROP_SENDER_RECV_ERROR;
     }
     ESP_LOGW(TAG, "SENDER-TLS-READ-TIMEOUT");
-    return -1;
+    return AIRDROP_SENDER_RECV_TIMEOUT;
 }
 
 bool airdrop_sender_tls_open(airdrop_sender_tls_t *client, int fd, uint32_t timeout_ms)
@@ -100,7 +102,7 @@ bool airdrop_sender_tls_open(airdrop_sender_tls_t *client, int fd, uint32_t time
         do {
             status = mbedtls_ssl_handshake(&client->ssl);
             if (status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) {
-                vTaskDelay(pdMS_TO_TICKS(10));
+                vTaskDelay(1);
             }
         } while ((status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) &&
                  esp_timer_get_time() < deadline);

@@ -1,5 +1,14 @@
 # 变更记录
 
+## 2026-12-27 · 修复其余低优先级项（中文文件名、失败细分、TLS 轮询、直播发送可重入）
+
+- **中文/长文件名**：Sender 解码文件名上限提升为 `AIRDROP_SENDER_FILE_NAME_BYTES=256`（最多 255 字节 UTF-8），URL 编码后的 `X-File-Name` 上限为 768 字符；`httpd` 请求头总上限从 1024 提到 2048（scratch 按需增长），足以容纳 Chrome 固定请求头加长中文名。`sender_decode_name()` 遇到解码后超长或含 NUL 时返回明确的 400 `file_name_too_long` / `bad_file_name`，不再静默截断。`airdrop_sender_sanitize_file_name()` 保留合法 UTF-8（含 emoji），仅替换路径分隔符、Windows 保留字符、控制字符和非法字节；截断时不会拆开 UTF-8 码点。Ask plist 的 `FileName`/`FileBomPath` 对非 ASCII 文件名使用标准 UTF-16BE（0x6）编码，CPIO 文件名仍保留 UTF-8 字节。页面增加 255 字节预检与中文错误提示。
+- **接受等待失败原因细分**：Sender transport 的 `recv` 明确区分 `AIRDROP_SENDER_RECV_TIMEOUT` 与 `AIRDROP_SENDER_RECV_ERROR`；`airdrop_sender_result_t` 增加 `failure` 分类，`tls_recv_some()` 区分读超时、EOF/关闭和致命读错误。只有在真正读超时才报 `accept_timeout`；iPhone 关闭连接或 TCP RST 报 `connection_lost`。Upload 响应阶段的关闭/错误也映射为 `connection_lost`；`SENDER-RESULT` 日志增加 `failure=` 数值。
+- **TLS 轮询粒度**：`airdrop_sender_tls.c` 的 `WANT_READ/WANT_WRITE` 轮询由 10 ms 改为 1 tick（`CONFIG_FREERTOS_HZ=1000` 时约 1 ms），覆盖发送、接收和握手循环，降低发送侧等待延迟。
+- **直播发送可重入**：`usb_ncm_main.c` 的 `airdrop_live_send()` 将 `chunk[1024]`、已发送字节数和分片计数由 `static` 改为每次调用局部变量；该回调运行在专用 8 KiB live-stream worker 上，1 KiB 栈缓冲安全，不再有跨调用共享状态。
+- **死代码清理**：移除 `sender_service_task` 内冗余的 `service_lock == NULL` 检查与未使用的 `staged_type`，文件名缓冲统一使用公共常量。
+- **验证**：主机 CTest **24/24**（新增 `sender_ask_plist_utf8`：用 plistlib 验证中文+emoji 文件名的 UTF-16BE 编码；`airdrop_sender` 增加 UTF-8 保留、非法字节/控制字符替换与合法边界截断测试；`airdrop_sender_session` 增加 Ask/Upload 的 timeout/closed/error 分类测试）；`node --check` 通过；ESP-IDF v6.1.1 固件构建成功，最终产物 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,249,456 B / sha256 `23EB5FA889E471763B0205BFA576E519114DE6A85436AEB799F0926897C61E43`**。**本轮仍未烧录 COM4、未做真实 iPhone/Chrome 实机验证。**
+
 ## 2026-12-27 · 修复双向主线高/中优先级缺陷（仅构建，未烧录、未实机测）
 
 - **收发互斥 TOCTOU**：`airdrop_sender_service_start()` 把 `airdrop_forward_busy()` 检查移入 `service_lock` 内；新增 `airdrop_sender_service_receive_begin()`，在 `service_lock → forward.lock` 固定顺序下原子检查 Sender 是否忙并占用转发器。入站 `/Upload` 在预留上传槽前先快速检查并返回 503，随后通过原子入口再次确认，关闭“先检查后占用”的竞态窗口。`ESP_ERR_BUSY` 在 IDF v6.1.1 中不存在，忙闲拒绝统一使用 `ESP_ERR_INVALID_STATE`（HTTP 409）。

@@ -11,6 +11,12 @@
 // module does not perform I/O; it prepares bounded request bytes and drives a
 // small state machine that the TLS client / AWDL sender task can execute.
 
+// Maximum decoded UTF-8 file-name bytes (including the terminating NUL) kept
+// by the Sender service. URL-encoded X-File-Name headers may be up to 3x this
+// size because every non-ASCII byte can become "%XX".
+#define AIRDROP_SENDER_FILE_NAME_BYTES 256U
+#define AIRDROP_SENDER_ENCODED_NAME_BYTES (AIRDROP_SENDER_FILE_NAME_BYTES * 3U)
+
 typedef enum {
     AIRDROP_SENDER_IDLE = 0,
     AIRDROP_SENDER_DISCOVERING,
@@ -52,6 +58,13 @@ void airdrop_sender_format_transfer_id(char output[37], const uint8_t random_byt
 
 // Formats random_bytes[6] as 12 lower-case hex characters (ephemeral SenderID).
 void airdrop_sender_format_sender_id(char output[13], const uint8_t random_bytes[6]);
+
+// Sanitizes a UTF-8 file name for the Sender's plist/CPIO/JSON paths. Valid
+// non-ASCII UTF-8 is preserved, ASCII path separators and shell/Windows
+// reserved characters become '_', control characters and invalid UTF-8 bytes
+// become '_', trailing dots are removed, and an empty result falls back to
+// "airdrop-file.bin". Output is always NUL-terminated when capacity > 0.
+void airdrop_sender_sanitize_file_name(const char *input, char *output, size_t capacity);
 
 // Builds the empty binary plist body for POST /Discover (42 bytes).
 size_t airdrop_sender_build_discover_body(uint8_t *output, size_t capacity);

@@ -30,6 +30,7 @@ typedef struct {
     size_t recv_pos;
     unsigned send_count;
     unsigned ask_send_count;
+    int recv_failure_code;
     bool upload_started;
     bool upload_final_sent;
 } mock_t;
@@ -70,6 +71,9 @@ static bool mock_send(void *context, const uint8_t *data, size_t length)
 static int mock_recv(void *context, uint8_t *data, size_t length)
 {
     mock_t *mock = context;
+    if (mock->recv_failure_code != 0) {
+        return mock->recv_failure_code;
+    }
     if (!mock->recv_source || mock->recv_pos >= mock->recv_len) {
         return 0;
     }
@@ -441,11 +445,54 @@ static void test_legacy_ask_upload_multiblock(void)
     CHECK(blocks == expected_blocks);
 }
 
+static void test_stream_file_ask_read_failures(void)
+{
+    static const struct {
+        int recv_code;
+        airdrop_sender_failure_t expected;
+    } cases[] = {
+        {AIRDROP_SENDER_RECV_TIMEOUT, AIRDROP_SENDER_FAILURE_ASK_TIMEOUT},
+        {0, AIRDROP_SENDER_FAILURE_ASK_CLOSED},
+        {AIRDROP_SENDER_RECV_ERROR, AIRDROP_SENDER_FAILURE_ASK_ERROR},
+    };
+    static uint8_t file_data[16];
+    for (size_t i = 0; i < sizeof(file_data); ++i) {
+        file_data[i] = (uint8_t)i;
+    }
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        static mock_t mock;
+        init_mock(&mock);
+        mock.ask_response_len = 0;
+        mock.recv_failure_code = cases[i].recv_code;
+        airdrop_sender_job_t job;
+        memset(&job, 0, sizeof(job));
+        job.host = "[fe80::1]";
+        job.port = 8770;
+        job.sender_computer_name = "ESP32 Bridge";
+        job.file_name = "failure-test.bin";
+        job.file_type = "public.data";
+        job.file_size = sizeof(file_data);
+        airdrop_sender_transport_t transport = {
+            .context = &mock,
+            .send = mock_send,
+            .recv = mock_recv,
+        };
+        airdrop_sender_result_t result;
+        memset(&result, 0, sizeof(result));
+        CHECK(!airdrop_sender_session_ask_upload_file(&transport, &job, file_data,
+                                                      sizeof(file_data), NULL, NULL, &result));
+        CHECK(result.ask_status == 0);
+        CHECK(result.failure == cases[i].expected);
+        CHECK(!mock.upload_started);
+    }
+}
+
 int main(void)
 {
     test_stream_file_success();
     test_stream_file_multiblock();
     test_legacy_ask_upload_multiblock();
+    test_stream_file_ask_read_failures();
     if (failures != 0) {
         printf("airdrop_sender_stream: %d failure(s)\n", failures);
         return 1;

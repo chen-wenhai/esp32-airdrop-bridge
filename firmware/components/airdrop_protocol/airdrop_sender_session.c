@@ -15,7 +15,7 @@ static const char *TAG = "airdrop_sender";
 #define SESSION_DECODED_BODY_BYTES 1024U
 #define SESSION_ASK_BODY_BYTES 2048U
 #define SESSION_REQUEST_HEAD_BYTES 512U
-#define SESSION_CPIO_PREFIX_BYTES 384U
+#define SESSION_CPIO_PREFIX_BYTES (78U + 76U + AIRDROP_SENDER_FILE_NAME_BYTES)
 #define SESSION_CPIO_TRAILER_BYTES 96U
 
 // AirDrop's dvzip stream uses stored blocks of at most 128 KiB payload
@@ -141,13 +141,49 @@ static bool response_content_length(const uint8_t *headers, size_t header_bytes,
     return true;
 }
 
-static bool response_read(const airdrop_sender_transport_t *transport,
-                          sender_http_response_t *response, uint8_t *received_buffer,
-                          size_t received_capacity)
+typedef enum {
+    SENDER_HTTP_OK = 0,
+    SENDER_HTTP_TIMEOUT,
+    SENDER_HTTP_CLOSED,
+    SENDER_HTTP_ERROR,
+    SENDER_HTTP_INVALID,
+} sender_http_result_t;
+
+static airdrop_sender_failure_t ask_read_failure(sender_http_result_t result)
+{
+    switch (result) {
+    case SENDER_HTTP_TIMEOUT:
+        return AIRDROP_SENDER_FAILURE_ASK_TIMEOUT;
+    case SENDER_HTTP_CLOSED:
+        return AIRDROP_SENDER_FAILURE_ASK_CLOSED;
+    case SENDER_HTTP_ERROR:
+        return AIRDROP_SENDER_FAILURE_ASK_ERROR;
+    default:
+        return AIRDROP_SENDER_FAILURE_RESPONSE_INVALID;
+    }
+}
+
+static airdrop_sender_failure_t upload_read_failure(sender_http_result_t result)
+{
+    switch (result) {
+    case SENDER_HTTP_TIMEOUT:
+        return AIRDROP_SENDER_FAILURE_UPLOAD_TIMEOUT;
+    case SENDER_HTTP_CLOSED:
+        return AIRDROP_SENDER_FAILURE_UPLOAD_CLOSED;
+    case SENDER_HTTP_ERROR:
+        return AIRDROP_SENDER_FAILURE_UPLOAD_ERROR;
+    default:
+        return AIRDROP_SENDER_FAILURE_RESPONSE_INVALID;
+    }
+}
+
+static sender_http_result_t response_read(const airdrop_sender_transport_t *transport,
+                                          sender_http_response_t *response,
+                                          uint8_t *received_buffer, size_t received_capacity)
 {
     if (!transport || !transport->recv || !response || !received_buffer ||
         received_capacity == 0) {
-        return false;
+        return SENDER_HTTP_INVALID;
     }
     memset(response, 0, sizeof(*response));
     size_t received = 0;
@@ -162,33 +198,39 @@ static bool response_read(const airdrop_sender_transport_t *transport,
                     sizeof(response->body), &decoded_len);
                 if (result == AIRDROP_CHUNK_COMPLETE) {
                     response->body_len = decoded_len;
-                    return true;
+                    return SENDER_HTTP_OK;
                 }
                 if (result == AIRDROP_CHUNK_INVALID) {
-                    return false;
+                    return SENDER_HTTP_INVALID;
                 }
             } else {
                 size_t content_length = 0;
                 if (!response_content_length(received_buffer, header_bytes,
                                              sizeof(response->body), &content_length)) {
-                    return false;
+                    return SENDER_HTTP_INVALID;
                 }
                 if (received - header_bytes >= content_length) {
                     if (content_length != 0) {
                         memcpy(response->body, received_buffer + header_bytes, content_length);
                     }
                     response->body_len = content_length;
-                    return true;
+                    return SENDER_HTTP_OK;
                 }
             }
         }
         if (received >= received_capacity) {
-            return false;
+            return SENDER_HTTP_INVALID;
         }
         const int got = transport->recv(transport->context, received_buffer + received,
                                         received_capacity - received);
-        if (got <= 0) {
-            return false;
+        if (got == 0) {
+            return SENDER_HTTP_CLOSED;
+        }
+        if (got == AIRDROP_SENDER_RECV_TIMEOUT) {
+            return SENDER_HTTP_TIMEOUT;
+        }
+        if (got < 0) {
+            return SENDER_HTTP_ERROR;
         }
         received += (size_t)got;
         if (header_bytes == 0) {
@@ -203,7 +245,7 @@ static bool response_read(const airdrop_sender_transport_t *transport,
             }
         }
     }
-    return false;
+    return SENDER_HTTP_INVALID;
 }
 
 static size_t format_chunk_prefix(char *output, size_t capacity, size_t value)
@@ -351,8 +393,13 @@ static bool sender_session_ask_upload_with_scratch(const airdrop_sender_transpor
         !transport_send_all(transport, scratch->ask_body, ask_body_len)) {
         return false;
     }
-    if (!response_read(transport, &scratch->response, scratch->received,
-                       sizeof(scratch->received))) {
+    const sender_http_result_t ask_read = response_read(
+        transport, &scratch->response, scratch->received, sizeof(scratch->received));
+    if (ask_read != SENDER_HTTP_OK) {
+        local_result.failure = ask_read_failure(ask_read);
+        if (result) {
+            *result = local_result;
+        }
         return false;
     }
     local_result.ask_status = scratch->response.status;
@@ -379,6 +426,7 @@ static bool sender_session_ask_upload_with_scratch(const airdrop_sender_transpor
         local_result.ask_response.receiver_pseudonym,
         local_result.ask_response.receiver_push_token, local_result.transfer_id);
     if (head_len == 0 || !transport_send_all(transport, scratch->request_head, head_len)) {
+        local_result.failure = AIRDROP_SENDER_FAILURE_SEND_FAILED;
         if (result) {
             *result = local_result;
         }
@@ -389,13 +437,16 @@ static bool sender_session_ask_upload_with_scratch(const airdrop_sender_transpor
     static const uint8_t final_chunk[] = "0\r\n\r\n";
     if (!sender_dvzip_writer_write(&writer, job->payload, job->payload_bytes) ||
         !transport_send_all(transport, final_chunk, sizeof(final_chunk) - 1)) {
+        local_result.failure = AIRDROP_SENDER_FAILURE_SEND_FAILED;
         if (result) {
             *result = local_result;
         }
         return false;
     }
-    if (!response_read(transport, &scratch->response, scratch->received,
-                       sizeof(scratch->received))) {
+    const sender_http_result_t upload_read = response_read(
+        transport, &scratch->response, scratch->received, sizeof(scratch->received));
+    if (upload_read != SENDER_HTTP_OK) {
+        local_result.failure = upload_read_failure(upload_read);
         if (result) {
             *result = local_result;
         }
@@ -459,8 +510,13 @@ static bool sender_session_ask_upload_file_with_scratch(
                          job->file_size)) {
         return false;
     }
-    if (!response_read(transport, &scratch->response, scratch->received,
-                       sizeof(scratch->received))) {
+    const sender_http_result_t ask_read = response_read(
+        transport, &scratch->response, scratch->received, sizeof(scratch->received));
+    if (ask_read != SENDER_HTTP_OK) {
+        local_result.failure = ask_read_failure(ask_read);
+        if (result) {
+            *result = local_result;
+        }
         return false;
     }
     local_result.ask_status = scratch->response.status;
@@ -510,6 +566,7 @@ static bool sender_session_ask_upload_file_with_scratch(
     if (head_len == 0 || !transport_send_all(transport, scratch->request_head, head_len) ||
         !progress_report(progress, progress_context, AIRDROP_SENDER_PROGRESS_UPLOAD_BEGIN, 0,
                          job->file_size)) {
+        local_result.failure = AIRDROP_SENDER_FAILURE_SEND_FAILED;
         if (result) {
             *result = local_result;
         }
@@ -519,6 +576,7 @@ static bool sender_session_ask_upload_file_with_scratch(
     sender_dvzip_writer_t writer;
     sender_dvzip_writer_init(&writer, transport, cpio_total);
     bool sent_ok = sender_dvzip_writer_write(&writer, scratch->cpio_prefix, prefix_bytes);
+    bool progress_cancelled = false;
     size_t file_offset = 0;
     while (sent_ok && file_offset < file_bytes) {
         size_t portion = file_bytes - file_offset;
@@ -542,6 +600,7 @@ static bool sender_session_ask_upload_file_with_scratch(
             ESP_LOGW(TAG, "SENDER-UPLOAD-PROGRESS-FAIL offset=%u file=%u",
                      (unsigned)file_offset, (unsigned)file_bytes);
 #endif
+            progress_cancelled = true;
             break;
         }
     }
@@ -558,17 +617,22 @@ static bool sender_session_ask_upload_file_with_scratch(
                  (unsigned)file_offset, (unsigned)file_bytes, (unsigned)writer.written,
                  (unsigned)cpio_total);
 #endif
+        local_result.failure = progress_cancelled
+                                   ? AIRDROP_SENDER_FAILURE_PROGRESS_CANCELLED
+                                   : AIRDROP_SENDER_FAILURE_SEND_FAILED;
         if (result) {
             *result = local_result;
         }
         return false;
     }
-    if (!response_read(transport, &scratch->response, scratch->received,
-                       sizeof(scratch->received))) {
+    const sender_http_result_t upload_read = response_read(
+        transport, &scratch->response, scratch->received, sizeof(scratch->received));
+    if (upload_read != SENDER_HTTP_OK) {
 #if defined(ESP_PLATFORM)
         ESP_LOGW(TAG, "SENDER-UPLOAD-RESPONSE-FAIL file_offset=%u file=%u",
                  (unsigned)file_offset, (unsigned)file_bytes);
 #endif
+        local_result.failure = upload_read_failure(upload_read);
         if (result) {
             *result = local_result;
         }
@@ -619,8 +683,8 @@ static bool sender_session_discover_with_scratch(const airdrop_sender_transport_
         !transport_send_all(transport, body, body_len)) {
         return false;
     }
-    if (!response_read(transport, &scratch->response, scratch->received,
-                       sizeof(scratch->received))) {
+    if (response_read(transport, &scratch->response, scratch->received,
+                      sizeof(scratch->received)) != SENDER_HTTP_OK) {
         return false;
     }
     if (http_status) {

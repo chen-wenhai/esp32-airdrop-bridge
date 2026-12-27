@@ -1050,6 +1050,7 @@
       }
 
       const SEND_BUSY = new Set(['staging', 'discovering', 'peer_found', 'connecting', 'tls_handshake', 'waiting_accept', 'uploading']);
+      const MAX_SEND_NAME_BYTES = 255;
       const SEND_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7.5 8.5 4.5-4.5 4.5 4.5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>';
       const SEND_ICONS = {
         idle: SEND_ICON,
@@ -1085,6 +1086,8 @@
           case 'upload_failed': return 'iPhone 报告接收失败，请重试。';
           case 'connection_lost': return '与 iPhone 的连接中断，请重试。';
           case 'file_too_large': return `文件超过发送上限 ${formatBytes(send.maxBytes)}。`;
+          case 'file_name_too_long': return '文件名过长，请缩短后重试（约最多 85 个中文字符）。';
+          case 'bad_file_name': return '文件名包含不支持的字符，请重命名后重试。';
           case 'no_memory': return '板卡 PSRAM 空间不足，无法暂存该文件。';
           case 'sender_busy': case 'busy_or_no_file': return '已有发送任务正在进行，或文件尚未准备好。';
           case 'upload_interrupted': case 'upload_timeout': case 'stage_write_failed': case 'stage_finish_failed': return '文件上传到板卡失败，请重试。';
@@ -1411,6 +1414,10 @@
           toast(file.size === 0 ? '请选择非空文件' : `文件超过发送上限 ${formatBytes(send.maxBytes)}`);
           return;
         }
+        if (new TextEncoder().encode(file.name).length > MAX_SEND_NAME_BYTES) {
+          toast(sendErrorText('file_name_too_long'));
+          return;
+        }
         send.phase = 'staging';
         send.targets = [];
         send.selecting = false;
@@ -1453,7 +1460,10 @@
           let data = null;
           try { data = JSON.parse(xhr.responseText || '{}'); } catch {}
           if (xhr.status !== 200 || !data || !data.ok) {
-            const message = xhr.status === 413 ? `文件超过发送上限 ${formatBytes(send.maxBytes)}。` : xhr.status === 409 ? '已有发送任务或文件上传正在进行，请稍后重试。' : '文件上传到板卡失败，请重试。';
+            const code = data && data.error;
+            const message = code === 'file_name_too_long' || code === 'bad_file_name'
+              ? sendErrorText(code)
+              : xhr.status === 413 ? `文件超过发送上限 ${formatBytes(send.maxBytes)}。` : xhr.status === 409 ? '已有发送任务或文件上传正在进行，请稍后重试。' : '文件上传到板卡失败，请重试。';
             uploadFailed(message);
             return;
           }
