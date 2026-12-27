@@ -55,6 +55,16 @@ static int serve_upload_forward(tls_slot_t *slot, size_t header_bytes,
         (void)send_upload_status(slot, 406, "Not Acceptable", &status);
         return -2;
     }
+#if CONFIG_BRIDGE_AIRDROP_SENDER && CONFIG_USB_NCM_AIRDROP_RECEIVER
+    // The iPhone may open /Upload on its own. Do not let it race a browser
+    // Sender for the half-duplex radio; the page only opens the confirmation
+    // prompt while no send is active, so a busy device must reject early.
+    if (airdrop_sender_service_busy()) {
+        ESP_LOGW(TAG, "AIRDROP-UPLOAD-SENDER-BUSY");
+        (void)send_upload_status(slot, 503, "Service Unavailable", &status);
+        return -1;
+    }
+#endif
 #if CONFIG_BRIDGE_AIRDROP_TLS_DUAL_SLOT
     if (tls_scheduler_ready &&
         !r6_tls_sched_begin_upload(&tls_scheduler, slot->slot_index,
@@ -64,7 +74,13 @@ static int serve_upload_forward(tls_slot_t *slot, size_t header_bytes,
         return -1;
     }
 #endif
+#if CONFIG_BRIDGE_AIRDROP_SENDER && CONFIG_USB_NCM_AIRDROP_RECEIVER
+    // Re-check and claim the relay atomically with respect to Sender start;
+    // the fast check above only avoids reserving the upload slot unnecessarily.
+    const airdrop_forward_result_t begin = airdrop_sender_service_receive_begin();
+#else
     const airdrop_forward_result_t begin = airdrop_forward_upload_begin();
+#endif
     if (begin != AIRDROP_FORWARD_OK) {
         ESP_LOGW(TAG, "AIRDROP-UPLOAD-FORWARD-BEGIN-FAIL result=%d", (int)begin);
         (void)send_upload_status(slot, begin == AIRDROP_FORWARD_BUSY ? 503 : 500,

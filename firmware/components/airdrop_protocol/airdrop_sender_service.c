@@ -239,7 +239,9 @@ bool airdrop_sender_next_query(airdrop_mdns_query_request_t *request)
         bool chosen = false;
         if (!peer->has_ptr) {
             chosen = set_query(request, "_airdrop._tcp.local", 12);
-        } else if (!peer->has_srv) {
+        } else if (!peer->has_srv || peer->port == 0) {
+            // peer_complete() also rejects port 0. Re-query the SRV record
+            // instead of stopping all queries once every flag is set.
             chosen = set_query(request, peer->instance, 33);
         } else if (!peer->has_txt) {
             chosen = set_query(request, peer->instance, 16);
@@ -347,6 +349,8 @@ static int connect_tcp(const uint8_t ipv6[16], uint16_t port)
         ESP_LOGE(TAG, "SENDER-TCP socket failed errno=%d", errno);
         return -1;
     }
+    const int no_delay = 1;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay));
     (void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
     char address_text[64] = {0};
     (void)airdrop_sender_format_ipv6_host(ipv6, address_text, sizeof(address_text));
@@ -380,16 +384,25 @@ static int connect_tcp(const uint8_t ipv6[16], uint16_t port)
         }
     }
     const int result = connect(fd, (const struct sockaddr *)&address, sizeof(address));
-    if (result != 0 && errno != EINPROGRESS) {
+    if (result == 0) {
+        return fd;
+    }
+    if (errno != EINPROGRESS) {
         ESP_LOGE(TAG, "SENDER-TCP connect failed errno=%d", errno);
         close(fd);
         return -1;
     }
-    for (unsigned attempt = 0; attempt < 150; ++attempt) {
+    const int64_t deadline_us = esp_timer_get_time() + 15000000LL;
+    while (esp_timer_get_time() < deadline_us) {
         fd_set writable;
         FD_ZERO(&writable);
         FD_SET(fd, &writable);
-        struct timeval timeout = {.tv_sec = 0, .tv_usec = 100000};
+        const int64_t remaining_us = deadline_us - esp_timer_get_time();
+        const int64_t slice_us = remaining_us < 100000LL ? remaining_us : 100000LL;
+        struct timeval timeout = {
+            .tv_sec = (time_t)(slice_us / 1000000LL),
+            .tv_usec = (suseconds_t)(slice_us % 1000000LL),
+        };
         const int ready = select(fd + 1, NULL, &writable, NULL, &timeout);
         if (ready > 0 && FD_ISSET(fd, &writable)) {
             int error = 0;
@@ -402,7 +415,14 @@ static int connect_tcp(const uint8_t ipv6[16], uint16_t port)
             close(fd);
             return -1;
         }
-        vTaskDelay(pdMS_TO_TICKS(100));
+        if (ready < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            ESP_LOGE(TAG, "SENDER-TCP select failed errno=%d", errno);
+            close(fd);
+            return -1;
+        }
     }
     ESP_LOGE(TAG, "SENDER-TCP timeout");
     close(fd);
@@ -583,7 +603,16 @@ esp_err_t airdrop_sender_service_stage_begin(uint32_t size, const char *name)
     }
     char safe[SENDER_NAME_BYTES];
     sanitize_name(name, safe, sizeof(safe));
-    if (service_lock == NULL) {
+    // Check replaceability before touching the heap: a busy sender must not
+    // report no_memory (or cause fragmentation) just because it tried to
+    // allocate a file buffer while it could not accept one.
+    xSemaphoreTake(service_lock, portMAX_DELAY);
+    const bool initially_replaceable = state_can_replace_file(service_state);
+    const sender_service_state_t initial_state = service_state;
+    const uint8_t *initial_file = staged_file;
+    const unsigned initial_generation = generation;
+    xSemaphoreGive(service_lock);
+    if (!initially_replaceable) {
         return ESP_ERR_INVALID_STATE;
     }
     uint8_t *buffer = (uint8_t *)heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -595,7 +624,8 @@ esp_err_t airdrop_sender_service_stage_begin(uint32_t size, const char *name)
         return ESP_ERR_NO_MEM;
     }
     xSemaphoreTake(service_lock, portMAX_DELAY);
-    if (!state_can_replace_file(service_state)) {
+    if (service_state != initial_state || staged_file != initial_file ||
+        generation != initial_generation || !state_can_replace_file(service_state)) {
         xSemaphoreGive(service_lock);
         heap_caps_free(buffer);
         return ESP_ERR_INVALID_STATE;
@@ -613,8 +643,8 @@ esp_err_t airdrop_sender_service_stage_begin(uint32_t size, const char *name)
     if (old != NULL) {
         heap_caps_free(old);
     }
-    ESP_LOGI(TAG, "SENDER-STAGE begin name=\"%s\" size=%u type=%s", staged_name,
-             (unsigned)staged_size, staged_type);
+    ESP_LOGI(TAG, "SENDER-STAGE begin name=\"%s\" size=%u type=%s", safe, (unsigned)size,
+             file_type_for_name(safe));
     return ESP_OK;
 }
 
@@ -681,13 +711,17 @@ esp_err_t airdrop_sender_service_start(void)
     if (service_lock == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (airdrop_forward_busy()) {
-        return ESP_ERR_INVALID_STATE;
-    }
     xSemaphoreTake(service_lock, portMAX_DELAY);
     esp_err_t result = ESP_OK;
-    if (!(service_state == SENDER_SERVICE_STAGED || service_state == SENDER_SERVICE_COMPLETE ||
-          service_state == SENDER_SERVICE_FAILED) || staged_file == NULL || staged_size == 0) {
+    // Keep the forward-relay check under service_lock. Inbound /Upload uses
+    // the matching receive_begin() guard below (service_lock -> forward lock),
+    // so the two directions cannot both pass their admission checks.
+    if (airdrop_forward_busy()) {
+        result = ESP_ERR_INVALID_STATE;
+    } else if (!(service_state == SENDER_SERVICE_STAGED ||
+                 service_state == SENDER_SERVICE_COMPLETE ||
+                 service_state == SENDER_SERVICE_FAILED) ||
+               staged_file == NULL || staged_size == 0) {
         result = ESP_ERR_INVALID_STATE;
     } else {
         ++generation;
@@ -704,6 +738,25 @@ esp_err_t airdrop_sender_service_start(void)
     return result;
 }
 
+airdrop_forward_result_t airdrop_sender_service_receive_begin(void)
+{
+    if (service_lock == NULL) {
+        return airdrop_forward_upload_begin();
+    }
+    // Serialize admission with airdrop_sender_service_start(). The forward
+    // relay never takes service_lock, so service_lock -> forward lock is a
+    // consistent lock order for both directions.
+    xSemaphoreTake(service_lock, portMAX_DELAY);
+    airdrop_forward_result_t result;
+    if (state_is_busy(service_state)) {
+        result = AIRDROP_FORWARD_BUSY;
+    } else {
+        result = airdrop_forward_upload_begin();
+    }
+    xSemaphoreGive(service_lock);
+    return result;
+}
+
 esp_err_t airdrop_sender_service_select_target(int target_id)
 {
     if (service_lock == NULL || target_id < 0) {
@@ -716,19 +769,21 @@ esp_err_t airdrop_sender_service_select_target(int target_id)
         return ESP_ERR_INVALID_STATE;
     }
     bool ok = false;
+    char instance[AIRDROP_SENDER_NAME_BYTES] = {0};
     portENTER_CRITICAL(&peer_lock);
     if (discovery_active && (size_t)target_id < peer_table.count &&
         airdrop_sender_peer_complete(&peer_table.peers[target_id])) {
         selected_target_peer = peer_table.peers[target_id];
         target_selected = true;
+        memcpy(instance, selected_target_peer.instance, sizeof(instance));
+        instance[sizeof(instance) - 1] = '\0';
         ok = true;
     }
     portEXIT_CRITICAL(&peer_lock);
     if (!ok) {
         return ESP_ERR_NOT_FOUND;
     }
-    ESP_LOGI(TAG, "SENDER-TARGET selected id=%d instance=%s", target_id,
-             selected_target_peer.instance);
+    ESP_LOGI(TAG, "SENDER-TARGET selected id=%d instance=%s", target_id, instance);
     return ESP_OK;
 }
 

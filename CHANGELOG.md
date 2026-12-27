@@ -1,5 +1,21 @@
 # 变更记录
 
+## 2026-12-27 · 修复双向主线高/中优先级缺陷（仅构建，未烧录、未实机测）
+
+- **收发互斥 TOCTOU**：`airdrop_sender_service_start()` 把 `airdrop_forward_busy()` 检查移入 `service_lock` 内；新增 `airdrop_sender_service_receive_begin()`，在 `service_lock → forward.lock` 固定顺序下原子检查 Sender 是否忙并占用转发器。入站 `/Upload` 在预留上传槽前先快速检查并返回 503，随后通过原子入口再次确认，关闭“先检查后占用”的竞态窗口。`ESP_ERR_BUSY` 在 IDF v6.1.1 中不存在，忙闲拒绝统一使用 `ESP_ERR_INVALID_STATE`（HTTP 409）。
+- **BLE 唤醒状态机**：`ble_airdrop.c` 新增 `state_lock` 与 `lifecycle_lock`；`cleanup_task` 在锁内复检 deadline 后才置 `stopping=true`，清理与 `ble_airdrop_start()` 串行，NimBLE 的 `stop/deinit` 不在状态锁内调用。`xTaskCreate(cleanup_task)` 失败时同步 `nimble_port_stop/deinit` 并复位状态，避免控制器内部 RAM 泄漏。
+- **旧发送接口 dvzip 分块**：抽出 `sender_dvzip_layout()` / `sender_dvzip_writer_t`，旧 `airdrop_sender_session_ask_upload()` 与新文件流式接口共用 128 KiB stored block 与 4 KiB HTTP chunk 发送逻辑；块头只写负载长度，不再写 `payload_bytes + 4`，旧接口同样支持多块。
+- **HTTP 响应解析与可重入**：`response_read()` 逐行大小写不敏感解析 `Content-Length`，拒绝数字溢出和大于 1024 的值（不再静默截断）；响应接收缓冲、Ask body、请求头、CPIO 前缀/尾块统一改为每会话堆分配的 scratch，移除共享 static，支持嵌套重入。
+- **暂存与连接超时**：`airdrop_sender_service_stage_begin()` 先在锁内确认可替换，释放锁后再分配，分配成功后复核 state、旧 buffer 指针与 generation 再交换；忙时不再误报 `no_memory`。`connect_tcp()` 使用绝对 15 s deadline，去掉循环末尾多余 100 ms 延时，`select` 非 `EINTR` 错误立即失败。
+- **状态页确认倒计时/拒绝**：确认后 3.5 s 未能发起下载而退回弹窗时保留原 `confirmStartedAt`，仅新 generation 首次进入确认态时重置；倒计时到 0 的自动拒绝改为异步调度并校验 generation/start，避免递归、重复请求和误伤新上传。拒绝请求失败会重试，成功后保持 `declining` 直到状态确认；三次失败才恢复弹窗并明确提示重试。
+- **顺手修复低优先级项**：`/api/airdrop-live` 状态 JSON 缓冲 320→512；`select_target()` 在临界区内拷贝实例名后再打日志；`airdrop_sender_next_query()` 对 `port==0` 的未完成 peer 继续查询 SRV，不再让查询停发。
+- **验证**：新增/更新主机测试覆盖旧接口多块、`Content-Length` 小写、溢出、超长拒绝与嵌套重入；主机 CTest **23/23** 通过；`node --check` 页面脚本通过；ESP-IDF v6.1.1 固件构建成功，最终产物 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,246,304 B / sha256 `04AAAA23B7DDA2E6ED0FD58E49A6226D30B8E039C3F2040E23A94C39C2D8DCE3`**。**本轮未烧录 COM4、未做真实 iPhone/Chrome 实机验证；串口采集未启动。**
+
+## 2026-12-27 · 传输速度优化候选（仅构建，未实机测）
+
+- 发送套接字在 `connect_tcp()` 中启用 `TCP_NODELAY`；`experiments/usb_ncm/sdkconfig.usb_r6_duplex.defaults` 追加 `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y`、`CONFIG_LWIP_TCP_WND_DEFAULT=32768`、`CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768`（本地 `idf-build-duplex/sdkconfig` 同步为相同值），尝试把 lwIP 收发 TCP 窗口/发送缓冲从 5,760 B 提高到 32 KiB，并让 Wi-Fi/lwIP 缓冲优先使用 PSRAM。
+- 该配置与上述缺陷修复一起进入当前构建；**提速收益、内部 RAM 压力与稳定性均待实机重测**。后续可重测接收约 1 MB 照片与发送 164,796 B `wallpaper.png`，对比优化前约 28 KB/s 接收和约 69 s 发送耗时。
+
 ## 2026-12-25 · 修复发送大文件失败：dvzip 按 128 KiB 分块上传
 
 - **现象与定位**：ESP32 → iPhone 发送 164,796 B `wallpaper.png` 时，目标发现、TCP/TLS、`/Ask 200` 与 iPhone 点“接受”均正常，但上传只发出第一个 4 KiB 分片后失败（状态 `sent=4096, error=upload_no_response`）。增加 TLS/上传诊断日志后复现得到 `SENDER-TLS-WRITE-FAIL status=-0x0050`（`MBEDTLS_ERR_NET_CONN_RESET`）与 `SENDER-UPLOAD-CHUNK-FAIL offset=4096 slice=4096 file=164796`，即 iPhone 收到第一块后主动 RST。

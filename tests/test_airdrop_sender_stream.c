@@ -367,10 +367,85 @@ static void test_stream_file_multiblock(void)
     CHECK(blocks == expected_blocks);
 }
 
+static void test_legacy_ask_upload_multiblock(void)
+{
+    static uint8_t payload[140000];
+    static uint8_t decoded[160000];
+    for (size_t i = 0; i < sizeof(payload); ++i) {
+        payload[i] = (uint8_t)((i * 29U + 3U) & 0xffU);
+    }
+    static mock_t mock;
+    init_mock(&mock);
+    airdrop_sender_job_t job;
+    memset(&job, 0, sizeof(job));
+    job.host = "[fe80::1]";
+    job.port = 8770;
+    job.sender_computer_name = "ESP32 Bridge";
+    job.file_name = "legacy-multiblock.bin";
+    job.file_type = "public.data";
+    job.file_size = sizeof(payload);
+    job.payload = payload;
+    job.payload_bytes = sizeof(payload);
+    for (unsigned i = 0; i < 16; ++i) {
+        job.random_transfer[i] = (uint8_t)i;
+    }
+    const uint8_t sender_id[6] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xab};
+    memcpy(job.random_sender, sender_id, 6);
+    airdrop_sender_transport_t transport = {
+        .context = &mock,
+        .send = mock_send,
+        .recv = mock_recv,
+    };
+    airdrop_sender_result_t result;
+    memset(&result, 0, sizeof(result));
+    CHECK(airdrop_sender_session_ask_upload(&transport, &job, &result));
+    CHECK(result.ask_status == 200);
+    CHECK(result.upload_status == 200);
+    CHECK(mock.upload_final_sent);
+
+    const size_t expected_blocks = (sizeof(payload) + 131071U) / 131072U;
+    CHECK(expected_blocks == 2U);
+    char total_header[64];
+    snprintf(total_header, sizeof(total_header), "TotalBytes: %u",
+             (unsigned)(sizeof(payload) + expected_blocks * 4U));
+    CHECK(mock.upload_len < sizeof(mock.upload_capture));
+    mock.upload_capture[mock.upload_len] = '\0';
+    CHECK(strstr((const char *)mock.upload_capture, total_header) != NULL);
+
+    const size_t decoded_len =
+        decode_upload_chunked(mock.upload_capture, mock.upload_len, decoded, sizeof(decoded));
+    CHECK(decoded_len == sizeof(payload) + expected_blocks * 4U);
+    size_t position = 0;
+    size_t payload_position = 0;
+    size_t blocks = 0;
+    while (position + 4U <= decoded_len) {
+        const uint32_t stored = ((uint32_t)decoded[position] << 24) |
+                                ((uint32_t)decoded[position + 1] << 16) |
+                                ((uint32_t)decoded[position + 2] << 8) |
+                                (uint32_t)decoded[position + 3];
+        CHECK((stored & 0x80000000U) != 0);
+        const size_t block_payload = (size_t)(stored & 0x7fffffffU);
+        CHECK(block_payload > 0U && block_payload <= 131072U);
+        CHECK(position + 4U + block_payload <= decoded_len);
+        CHECK(payload_position + block_payload <= sizeof(payload));
+        if (position + 4U + block_payload <= decoded_len &&
+            payload_position + block_payload <= sizeof(payload)) {
+            CHECK(memcmp(decoded + position + 4U, payload + payload_position, block_payload) == 0);
+        }
+        position += 4U + block_payload;
+        payload_position += block_payload;
+        ++blocks;
+    }
+    CHECK(position == decoded_len);
+    CHECK(payload_position == sizeof(payload));
+    CHECK(blocks == expected_blocks);
+}
+
 int main(void)
 {
     test_stream_file_success();
     test_stream_file_multiblock();
+    test_legacy_ask_upload_multiblock();
     if (failures != 0) {
         printf("airdrop_sender_stream: %d failure(s)\n", failures);
         return 1;

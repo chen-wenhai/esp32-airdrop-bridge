@@ -45,8 +45,15 @@ typedef struct {
     size_t recv_len;
     size_t recv_pos;
     unsigned send_count;
+    unsigned ask_send_count;
+    unsigned recv_calls;
     unsigned recv_chunk_limit;
     bool discover_mode;
+    bool upload_started;
+    bool upload_final_sent;
+    bool trigger_inner_discover;
+    bool inner_discover_done;
+    bool inner_discover_ok;
 } mock_t;
 
 static bool mock_send(void *context, const uint8_t *data, size_t length)
@@ -61,25 +68,28 @@ static bool mock_send(void *context, const uint8_t *data, size_t length)
         mock->ask_len += length;
         return true;
     }
-    if (mock->send_count == 1 || mock->send_count == 2) {
+    if (!mock->upload_started && mock->ask_send_count < 2) {
         if (length > sizeof(mock->ask_capture) - mock->ask_len) {
             return false;
         }
         memcpy(mock->ask_capture + mock->ask_len, data, length);
         mock->ask_len += length;
-        if (mock->send_count == 2) {
+        ++mock->ask_send_count;
+        if (mock->ask_send_count == 2) {
             mock->recv_source = mock->ask_response;
             mock->recv_len = mock->ask_response_len;
             mock->recv_pos = 0;
         }
         return true;
     }
+    mock->upload_started = true;
     if (length > sizeof(mock->upload_capture) - mock->upload_len) {
         return false;
     }
     memcpy(mock->upload_capture + mock->upload_len, data, length);
     mock->upload_len += length;
-    if (mock->send_count == 7) {
+    if (length == 5 && memcmp(data, "0\r\n\r\n", 5) == 0) {
+        mock->upload_final_sent = true;
         mock->recv_source = mock->upload_response;
         mock->recv_len = mock->upload_response_len;
         mock->recv_pos = 0;
@@ -90,6 +100,27 @@ static bool mock_send(void *context, const uint8_t *data, size_t length)
 static int mock_recv(void *context, uint8_t *data, size_t length)
 {
     mock_t *mock = context;
+    ++mock->recv_calls;
+    if (mock->trigger_inner_discover && !mock->inner_discover_done &&
+        mock->recv_calls >= 3) {
+        // A nested session runs while the outer response is partially
+        // buffered. Shared function-local static buffers would be clobbered.
+        mock->inner_discover_done = true;
+        static mock_t inner;
+        memset(&inner, 0, sizeof(inner));
+        inner.discover_mode = true;
+        static const char response[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+        memcpy(inner.discover_response, response, sizeof(response) - 1);
+        inner.discover_response_len = sizeof(response) - 1;
+        inner.recv_source = inner.discover_response;
+        inner.recv_len = inner.discover_response_len;
+        airdrop_sender_transport_t inner_transport = {&inner, mock_send, mock_recv};
+        unsigned inner_status = 0;
+        mock->inner_discover_ok =
+            airdrop_sender_session_discover(&inner_transport, "[fe80::9]", 8770,
+                                            &inner_status) &&
+            inner_status == 200;
+    }
     if (!mock->recv_source || mock->recv_pos >= mock->recv_len) {
         return 0;
     }
@@ -126,6 +157,24 @@ static size_t make_chunked_response(uint8_t *output, size_t capacity, const uint
     memcpy(output + position, "\r\n0\r\n\r\n", 7);
     position += 7;
     return position;
+}
+
+static size_t make_content_length_response(uint8_t *output, size_t capacity,
+                                           const char *header_name, const uint8_t *body,
+                                           size_t body_len)
+{
+    char head[192];
+    const int head_len = snprintf(head, sizeof(head),
+                                  "HTTP/1.1 200 OK\r\n%s: %u\r\n"
+                                  "Content-Type: application/x-apple-plist\r\n"
+                                  "Connection: close\r\n\r\n",
+                                  header_name, (unsigned)body_len);
+    if (head_len <= 0 || (size_t)head_len + body_len > capacity) {
+        return 0;
+    }
+    memcpy(output, head, (size_t)head_len);
+    memcpy(output + head_len, body, body_len);
+    return (size_t)head_len + body_len;
 }
 
 static void init_mock(mock_t *mock)
@@ -222,25 +271,107 @@ static void test_ask_upload_success(void)
         const uint8_t *body = mock.upload_capture + header_end;
         const size_t remaining = mock.upload_len - (size_t)(body - mock.upload_capture);
         CHECK(remaining > 4 + sizeof(fixture_cpio));
-        // Chunk size line e.g. "116\r\n" then 4-byte dvzip header.
-        const uint8_t *crlf = NULL;
-        for (size_t i = 0; i + 1 < remaining; ++i) {
-            if (body[i] == '\r' && body[i + 1] == '\n') {
-                crlf = body + i;
-                break;
+        // The first HTTP chunk carries the 4-byte stored dvzip block header.
+        size_t position = 0;
+        size_t chunk_size = 0;
+        bool have_digit = false;
+        while (position < remaining && body[position] != '\r') {
+            const uint8_t ch = body[position++];
+            CHECK(ch >= '0' && ch <= '9');
+            if (ch >= '0' && ch <= '9') {
+                chunk_size = chunk_size * 10U + (size_t)(ch - '0');
+                have_digit = true;
             }
         }
-        CHECK(crlf != NULL && crlf - body >= 2 && crlf - body <= 6);
-        if (crlf != NULL) {
-            const uint8_t *dvzip = crlf + 2;
+        CHECK(have_digit && chunk_size == 4);
+        CHECK(position + 1 < remaining && body[position] == '\r' &&
+              body[position + 1] == '\n');
+        position += 2;
+        if (position + 4 <= remaining) {
+            const uint8_t *dvzip = body + position;
             CHECK((dvzip[0] & 0x80) != 0);
             const size_t dvzip_len = ((size_t)(dvzip[0] & 0x7f) << 24) |
                                      ((size_t)dvzip[1] << 16) | ((size_t)dvzip[2] << 8) |
                                      dvzip[3];
-            CHECK(dvzip_len == sizeof(fixture_cpio) + 4);
+            // Stored-block payload length excludes the 4-byte block header.
+            CHECK(dvzip_len == sizeof(fixture_cpio));
         }
     }
-    CHECK(mock.send_count == 7);
+    CHECK(mock.upload_final_sent);
+    CHECK(mock.send_count == 10);
+}
+
+static void test_content_length_lowercase(void)
+{
+    mock_t mock;
+    init_mock(&mock);
+    mock.ask_response_len =
+        make_content_length_response(mock.ask_response, sizeof(mock.ask_response),
+                                     "content-length", fixture_ask_response,
+                                     sizeof(fixture_ask_response));
+    CHECK(mock.ask_response_len != 0);
+    airdrop_sender_job_t job;
+    fill_job(&job);
+    airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv};
+    airdrop_sender_result_t result;
+    memset(&result, 0, sizeof(result));
+    CHECK(airdrop_sender_session_ask_upload(&transport, &job, &result));
+    CHECK(result.ask_status == 200);
+    CHECK(result.upload_status == 200);
+    CHECK(strcmp(result.ask_response.receiver_computer_name, "iPhone") == 0);
+    CHECK(mock.upload_final_sent);
+}
+
+static void test_content_length_rejected(uint8_t *response, size_t response_len,
+                                         unsigned expected_upload_status)
+{
+    mock_t mock;
+    memset(&mock, 0, sizeof(mock));
+    mock.discover_mode = true;
+    mock.recv_source = response;
+    mock.recv_len = response_len;
+    airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv};
+    unsigned status = 0;
+    CHECK(!airdrop_sender_session_discover(&transport, "[fe80::2]", 8770, &status));
+    CHECK(status == expected_upload_status);
+    CHECK(mock.upload_len == 0);
+}
+
+static void test_content_length_overflow(void)
+{
+    static uint8_t response[256];
+    static const char head[] = "HTTP/1.1 200 OK\r\n"
+                               "Content-Length: 18446744073709551617\r\n\r\n";
+    memcpy(response, head, sizeof(head) - 1);
+    response[sizeof(head) - 1] = 'x';
+    test_content_length_rejected(response, sizeof(head), 0);
+}
+
+static void test_content_length_too_large(void)
+{
+    static uint8_t response[1200];
+    static const char head[] = "HTTP/1.1 200 OK\r\nContent-Length: 1025\r\n\r\n";
+    memcpy(response, head, sizeof(head) - 1);
+    memset(response + sizeof(head) - 1, 'x', 1025);
+    test_content_length_rejected(response, sizeof(head) - 1 + 1025, 0);
+}
+
+static void test_response_read_reentrant(void)
+{
+    mock_t mock;
+    init_mock(&mock);
+    mock.trigger_inner_discover = true;
+    airdrop_sender_job_t job;
+    fill_job(&job);
+    airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv};
+    airdrop_sender_result_t result;
+    memset(&result, 0, sizeof(result));
+    CHECK(airdrop_sender_session_ask_upload(&transport, &job, &result));
+    CHECK(mock.inner_discover_done);
+    CHECK(mock.inner_discover_ok);
+    CHECK(result.ask_status == 200);
+    CHECK(result.upload_status == 200);
+    CHECK(strcmp(result.ask_response.receiver_computer_name, "iPhone") == 0);
 }
 
 static void test_discover(void)
@@ -285,6 +416,10 @@ static void test_declined(void)
 int main(void)
 {
     test_ask_upload_success();
+    test_content_length_lowercase();
+    test_content_length_overflow();
+    test_content_length_too_large();
+    test_response_read_reentrant();
     test_discover();
     test_declined();
     if (failures != 0) {

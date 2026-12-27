@@ -185,7 +185,7 @@ static esp_err_t serve_airdrop_live_status(httpd_req_t *request)
 {
     const bridge_http_airdrop_live_provider_t *provider =
         airdrop_live_provider(request);
-    char json[320];
+    char json[512];
     if (provider == NULL || provider->status_json == NULL ||
         !provider->status_json(provider->context, json, sizeof(json))) {
         static const char disabled[] = "{\"enabled\":false}\n";

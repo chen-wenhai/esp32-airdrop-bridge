@@ -18,6 +18,9 @@
 #if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
 #include "airdrop_chunk_stream.h"
 #include "airdrop_forward.h"
+#if CONFIG_BRIDGE_AIRDROP_SENDER && CONFIG_USB_NCM_AIRDROP_RECEIVER
+#include "airdrop_sender_service.h"
+#endif
 #endif
 #include "ask_response.inc"
 #include "discover_response.inc"

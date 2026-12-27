@@ -527,8 +527,12 @@
         frameSeq: 0,
         armedAt: 0,
         confirmStartedAt: 0,
+        confirmGeneration: null,
         confirmTimeoutMs: 120000,
+        autoDeclineAttempted: false,
         declining: false,
+        declineGeneration: null,
+        declineSeq: 0,
         settleTimer: 0
       };
 
@@ -566,6 +570,12 @@
           clearTimeout(view.settleTimer);
           view.settleTimer = 0;
         }
+      }
+      function resetConfirmState() {
+        view.confirmStartedAt = 0;
+        view.confirmGeneration = null;
+        view.confirmTimeoutMs = 120000;
+        view.autoDeclineAttempted = false;
       }
 
       function phaseMeta(phase, status) {
@@ -631,9 +641,34 @@
         const elapsed = Date.now() - view.confirmStartedAt;
         const remain = Math.max(0, total - elapsed);
         const el = $('confirmCountdown');
-        el.textContent = remain > 0 ? `请在 ${formatDuration(remain)} 内确认，超时将自动取消` : '等待确认超时，正在取消…';
-        el.classList.toggle('warn', remain <= 15000);
-        if (remain <= 0 && !view.declining) declineReceive();
+        if (remain > 0) {
+          el.textContent = `请在 ${formatDuration(remain)} 内确认，超时将自动取消`;
+          el.classList.toggle('warn', remain <= 15000);
+          return;
+        }
+        el.classList.toggle('warn', true);
+        if (view.declining) {
+          el.textContent = '等待确认超时，正在取消…';
+          return;
+        }
+        if (view.autoDeclineAttempted) {
+          el.textContent = '等待确认已超时，请点击“拒绝”重试';
+          return;
+        }
+        view.autoDeclineAttempted = true;
+        el.textContent = '等待确认超时，正在取消…';
+        // Do not call declineReceive() synchronously here: this function runs
+        // from render(), while declineReceive() hides the modal and renders.
+        const scheduledGeneration = view.confirmGeneration;
+        const scheduledStartedAt = view.confirmStartedAt;
+        setTimeout(() => {
+          if (view.phase === 'confirm' && !view.declining &&
+              view.confirmGeneration === scheduledGeneration &&
+              view.confirmStartedAt === scheduledStartedAt &&
+              view.autoDeclineAttempted) {
+            declineReceive();
+          }
+        }, 0);
       }
 
       function render() {
@@ -726,6 +761,7 @@
             view.armedAt = 0;
             view.speed = null;
             view.lastSample = null;
+            resetConfirmState();
             if (view.last) view.last = Object.assign({}, view.last, { awaiting: false });
             render();
           }
@@ -740,6 +776,7 @@
         view.speed = null;
         view.lastSample = null;
         view.last = status;
+        resetConfirmState();
         if (nextPhase === 'complete' || nextPhase === 'aborted') {
           settleToStandby(nextPhase === 'complete' ? 1800 : 2400);
         }
@@ -751,12 +788,39 @@
         if (!status || !status.enabled) {
           view.phase = 'error';
           view.requested = false;
+          view.declining = false;
+          view.declineGeneration = null;
+          view.declineSeq++;
+          resetConfirmState();
           hideConfirmModal();
           return;
         }
         const state = status.state;
         const consumer = Boolean(status.consumer);
         const awaiting = Boolean(status.awaiting);
+        const generation = Number(status.generation || 0);
+        if (view.declining) {
+          const sameUpload = view.declineGeneration === null ||
+                             generation === view.declineGeneration;
+          const stillAwaiting = sameUpload &&
+                                (state === 'streaming' || state === 'draining') &&
+                                awaiting && !consumer;
+          if (stillAwaiting) {
+            view.phase = 'standby';
+            view.requested = false;
+            hideConfirmModal();
+            return;
+          }
+          // The declined upload is gone, or a new generation arrived. Let the
+          // normal state machine process this status (which may be a new
+          // upload waiting for confirmation).
+          view.declining = false;
+          view.declineGeneration = null;
+          view.declineSeq++;
+          view.phase = 'standby';
+          view.requested = false;
+          resetConfirmState();
+        }
         if (view.requested) {
           if (state === 'streaming' || state === 'draining') {
             if (view.phase !== state) { view.speed = null; view.lastSample = null; }
@@ -766,7 +830,12 @@
               removeFrame();
               view.requested = false;
               view.phase = 'confirm';
-              view.confirmStartedAt = Date.now();
+              // The firmware countdown kept running while the browser tried
+              // to start the download. Preserve the original start time (and
+              // only seed it if this page never saw the initial prompt).
+              if (!view.confirmStartedAt) view.confirmStartedAt = Date.now();
+              if (view.confirmGeneration === null) view.confirmGeneration = generation;
+              view.confirmTimeoutMs = Number(status.accept_timeout_ms || view.confirmTimeoutMs || 120000);
               toast('未能开始下载，请再次点击“确认接收”');
             } else {
               const now = Date.now();
@@ -790,6 +859,7 @@
             removeFrame();
             view.requested = false;
             view.phase = 'standby';
+            resetConfirmState();
             toast('本次发送已结束，未能开始接收');
           }
           return;
@@ -801,34 +871,48 @@
               hideConfirmModal();
             }
           } else if (awaiting) {
-            if (view.declining) {
-              if (view.phase !== 'standby') view.phase = 'standby';
-            } else if (view.phase !== 'confirm' && view.phase !== 'external') {
+            if (view.phase !== 'confirm' && view.phase !== 'external') {
               view.phase = 'confirm';
               view.confirmStartedAt = Date.now();
+              view.confirmGeneration = generation;
+              view.autoDeclineAttempted = false;
               view.confirmTimeoutMs = Number(status.accept_timeout_ms || 120000);
               toast('iPhone 想发送文件，请在弹窗中确认接收');
+            } else if (view.phase === 'confirm' && view.confirmGeneration !== generation) {
+              // A new upload replaced the previous one without an idle poll.
+              view.confirmStartedAt = Date.now();
+              view.confirmGeneration = generation;
+              view.autoDeclineAttempted = false;
+              view.confirmTimeoutMs = Number(status.accept_timeout_ms || 120000);
+            } else if (view.phase === 'confirm') {
+              view.confirmTimeoutMs = Number(status.accept_timeout_ms || view.confirmTimeoutMs || 120000);
             }
           } else if (view.phase !== 'external') {
             view.phase = 'standby';
+            if (view.confirmStartedAt || view.confirmGeneration !== null) resetConfirmState();
           }
         } else if (state === 'complete') {
           if (view.phase !== 'complete' && view.phase !== 'aborted') {
             view.phase = 'standby';
+            resetConfirmState();
           }
         } else if (state === 'aborted') {
           if (view.phase === 'confirm') {
             view.phase = 'standby';
+            resetConfirmState();
             toast('本次发送已取消或等待确认超时');
           } else if (view.phase !== 'aborted') {
             view.phase = 'standby';
+            resetConfirmState();
           }
         } else if (state === 'idle' || state === 'open') {
           if (view.phase === 'confirm') {
             view.phase = 'standby';
+            resetConfirmState();
             toast('本次发送已取消或等待确认超时');
           } else if (view.phase !== 'complete' && view.phase !== 'aborted') {
             view.phase = 'standby';
+            resetConfirmState();
           }
         }
         if (previous && previous.state === 'complete' && state !== 'complete' && view.phase === 'complete') {
@@ -864,17 +948,71 @@
       }
 
       async function declineReceive() {
-        if (view.phase !== 'confirm' || view.declining) return;
+        if (view.phase !== 'confirm' || view.declining || sendActive() || send.reserving) return;
+        const status = view.last || {};
         view.declining = true;
+        view.declineGeneration = Number(status.generation || 0);
+        const seq = ++view.declineSeq;
         view.phase = 'standby';
+        view.requested = false;
         hideConfirmModal();
         render();
+        await sendDeclineRequest(seq, 0);
+      }
+
+      async function sendDeclineRequest(seq, attempt) {
+        if (!view.declining || view.declineSeq !== seq) return;
         try {
-          await fetch('/api/airdrop-live/decline', { method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(3000) });
-        } catch (error) { /* device may already have aborted */ }
-        toast('已拒绝本次接收');
-        setTimeout(() => { view.declining = false; }, 900);
-        setTimeout(pollLive, 80);
+          const response = await fetch('/api/airdrop-live/decline', {
+            method: 'POST',
+            cache: 'no-store',
+            signal: AbortSignal.timeout(3000)
+          });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          let data = null;
+          try { data = await response.json(); } catch (error) { data = null; }
+          if (!view.declining || view.declineSeq !== seq) return;
+          if (data && data.ok === false) {
+            // The firmware has no pending upload to cancel: it already ended.
+            view.declining = false;
+            view.declineGeneration = null;
+            view.declineSeq++;
+            view.phase = 'standby';
+            render();
+            toast('本次发送已结束');
+            setTimeout(pollLive, 80);
+            return;
+          }
+          toast('已拒绝本次接收');
+          // Keep declining=true until a status poll confirms this upload is
+          // no longer awaiting, so a stale status cannot flash the modal.
+          setTimeout(pollLive, 80);
+        } catch (error) {
+          if (!view.declining || view.declineSeq !== seq) return;
+          if (attempt < 2) {
+            setTimeout(() => { sendDeclineRequest(seq, attempt + 1); }, 500);
+            return;
+          }
+          // A definitive failure: keep the modal hidden while the request was
+          // in flight, then restore it once with an explicit message so the
+          // user can retry instead of seeing it flicker on every poll.
+          view.declining = false;
+          const last = view.last || {};
+          const sameUpload = Number(last.generation || 0) === view.declineGeneration;
+          const stillAwaiting = sameUpload && last.awaiting && !last.consumer &&
+                                (last.state === 'streaming' || last.state === 'draining');
+          view.declineGeneration = null;
+          view.declineSeq++;
+          if (stillAwaiting) {
+            view.phase = 'confirm';
+          } else {
+            view.phase = 'standby';
+            resetConfirmState();
+          }
+          render();
+          toast('无法取消本次接收，请检查连接后重试');
+          setTimeout(pollLive, 300);
+        }
       }
 
       $('confirmAccept').addEventListener('click', acceptReceive);
@@ -883,7 +1021,8 @@
       async function pollLive() {
         if (view.polling) return;
         view.polling = true;
-        let delay = view.phase === 'error' ? 2400
+        let delay = view.declining ? 200
+          : view.phase === 'error' ? 2400
           : (view.phase === 'standby' || view.phase === 'complete' || view.phase === 'aborted' || view.phase === 'external') ? 550 : 320;
         try {
           const response = await fetch('/api/airdrop-live', {

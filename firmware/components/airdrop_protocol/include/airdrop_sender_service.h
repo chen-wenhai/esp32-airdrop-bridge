@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "airdrop_forward.h"
 #include "esp_err.h"
 
 // Web-driven Sender used by the USB NCM duplex firmware. The selected local
@@ -23,9 +24,16 @@ esp_err_t airdrop_sender_service_stage_finish(void);
 void airdrop_sender_service_stage_abort(void);
 
 // Start the staged file. Returns ESP_ERR_INVALID_STATE when no complete file
-// is staged or another send is active, and ESP_ERR_BUSY when a receiver relay
-// is using the radio/relay.
+// is staged, another send is active, or a receiver relay is using the radio.
 esp_err_t airdrop_sender_service_start(void);
+
+// Admission guard for the inbound /Upload producer. Atomically checks that
+// no Sender operation is busy and then claims the live-forward relay. The
+// Sender's start path checks the relay under the same service lock, so the
+// two directions cannot both enter at once. Returns AIRDROP_FORWARD_BUSY when
+// a Sender is staging/sending, otherwise the result of
+// airdrop_forward_upload_begin().
+airdrop_forward_result_t airdrop_sender_service_receive_begin(void);
 
 // During SENDER_SERVICE_DISCOVERING, choose one of the complete targets listed
 // in the status JSON ("targets":[{"id":..,"name":".."}]). The service task
