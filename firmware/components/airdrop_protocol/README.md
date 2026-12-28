@@ -1,6 +1,14 @@
-# AirDrop 接收协议
+# AirDrop 协议组件
 
-本组件包含 Receiver 实验传输/匿名协议入口（E15 起含实验性流式解码与 raw Flash 单文件持久化）以及默认关闭的 Sender 实验模块；**不是完整 AirDrop 产品实现**：仅匿名自签实验 profile，Apple 身份验证、文件系统/下载接口与 USB 浏览器转发未实现。
+本组件提供 Receiver 与 Sender 的协议/传输核心；当前产品固件（`experiments/usb_ncm`，USB CDC-NCM 双向）使用其中的流式转发与 Sender 服务模块。**仅匿名自签实验 profile**：不包含 Apple 身份、Apple 根证书签名或 Contacts Only；E15/R6 的 raw Flash 单文件持久化与持久目录下载仅保留为实验/诊断能力，不属于产品主线。
+
+**当前主线（2026-12-28）**
+
+- Receiver（iPhone → Windows）：`airdrop_tls.c` + `serve_upload_forward.inc` → `airdrop_chunk_stream.c` → `airdrop_dvzip_stream.c` → `airdrop_forward.c` 的固定 32 KiB RAM 中继 → `http_server` 的 `/airdrop-live`，全程不写 Flash。`airdrop_storage.c`/`airdrop_download.c` 仅在显式 storage overlay 下启用。
+- Sender（Windows → iPhone）：`http_server` 的 `/api/airdrop-send/*` → `airdrop_sender_service.c`（PSRAM 暂存 ≤4 MiB）→ `airdrop_sender_task.c`/`airdrop_sender_peer.c` 发现 → `airdrop_sender_tls.c` → `airdrop_sender_session.c`/`airdrop_sender.c` 完成 `/Ask → /Upload`。
+- 架构、最新实测与逐条变更见 [软件架构](../../../docs/architecture.md)、[USB NCM 实验说明](../../../experiments/usb_ncm/README.md)、[变更记录](../../../CHANGELOG.md)。
+
+以下为各模块的详细说明与历史实验记录；部分条目保留当时阶段的状态与边界描述，最新状态以上段为准。
 
 - `airdrop_tls.c` / `include/airdrop_tls.h`：在独立 AWDL ESP-NETIF 的 IPv6 链路本地地址上监听 TCP 端口（默认 8771），默认每个时刻只处理一个 mbedTLS TLS 1.2 会话，最多 64 次连接；接受套接字启用 `TCP_NODELAY`。**2026-12-22 稳定性第一轮**将握手超时从45 s收紧为 **8 s**、HTTP请求读取从20 s收紧为 **8 s**，响应发送仍20 s、Upload body读取仍30 s；握手 `WANT_READ/WANT_WRITE` 在 `CONFIG_BRIDGE_AIRDROP_TLS_SHORT_REQUEST_POLL=y`（1000 Hz）时用1 tick，否则用10 ms tick。单连接顺序模型为默认路径；固定实例候选烧录后冷启动第3轮完成一次真实Discover/Ask/Upload成功（另两轮失败，未解决可靠性）。**低开销失败摘要（`CONFIG_BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY`，默认 n）**：每连接88 B静态计数、最近4个BIO记录首字节/长度，只在握手或请求失败时输出一行 `AIRDROP-TLS-FAIL-SUMMARY`（重构后含 `slot=`），不分配堆、不开启全量trace。**诊断候选982,592 B已烧录首轮**：7条TLS_UP后HTTP失败均`tx=6/1433`含`14:6,16:45`，但eth80/119 B实际在TLS_UP后约911–1008 ms下一窗口才发出并与RST同轮；7条仅发首4帧1382 B、2条前2帧1035 B、2条零收发，证认最终flight跨窗为主瓶颈且单连接占位仍在；评估见 [并发评估](../../../docs/r6-handshake-concurrency-evaluation.md)。
 - **2026-12-23 opt-in 双槽候选（最终候选已获授权烧录；首轮有效120 s冷启动单轮端到端成功，非最终验收）**：`CONFIG_BRIDGE_AIRDROP_TLS_DUAL_SLOT`（默认 n；R6 overlay 为 `experiments/usb_ncm/sdkconfig.usb_r6_dual.defaults`）启用 `r6_tls_scheduler.c/.h` 驱动的协作式两槽 TLS 握手：共享只读 config/cert/key，每槽独立 SSL ctx/BIO/期限/诊断，HTTP/Upload 仍单所有者共享原缓冲；同步 HTTP 等待时通过 `pump_others` 推进其它槽握手，`/Upload` 分配工作区前冻结准入并驱逐被动槽。烧录前静态自审补上双槽 close 回调的 `close(conn_id)`；最终候选镜像 984,800 B（sha256 `81b1fe0c…7f20f`），默认 `DUAL_SLOT=n` 镜像也最终重建通过（981,536 B，`70383d76…c08a2c`）。最终候选已烧录 COM4并校验哈希：8 s启动采集正常（`TLS-SHARED-CONFIG ready=1 session_slots=2`、mode=dual-slot、heap151,032/min146,904/largest106,496 B、无panic）；第一轮120 s因用户未操作只作空闲烟测；第二轮 `logs/r6_dual_candidate_round2_cold.log` 用户确认 iPhone看到 `s3bridge`并发送成功，串口3次初始握手-80后 `slot0 conn4` Discover200、`slot1 conn5` Ask200、`slot1 conn6` Upload 65,536 B `s3-bridge-demo.bin` 回读/目录校验通过、`tls=1 status=0`，USB API/下载SHA-256 `f0a3a429…7033` 一致；全程最低 `min_heap=62,428 B`、紧凑工作区仍触发，无panic/ALLOC-FAIL。两槽均被调度但低开销日志不能确认并发重叠，初始握手失败仍存在；匿名自签单文件单轮，无三次连续/取消重试验收，M4未按最终口径完整通过、M5–M7未完成；用户随后给出 UI 5秒硬门禁（点选隔空投送到目标可选），本轮前三次握手失败、首次TLS成功15.31s/首个Discover200约16.34s，仅证明最终协议可跑通，不满足UI可用性。详见 [设计文档 §10–§11](../../../docs/r6-bounded-concurrency-design.md)。随后已换烧 UI 延迟探针候选（986,672 B，sha256 `b9f2a680…d275f`，`UI_LATENCY_PROBE=y`）；60 s 探针轮用户未见 `s3bridge`、0个Discover200，失败阶段分解与下一步见 [设计文档 §11.6](../../../docs/r6-bounded-concurrency-design.md)。静态回退镜像仍保留。

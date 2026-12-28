@@ -1,10 +1,12 @@
 # USB CDC-NCM 网卡实验
 
-ESP32-S3 通过原生 USB 口为 Windows 11 提供网卡。S3 的地址为 `192.168.73.1`，通过 DHCP 给 Windows 分配地址，USB 接口不提供默认网关或 DNS。实验复用 HTTP 状态页和 64 KiB 测试附件。默认单项构建关闭 Wi-Fi 与 BLE；可选组合构建在同一固件中启用 Wi-Fi station 和 AWDL IPv6 Echo 探测，用于 M3 并行验证。**2026-12-22 起**共享分区表追加了 `storage` 分区（到 `0x400000`），因此 `sdkconfig.defaults` 的镜像头从 2 MiB 调整为 4 MiB；新增的 USB NCM + AirDrop Receiver 组合固件已完成单文件首轮实机验证，见下文。
+ESP32-S3 通过原生 USB 口为 Windows 11 提供网卡。S3 的地址为 `192.168.73.1`，通过 DHCP 给 Windows 分配地址，USB 接口不提供默认网关或 DNS。**当前该工程已扩展为产品双向固件入口**（USB CDC-NCM + 实时接收 + 网页发送），早期 64 KiB 测试附件与落盘下载仅保留为历史实验记录。默认单项构建关闭 Wi-Fi 与 BLE；可选组合构建在同一固件中启用 Wi-Fi station 和 AWDL IPv6 Echo 探测，用于 M3 并行验证。**2026-12-22 起**共享分区表追加了 `storage` 分区（到 `0x400000`），因此 `sdkconfig.defaults` 的镜像头从 2 MiB 调整为 4 MiB；新增的 USB NCM + AirDrop Receiver 组合固件已完成单文件首轮实机验证，见下文。
 
 > **前序板卡（2026-12-25 双向固件：实时接收 + 网页发送到 iPhone，已被自动接收固件覆盖）**：已烧录 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,221,632 B / sha256 `3BDF2B5766A899F97E34E38749BDE983CFC6D220A4B94ACE08E98D5DF4BC6ACC`**（COM4 烧录日志 `logs/r7_duplex_final_flash.log` 哈希校验通过）。同一最终镜像已实机验证：①接收 `IMG_2604.JPG` → Chrome 保存 `IMG_2604 (6).JPG` 1,016,681 B、SHA-256 `49A1D3AD…829155`（`logs/r7_duplex_receive_round3.log`）；②状态页选择 3,000 B `r7_web_test.bin` 发送到 iPhone，`SENDER-RESULT ok=1 ask=200 upload=200`，页面显示“发送完成/100%”（`logs/r7_duplex_send_round5_final.log`）。网页发送/接口、BLE 唤醒与内存修复见下文“同固件双向 AirDrop 与网页发送”；以下更早的 UI/实时流式记录均为历史。
 
-> **当前板卡（2026-12-25 v2 确认接收 + 发送目标选择固件）**：已烧录 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,237,888 B / sha256 `97F6D5D5917978B03791FE7D20F66A2C74F8ACCEEBDF2019297D0A99E54C2CBF`（修复 128 KiB dvzip 分块上传后构建）**（`logs/r9_confirm_target_flash.log` 校验通过）。页面删除自动接收开关，待机只轮询状态、不预挂下载；iPhone 上传时固件在首块元数据后门控等待确认，页面弹出确认框（文件名/大小/120s 倒计时/拒绝/确认接收），必须点击“确认接收”才开始流式下载，完成后回待机；拒绝或超时中止上传。发送到 iPhone 改为发现后列出目标，用户点选目标才连接发送。实机 `logs/r9_confirm_target_live.log`：待机 `consumer=false`；真实 `IMG_2604.JPG` 上传后 `awaiting:true, received:0, delivered:0, buffered:0, consumer:false`，页面弹窗且无新文件；点击确认后才 `FORWARD-CONFIRMED → HTTP-START streaming`，保存 `IMG_2604 (9).JPG` 1,016,681 B / SHA-256 `49A1D3AD…829155`；真实发送 3,000 B `r9_web_target_test.bin` 发现 1 个目标后等待约 5s，记录 `SENDER-TARGET selected id=0` 才连接并 `SENDER-RESULT ok=1 ask=200 upload=200`。边界：拒绝/超时与多目标选择仅模拟设备覆盖；目标名为 AirDrop 匿名实例 ID；通知仅页面内弹窗与标题。详见 [变更记录](../../CHANGELOG.md)。
+> **当前板卡（2026-12-28，64/32 双向固件）**：已烧录 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,249,424 B / sha256 `9B61F88CEA41C667CFE440035DB3253CD615E4EC7602E0CAD2C6CF5EA307677B`**（`logs/r11_revert_64_32_flash.log` 校验通过；备份 `logs/r11_wnd64_snd32_9B61.bin`）。配置为接收窗口 `LWIP_TCP_WND_DEFAULT=65535` / 发送缓冲 `LWIP_TCP_SND_BUF_DEFAULT=32768`（64/64 发送缓冲实验更慢已回退）。真实 iPhone 两次发送 `IMG_2604.JPG`（1,016,681 B）到 Edge：26.748 s / 37.1 KiB/s 与 27.121 s / 36.6 KiB/s，设备均 `complete`；ESP32 → iPhone 发送 164,684 B 约 65.4 s / 2.5 KiB/s。详见 [变更记录](../../CHANGELOG.md) 与仓库根 [README](../../README.md)。
+
+> **前序板卡（2026-12-25 v2 确认接收 + 发送目标选择固件；已被 2026-12-28 固件覆盖）**：已烧录 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,237,888 B / sha256 `97F6D5D5917978B03791FE7D20F66A2C74F8ACCEEBDF2019297D0A99E54C2CBF`（修复 128 KiB dvzip 分块上传后构建）**（`logs/r9_confirm_target_flash.log` 校验通过）。页面删除自动接收开关，待机只轮询状态、不预挂下载；iPhone 上传时固件在首块元数据后门控等待确认，页面弹出确认框（文件名/大小/120s 倒计时/拒绝/确认接收），必须点击“确认接收”才开始流式下载，完成后回待机；拒绝或超时中止上传。发送到 iPhone 改为发现后列出目标，用户点选目标才连接发送。实机 `logs/r9_confirm_target_live.log`：待机 `consumer=false`；真实 `IMG_2604.JPG` 上传后 `awaiting:true, received:0, delivered:0, buffered:0, consumer:false`，页面弹窗且无新文件；点击确认后才 `FORWARD-CONFIRMED → HTTP-START streaming`，保存 `IMG_2604 (9).JPG` 1,016,681 B / SHA-256 `49A1D3AD…829155`；真实发送 3,000 B `r9_web_target_test.bin` 发现 1 个目标后等待约 5s，记录 `SENDER-TARGET selected id=0` 才连接并 `SENDER-RESULT ok=1 ask=200 upload=200`。边界：拒绝/超时与多目标选择仅模拟设备覆盖；目标名为 AirDrop 匿名实例 ID；通知仅页面内弹窗与标题。详见 [变更记录](../../CHANGELOG.md)。
 
 > **前序板卡（2026-12-25 自动接收固件，已被 v2 确认接收固件覆盖）**：已烧录 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,236,256 B / sha256 `553C10300F45DC554B11B534790D8296BABB0D453368EF328834B51839ADA53B`**（`logs/r8_auto_receive_flash.log` 校验通过）。状态页打开即自动通过隐藏 iframe 挂起 `GET /airdrop-live`，无需点击“开始实时接收”；完成后自动重挂等待下一份，新增默认开启的“自动接收”开关。发送到 iPhone 前自动释放 consumer 并待 `/api/airdrop-live` 确认 `consumer=false` 后启动，发送结束自动恢复接收。固件新增 `recv(MSG_PEEK|MSG_DONTWAIT)` 对端关闭检测，约 200 ms 内解绑 consumer 并移除 120 s 武装超时。实机 `logs/r8_auto_receive_live.log`：真实 Chrome 打开页面即 `consumer=true`；关闭开关后记录 `OPEN-CANCELLED reason=peer_closed`、`DETACHED` 并释放；真实 iPhone 发送 `IMG_2604.JPG` 两次保存为 `IMG_2604 (7).JPG`、`IMG_2604 (8).JPG`（均 1,016,681 B、SHA-256 `49A1D3AD…829155`），第二次在自动接收开启时完成，完成后约 2 秒设备记录新的 `ATTACH`（自动重挂，`consumer=true`）。边界：iPhone→s3bridge 的 AWDL 握手仍偶发波动（自动挂起状态下两次只到 `/Discover 200` 后 iPhone 显示“已拒绝”、无 `/Ask`；无 consumer 时可到 `/Ask`、`/Upload` 但因无消费者按预期 STALL/中止），重新开启自动后发送成功；未取得新开页面后一次无人值守发送即成功的干净首轮记录，Chrome 真实“允许下载多个文件”提示交互未单独确认；发送到 iPhone 的自动让路/恢复仅由模拟 Chrome 验证，用户随后停止测试。详见 [变更记录](../../CHANGELOG.md)。
 
@@ -16,27 +18,9 @@ ESP32-S3 通过原生 USB 口为 Windows 11 提供网卡。S3 的地址为 `192.
 
 > **上一阶段（2026-12-23 双槽候选首轮120 s单轮成功，已非当前）**：经用户明确授权，已烧录 R6 opt-in 双槽候选 `firmware/build/esp32s3/usb_ncm_r6_dual_candidate/s3_bridge_usb_ncm.bin`（984,800 B，sha256 `81b1fe0c3342690a31635bb139337e51566a077c4cec7d10b272f36dfba7f20f`，`DUAL_SLOT=y`、固定实例、失败摘要/逐帧静默/短轮询/存储流式开，FINAL_FLIGHT_IMMEDIATE/TLS_TRACE未设）。esptool 校验哈希后做8 s启动采集 `logs/r6_dual_candidate_boot8.log` 正常（`TLS-SHARED-CONFIG ready=1 session_slots=2`、`AIRDROP-TLS-LISTEN mode=dual-slot ready port=8771`、heap151,032/min146,904/largest106,496 B、无panic/复位/分配失败）。120 s冷启动第一轮 `logs/r6_dual_candidate_round1_cold.log` 用户未开始操作，仅作空闲烟测；第二轮 `logs/r6_dual_candidate_round2_cold.log`（609行）用户确认 **iPhone 看到 `s3bridge` 并显示发送成功**：前三次握手 `status=-80` 后，`slot0 conn4` `/Discover 200`、`slot1 conn5` `/Ask 200`、`slot1 conn6` `/Upload` 收齐 x-dvzip 65,536 B `s3-bridge-demo.bin` 并 `STORAGE-FILE readback=ok`/`STORAGE-META ok`/`AIRDROP-UPLOAD-STORAGE-OK`；采集后 `/api/airdrop` available=true、下载 65,536 B、SHA-256 `f0a3a4299328c597af0b56eaec469cd984b24aea6b5af3cfaa321e63e76d7033`。上传期紧凑工作区 `body_limit=24576 dict=32768`，全程最低 `min_heap=62,428 B`（较旧固定实例成功轮66,244 B低约3,816 B），无 ALLOC-FAIL/panic。两槽均被实际调度（slot0 conn1/2/4、slot1 conn3/5/6），但低开销日志无法确认真实双槽并发重叠；初始3次握手仍失败，单轮成功，**无三次连续/取消重试/同条件统计对照，不等同于最终验收或可靠性修复**。静态回退镜像仍在 `firmware/build/esp32s3/usb_ncm_r6_quiet_restore/`。下文“当前板卡/当前已烧录”的历史描述均指本次烧录前状态。**用户随后明确：iPhone 从点选隔空投送起到目标出现/可选中约须≤5秒，否则提示没有可共享的人（Ask/Upload全程不计入该5秒门禁）。round2 目标 peer 0.85s出现、首次mDNS公告1.59s，但前三次握手失败，首次TLS成功15.31s、首个Discover200约16.34s，因此只证明协议最终跑通，不满足5秒UI门禁，不能称可用成功。** 下一步先做低开销latency诊断与首次握手/Discover优化，详见 [设计文档§11](../../docs/r6-bounded-concurrency-design.md)。
 
-在启用了 ESP-IDF v6.1.1 的 PowerShell 中从仓库根目录构建。该工程已在 v6.1.1 下交叉编译通过，上板结果见 [实验日志](../../docs/experiment-log.md)。
+当前产品双向固件的构建、烧录与页面使用以仓库根 [README](../../README.md#构建与烧录) 为准：工程仍为 `experiments/usb_ncm`，但必须按完整 overlay 链构建到 `idf-build-duplex/`；直接执行 `idf.py -C experiments/usb_ncm build` 得到的是早期单项 USB NCM 配置，不包含 AirDrop 双向功能。
 
-```powershell
-idf.py -C experiments/usb_ncm build
-```
-
-将 USB 转串口连接到开发板的 **UART** 口，再用实测的 COM 号替换以下示例中的 `COM4`。另一根数据线连接开发板的 **USB** 口，用于 USB 网卡。
-
-```powershell
-idf.py -C experiments/usb_ncm -p COM4 flash monitor
-```
-
-1. 在 Windows 设备管理器确认新增 USB NCM 网卡，在 `ipconfig` 中确认它获得 `192.168.73.x` IPv4 地址。
-2. 浏览器打开 `http://192.168.73.1/`，点击 **下载测试文件（64 KiB）**。验证文件为 65,536 字节并校验 SHA-256。
-3. 拔插原生 USB 数据线，保持 UART 连接，再次确认网页和下载恢复。
-
-```powershell
-Get-FileHash -Algorithm SHA256 .\s3-bridge-demo.bin
-```
-
-预期 SHA-256 为 `f0a3a4299328c597af0b56eaec469cd984b24aea6b5af3cfaa321e63e76d7033`。完整步骤见 [实机验证矩阵](../../docs/awdl-validation.md)。
+> 历史说明：本工程最早是 USB CDC-NCM + 64 KiB 测试附件实验，后期叠加 AirDrop Receiver、实时流式转发、网页发送与双向固件。旧状态页的“下载测试文件（64 KiB）”入口及其 demo 下载后端已于 2026-12-25 移除，旧的使用步骤和预期哈希仅适用于当时的旧构建，不再作为当前操作说明。下方各节保留当时的实验记录与实测结果。
 
 ## 与 AWDL IPv6 Echo 组合构建（M3 并行）
 
@@ -179,7 +163,7 @@ idf.py -C experiments/usb_ncm -B $build -DSDKCONFIG="$build\sdkconfig" `
 - **最终镜像实机发送**：网页选择 3,000 B `r7_web_test.bin` 并点击发送；`logs/r7_duplex_send_round5_final.log` 记录 `SENDER-PEER`、`SENDER-TCP connected`、`SENDER-TLS connected`、`ble_airdrop: AirDrop BLE cleanup stop=0 deinit=ESP_OK generation=1`、`SENDER-RESULT ok=1 ask=200 upload=200 transfer=0CA50E46-7CE8-4116-9A9D-A16280AE5AAF sender=656c15d03c29`；页面显示“发送完成/100%/iPhone 已确认接收”。清理后内部 RAM 约 85.8 KiB。此前一轮精简 BLE 但尚未加入清理的候选上，用户也已确认 iPhone 实际收到网页发送的 `r7_trim.bin`（3,000 B，设备状态 `complete/sent=3000`）。两份最终日志均无 `NO_MEM`/panic/WDT/ALLOC-FAIL/overflow/STALL。
 - **边界与已知波动**：发送需要人工在 iPhone 上接受；调试中出现过两次 `SENDER-RESULT ok=0 error=tls_failed`，重新打开 iPhone 接收面板并重试后成功；接收发现也仍有 AWDL 重试波动（设备持续收到查询并回复，但 iPhone 需多次重试才连接）。双向当前仅单文件、单任务、无发送中取消/断点续传/多接收端选择；仅验证 3,000 B 网页文件发送和 1,016,681 B 照片接收，尚未做更大文件、连续多轮和长时压力测试；Apple 身份/Contacts Only 未实现。
 
-### 后续硬件验证重点
+### 后续硬件验证重点（早期记录）
 
 1. 在同一镜像上完成至少三次连续 iPhone 上传→Chrome下载→哈希一致，记录每次发现/TLS/Ask/Upload 时延；本轮多次 `-80/-26624` 重试后才成功、UI出现时间不稳定。
 2. **不落盘流式候选实机验证完成（2026-12-25）**：连续两轮正常闭环 + iPhone 手动取消后的同周期重试 + Chrome 中途退出后的同周期重试，共四份保存文件哈希全部与源一致；取消路径均 `aborted/buffered=0`、无成功残片，无 storage 写入/panic/alloc/overflow/stall。后续可选专项：更大文件/更多轮 soak、时延统计与资源峰值。Apple 身份、Contacts Only 仍明确非目标。

@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-28 · 仓库文档整理：README 入口重构、过时说明修正与链接修复
+
+- **README 入口重构**：原根 `README.md` 中累积的“当前进展/历史里程碑”长文（约 50 KB）原样归档到 [历史状态与实机里程碑](docs/status-history.md)，归档内的相对链接同步改到新位置；根 [README](README.md) 改为简洁入口，包含 2026-12-28 当前状态、功能与边界、目录结构、当前双向固件的完整 overlay 构建链、烧录与页面使用步骤、主机测试命令、实验配置表和完整文档索引。构建产物已清理且不纳入版本控制，入口文档不再链接到已删除的构建目录。
+- **过时说明修正**：`experiments/usb_ncm/README.md` 顶部更新为 2026-12-28 64/32 当前板卡（sha256 `9B61F88C…677B`），旧 12-25 v2 标为前序；删除早期“下载测试文件（64 KiB）”操作步骤并说明该入口已于 2026-12-25 移除，指向根 README 的当前构建方式。`firmware/components/airdrop_protocol/README.md` 顶部更新为当前双向主线并注明下文含历史阶段描述；`certs/README.md` 与 `discover_response.inc` 移除对已不存在脚本 `gen_m4b_assets.py` 的引用。
+- **工具说明**：新增 [tools/README.md](tools/README.md)，说明主机侧采集/分析脚本与旧实验构建助手的用途、依赖及适用边界。
+- **链接修复**：`docs/experiment-log.md` 中 4 个 `../../firmware|tests` 相对链接修正为 `../firmware|tests`；README 失效的 `idf-build-stream` 镜像链接改为历史说明。全仓库 Markdown 相对链接检查 30 个文件 **0 失效**，代码围栏配对正常；`test_discover_response.py`、`test_ask_response.py` 通过。本轮仅文档与源码注释变更，未重新构建固件或重跑完整 CTest，也未进行实机测试。
+
 ## 2026-12-28 · 64 KiB TCP 接收窗口实测：1 MB 照片约 37 KiB/s（两次）
 
 - **改动**：32 KiB 窗口候选实测约 30–45 KiB/s（多数约 30）。按单变量将 `CONFIG_LWIP_TCP_WND_DEFAULT` 从 32768 提到 65535（`CONFIG_LWIP_TCP_SND_BUF_DEFAULT` 保持 32768），构建并烧录到 COM4：**1,249,424 B / sha256 `9B61F88CEA41C667CFE440035DB3253CD615E4EC7602E0CAD2C6CF5EA307677B`**，esptool `Hash of data verified`。原 32 KiB 固件备份在 `logs/r11_baseline_23EB.bin`。

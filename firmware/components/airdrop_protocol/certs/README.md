@@ -12,6 +12,7 @@ Contacts Only**。
 RSA-2048 签名约 300 ms，后者会让服务器 TLS flight 跨出约 52–65 ms 的
 ch6 窗口。旧的 RSA-2048 公开实验凭据只保留在 Git 历史中，不再用于当前候选。
 
-`discover_response.inc` 仍由工作区脚本 `gen_m4b_assets.py` 生成；证书不再由该
-脚本生成。它们用于独立验证“AWDL TCP 监听 → TLS 握手 → 明文 `/Discover` 请求”
-这条实验链路，不代表 Apple 身份验证或原生 AirDrop UI 通过。
+`discover_response.inc` 与 `ask_response.inc` 为随仓库提交的静态二进制 plist
+数据（当前分别为 162 B / 115 B；历史生成脚本未保留在仓库中），证书不再由脚本生成。
+它们用于独立验证“AWDL TCP 监听 → TLS 握手 → 明文 `/Discover`/`/Ask` 请求”这条
+实验链路，不代表 Apple 身份验证或原生 AirDrop UI 通过。
