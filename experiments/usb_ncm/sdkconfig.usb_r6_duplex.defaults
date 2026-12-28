@@ -42,6 +42,8 @@ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 # limits both AWDL directions on the high-latency link. Prefer PSRAM for
 # WiFi/lwIP allocations so larger windows do not consume the tight internal
 # RAM needed by AWDL/TLS. TCP_NODELAY is also set on the Sender socket.
+# 2026-12-28 follow-up: 32 KiB receive window gave ~30-45 KB/s; try the
+# maximum unscaled receive window (65535) while keeping the send buffer 32 KiB.
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
-CONFIG_LWIP_TCP_WND_DEFAULT=32768
+CONFIG_LWIP_TCP_WND_DEFAULT=65535
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768

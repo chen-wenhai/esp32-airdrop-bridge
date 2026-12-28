@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-28 · 64 KiB TCP 接收窗口实测：1 MB 照片约 37 KiB/s（两次）
+
+- **改动**：32 KiB 窗口候选实测约 30–45 KiB/s（多数约 30）。按单变量将 `CONFIG_LWIP_TCP_WND_DEFAULT` 从 32768 提到 65535（`CONFIG_LWIP_TCP_SND_BUF_DEFAULT` 保持 32768），构建并烧录到 COM4：**1,249,424 B / sha256 `9B61F88CEA41C667CFE440035DB3253CD615E4EC7602E0CAD2C6CF5EA307677B`**，esptool `Hash of data verified`。原 32 KiB 固件备份在 `logs/r11_baseline_23EB.bin`。
+- **两次真实 iPhone → Edge 接收**：文件均为 `IMG_2604.JPG` **1,016,681 B**。Edge 下载历史记录：第一次 `14:08:06.356 → 14:08:33.104`，耗时 **26.748 s / 平均 37.1 KiB/s**；第二次 `14:12:22.969 → 14:12:50.090`，耗时 **27.121 s / 平均 36.6 KiB/s**。两次设备状态均为 `complete`、`received=delivered=1,016,681`、`consumer=false`，无 panic/WDT/ALLOC-FAIL，空闲堆约 8.36 MB。
+- **瓶颈判断**：第二轮 0.25 s 采样显示传输是突发式的——有数据的采样瞬时可达约 **138 KB/s**，但间隔期间多次降到 0 B/s；整体平均仍约 37 KiB/s。TCP 窗口已到无窗口缩放的 65535 上限，继续增大窗口收益有限，主要限制在 AWDL/iPhone 发送窗口与 ACK 节奏。当前保留 64 KiB 接收窗口；发送方向 `wallpaper.png` 尚未测速。
+- **校验说明**：Edge 下载记录的目标路径为 `C:\\Users\\Lenovo\\Downloads\\IMG_2604.JPG`，但随后该路径找不到文件（可能被移动或删除），因此本轮未做保存文件的 SHA-256 复核；设备与 Edge 均报告完整 1,016,681 B。
+
 ## 2026-12-27 · 修复其余低优先级项（中文文件名、失败细分、TLS 轮询、直播发送可重入）
 
 - **中文/长文件名**：Sender 解码文件名上限提升为 `AIRDROP_SENDER_FILE_NAME_BYTES=256`（最多 255 字节 UTF-8），URL 编码后的 `X-File-Name` 上限为 768 字符；`httpd` 请求头总上限从 1024 提到 2048（scratch 按需增长），足以容纳 Chrome 固定请求头加长中文名。`sender_decode_name()` 遇到解码后超长或含 NUL 时返回明确的 400 `file_name_too_long` / `bad_file_name`，不再静默截断。`airdrop_sender_sanitize_file_name()` 保留合法 UTF-8（含 emoji），仅替换路径分隔符、Windows 保留字符、控制字符和非法字节；截断时不会拆开 UTF-8 码点。Ask plist 的 `FileName`/`FileBomPath` 对非 ASCII 文件名使用标准 UTF-16BE（0x6）编码，CPIO 文件名仍保留 UTF-8 字节。页面增加 255 字节预检与中文错误提示。
