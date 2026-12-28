@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-28 · 发送端加固：TCP 选项错误不再忽略，HTTP 响应使用单一绝对超时
+
+- **响应超时**：`airdrop_sender_tls.c` 新增 `SENDER_TLS_RESPONSE_TIMEOUT_US`（45 s），`airdrop_sender_tls_t` 记录 `response_deadline_us` / `response_deadline_active`。一次完整 HTTP 响应的所有 `recv()` 共享同一绝对截止时间：请求字节成功交给 TLS 后启动/重置窗口，`recv()` 返回部分数据不再续期 45 s，避免慢速对端靠逐段返回把总等待无限延长；超时、EOF/关闭、读错误与 `close()` 均清理状态。`tls_send_all` 的写超时路径保留日志并直接返回失败，去掉重复的 `written != length` 判断。
+- **connect_tcp 错误处理**：不再忽略 `TCP_NODELAY`、`F_GETFL`、`F_SETFL` 与 `SO_ERROR` 查询/长度异常；失败时记录 errno 或长度日志、关闭 fd 并返回 -1，避免阻塞 socket 进入 `select` 等待或把 `SO_ERROR` 查询失败误当成连接成功。
+- **验证**：主机 CTest **24/24** 通过（MinGW GCC 8.1.0，临时目录构建）；ESP-IDF v6.1.1 按当前 duplex overlay 链完整构建成功，产物 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,249,968 B / sha256 `79F055254D714FD2638F94EF90CB75ED4D62FB407A03344133D3C3C45C40589C`**，修改文件无编译告警（仅未改动的 `awdl_netif.c` / `awdl_echo.c` 3 条 unused 警告）。构建目录已清理；本轮未烧录、未做实机回归，真实 iPhone 发送与慢响应超时行为仍待实机验证。
+
 ## 2026-12-28 · 仓库文档整理：README 入口重构、过时说明修正与链接修复
 
 - **README 入口重构**：原根 `README.md` 中累积的“当前进展/历史里程碑”长文（约 50 KB）原样归档到 [历史状态与实机里程碑](docs/status-history.md)，归档内的相对链接同步改到新位置；根 [README](README.md) 改为简洁入口，包含 2026-12-28 当前状态、功能与边界、目录结构、当前双向固件的完整 overlay 构建链、烧录与页面使用步骤、主机测试命令、实验配置表和完整文档索引。构建产物已清理且不纳入版本控制，入口文档不再链接到已删除的构建目录。

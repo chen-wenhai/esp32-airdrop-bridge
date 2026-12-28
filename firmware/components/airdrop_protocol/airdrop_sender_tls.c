@@ -9,6 +9,7 @@
 
 static const char *TAG = "airdrop_sender_tls";
 #define SENDER_TLS_WRITE_SLICE_BYTES 2048U
+#define SENDER_TLS_RESPONSE_TIMEOUT_US 45000000LL
 
 static bool tls_send_all(void *context, const uint8_t *data, size_t length)
 {
@@ -41,8 +42,14 @@ static bool tls_send_all(void *context, const uint8_t *data, size_t length)
     if (written != length) {
         ESP_LOGW(TAG, "SENDER-TLS-WRITE-TIMEOUT written=%u/%u",
                  (unsigned)written, (unsigned)length);
+        return false;
     }
-    return written == length;
+    // Start/restart the response window once the request bytes have been
+    // handed to TLS. All recv() calls for the following HTTP response share
+    // this absolute deadline instead of extending it on every partial read.
+    client->response_deadline_us = esp_timer_get_time() + SENDER_TLS_RESPONSE_TIMEOUT_US;
+    client->response_deadline_active = true;
+    return true;
 }
 
 static int tls_recv_some(void *context, uint8_t *data, size_t length)
@@ -51,10 +58,14 @@ static int tls_recv_some(void *context, uint8_t *data, size_t length)
     if (!client || !client->initialized || !data || length == 0) {
         return AIRDROP_SENDER_RECV_ERROR;
     }
-    // Allow enough time for the user to accept the iPhone AirDrop prompt
-    // before the Ask response arrives.
-    const int64_t deadline = esp_timer_get_time() + 45000000LL;
-    while (esp_timer_get_time() < deadline) {
+    // Keep one absolute deadline across every partial read of this HTTP
+    // response. Resetting 45 seconds on each recv() would let a slow peer
+    // extend the total wait indefinitely.
+    if (!client->response_deadline_active) {
+        client->response_deadline_us = esp_timer_get_time() + SENDER_TLS_RESPONSE_TIMEOUT_US;
+        client->response_deadline_active = true;
+    }
+    while (esp_timer_get_time() < client->response_deadline_us) {
         const int status = mbedtls_ssl_read(&client->ssl, data, length);
         if (status > 0) {
             return status;
@@ -65,11 +76,14 @@ static int tls_recv_some(void *context, uint8_t *data, size_t length)
         }
         if (status == 0 || status == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
             ESP_LOGI(TAG, "SENDER-TLS-READ-CLOSED status=%d", status);
+            client->response_deadline_active = false;
             return 0;
         }
         ESP_LOGW(TAG, "SENDER-TLS-READ-FAIL status=-0x%04X", (unsigned)(-status));
+        client->response_deadline_active = false;
         return AIRDROP_SENDER_RECV_ERROR;
     }
+    client->response_deadline_active = false;
     ESP_LOGW(TAG, "SENDER-TLS-READ-TIMEOUT");
     return AIRDROP_SENDER_RECV_TIMEOUT;
 }
@@ -133,6 +147,8 @@ void airdrop_sender_tls_close(airdrop_sender_tls_t *client)
     mbedtls_ssl_config_free(&client->config);
     mbedtls_net_free(&client->net);
     client->initialized = false;
+    client->response_deadline_us = 0;
+    client->response_deadline_active = false;
 }
 
 airdrop_sender_transport_t airdrop_sender_tls_transport(airdrop_sender_tls_t *client)

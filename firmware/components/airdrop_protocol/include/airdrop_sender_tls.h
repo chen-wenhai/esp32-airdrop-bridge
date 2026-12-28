@@ -17,6 +17,11 @@ typedef struct {
     mbedtls_ssl_context ssl;
     mbedtls_ssl_config config;
     bool initialized;
+    // One absolute deadline shared by all recv() calls while assembling an
+    // HTTP response. A successful send() starts/restarts that window; the
+    // session finishes sending a request before it reads the response.
+    int64_t response_deadline_us;
+    bool response_deadline_active;
 } airdrop_sender_tls_t;
 
 // Performs the TLS 1.2 handshake on an already-connected socket fd (e.g. the

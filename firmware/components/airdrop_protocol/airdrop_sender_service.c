@@ -313,8 +313,22 @@ static int connect_tcp(const uint8_t ipv6[16], uint16_t port)
         return -1;
     }
     const int no_delay = 1;
-    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay));
-    (void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay)) != 0) {
+        ESP_LOGE(TAG, "SENDER-TCP TCP_NODELAY failed errno=%d", errno);
+        close(fd);
+        return -1;
+    }
+    const int socket_flags = fcntl(fd, F_GETFL, 0);
+    if (socket_flags < 0) {
+        ESP_LOGE(TAG, "SENDER-TCP F_GETFL failed errno=%d", errno);
+        close(fd);
+        return -1;
+    }
+    if (fcntl(fd, F_SETFL, socket_flags | O_NONBLOCK) < 0) {
+        ESP_LOGE(TAG, "SENDER-TCP F_SETFL failed errno=%d", errno);
+        close(fd);
+        return -1;
+    }
     char address_text[64] = {0};
     (void)airdrop_sender_format_ipv6_host(ipv6, address_text, sizeof(address_text));
     const int scope_id = awdl_netif_get_index();
@@ -370,7 +384,17 @@ static int connect_tcp(const uint8_t ipv6[16], uint16_t port)
         if (ready > 0 && FD_ISSET(fd, &writable)) {
             int error = 0;
             socklen_t error_length = sizeof(error);
-            (void)getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &error_length);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &error_length) != 0) {
+                ESP_LOGE(TAG, "SENDER-TCP SO_ERROR query failed errno=%d", errno);
+                close(fd);
+                return -1;
+            }
+            if (error_length != sizeof(error)) {
+                ESP_LOGE(TAG, "SENDER-TCP SO_ERROR unexpected length=%u",
+                         (unsigned)error_length);
+                close(fd);
+                return -1;
+            }
             if (error == 0) {
                 return fd;
             }
