@@ -4,7 +4,9 @@
 
 - **改动**：32 KiB 窗口候选实测约 30–45 KiB/s（多数约 30）。按单变量将 `CONFIG_LWIP_TCP_WND_DEFAULT` 从 32768 提到 65535（`CONFIG_LWIP_TCP_SND_BUF_DEFAULT` 保持 32768），构建并烧录到 COM4：**1,249,424 B / sha256 `9B61F88CEA41C667CFE440035DB3253CD615E4EC7602E0CAD2C6CF5EA307677B`**，esptool `Hash of data verified`。原 32 KiB 固件备份在 `logs/r11_baseline_23EB.bin`。
 - **两次真实 iPhone → Edge 接收**：文件均为 `IMG_2604.JPG` **1,016,681 B**。Edge 下载历史记录：第一次 `14:08:06.356 → 14:08:33.104`，耗时 **26.748 s / 平均 37.1 KiB/s**；第二次 `14:12:22.969 → 14:12:50.090`，耗时 **27.121 s / 平均 36.6 KiB/s**。两次设备状态均为 `complete`、`received=delivered=1,016,681`、`consumer=false`，无 panic/WDT/ALLOC-FAIL，空闲堆约 8.36 MB。
-- **瓶颈判断**：第二轮 0.25 s 采样显示传输是突发式的——有数据的采样瞬时可达约 **138 KB/s**，但间隔期间多次降到 0 B/s；整体平均仍约 37 KiB/s。TCP 窗口已到无窗口缩放的 65535 上限，继续增大窗口收益有限，主要限制在 AWDL/iPhone 发送窗口与 ACK 节奏。当前保留 64 KiB 接收窗口；发送方向 `wallpaper.png` 尚未测速。
+- **瓶颈判断**：第二轮 0.25 s 采样显示传输是突发式的——有数据的采样瞬时可达约 **138 KB/s**，但间隔期间多次降到 0 B/s；整体平均仍约 37 KiB/s。TCP 窗口已到无窗口缩放的 65535 上限，继续增大窗口收益有限，主要限制在 AWDL/iPhone 发送窗口与 ACK 节奏。
+- **发送方向（64/32 候选）**：测试文件 `send_test_164k.png`（**164,684 B**）经 ESP32 → iPhone 发送，iPhone 接受后约 `14:18:43.3 → 14:19:48.7` 上传完，耗时约 **65.4 s / 平均 2.5 KiB/s**；`14:19:57.8` 设备状态 `complete`、`sent=total=164,684`，Chrome 显示 iPhone 已确认接收。
+- **64/64 发送缓冲实验与回退**：把 `CONFIG_LWIP_TCP_SND_BUF_DEFAULT` 也提到 65535（构建 **1,249,424 B / sha256 `D0D38476E33198B16CD7C3E2CF8E343CA0B7F62EDE9B327753687EBEA4EDA4F8`**）后，同样 164,684 B 上传约 `15:00:11.9 → 15:01:30.7`，耗时约 **78.8 s / 平均 2.0 KiB/s**，`15:01:58.2` complete，比 64/32 更慢。已回退源码并重新烧录已实测的 **64/32 固件（sha256 `9B61F88C…7677B`）**，设备恢复 `idle`、空闲堆约 8.36 MB；当前 overlay 保持 `TCP_WND_DEFAULT=65535`、`TCP_SND_BUF_DEFAULT=32768`。
 - **校验说明**：Edge 下载记录的目标路径为 `C:\\Users\\Lenovo\\Downloads\\IMG_2604.JPG`，但随后该路径找不到文件（可能被移动或删除），因此本轮未做保存文件的 SHA-256 复核；设备与 Edge 均报告完整 1,016,681 B。
 
 ## 2026-12-27 · 修复其余低优先级项（中文文件名、失败细分、TLS 轮询、直播发送可重入）
