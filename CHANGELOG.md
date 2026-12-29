@@ -1,5 +1,13 @@
 # 变更记录
 
+## 2026-12-29 · R12-1：HTTP/Chunked 边界与随机分片测试加固，修复路由 header 边界
+
+- **测试增强（整缓冲 HTTP）**：扩展 `tests/test_airdrop_http.c`：补充多条 `Transfer-Encoding`、空白/逗号/repeated token 用例；新增 32 组固定种子随机 chunked 编码（1–97 B 随机 chunk、大小写十六进制、扩展、0–2 行 trailer、0–2048 B 随机载荷），覆盖完整解码、前缀截断 `INCOMPLETE` 且不改写 `decoded_length`、容量差一字节拒绝、空载荷；补充 `0;ext=1`、仅 `0\r\n` 不完整、64 位 chunk 长度上限、NULL output 带非零容量等边界。
+- **新增测试（增量 ChunkStream）**：新增 `tests/test_airdrop_chunk_stream.c` 与独立 CTest `airdrop_chunk_stream`（经 `tests/CMakeLists.txt` 注册）：单字节喂入、扩展/多行 trailer、二进制载荷含 NUL/CRLF、24 组固定种子随机分片（1–251 B，0–2048 B 载荷）、大 chunk 跨多次 feed、40 字节行缓冲上下界（40 接受 / 41 拒绝）、64 位 chunk size 溢出、`ffffffffffffffff` 超长声明截断、非法 hex/CRLF/空行、emit 失败与错误态不可复用、DONE 后附加字节处理、参数与状态错误文本。
+- **测试辅助**：新增 `tests/test_prng.h`，xorshift32 固定种子可复现分片（非生产代码）。
+- **路由边界修复**：`airdrop_http_classify_request()` 三个路由前缀匹配由 `length >= prefix` 改为 `header_bytes >= prefix`，避免已经到达的 body 字节被用于补齐请求行；新增 `test_route_header_boundaries` 覆盖 `header_bytes` 落在请求行前缀内时必须返回 `OTHER`、完整 header+body 正常返回 ASK、body 中出现伪造路由文本及大小写/路径后缀/HTTP 版本不匹配的情况。
+- **验证**：主机 CTest **25/25** 通过（原 24 项全部保持通过，新增 `airdrop_chunk_stream`；MinGW GCC 8.1.0，临时目录构建）；ESP-IDF v6.1.1 按 duplex overlay 链完整构建成功，产物 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,249,968 B / sha256 `05D34A0DBBB54A8DCB7E8661B18B6D7AEBADB064BFF7A278E01C33D98CA4E845`**，`airdrop_http.c` 无编译告警。构建目录已清理；本轮未烧录、未进行真实 iPhone 设备测试，ASan/UBSan 仍未接入（本机 MinGW 8.1 无 libasan/libubsan）。
+
 ## 2026-12-28 · 发送端加固：TCP 选项错误不再忽略，HTTP 响应使用单一绝对超时
 
 - **响应超时**：`airdrop_sender_tls.c` 新增 `SENDER_TLS_RESPONSE_TIMEOUT_US`（45 s），`airdrop_sender_tls_t` 记录 `response_deadline_us` / `response_deadline_active`。一次完整 HTTP 响应的所有 `recv()` 共享同一绝对截止时间：请求字节成功交给 TLS 后启动/重置窗口，`recv()` 返回部分数据不再续期 45 s，避免慢速对端靠逐段返回把总等待无限延长；超时、EOF/关闭、读错误与 `close()` 均清理状态。`tls_send_all` 的写超时路径保留日志并直接返回失败，去掉重复的 `written != length` 判断。

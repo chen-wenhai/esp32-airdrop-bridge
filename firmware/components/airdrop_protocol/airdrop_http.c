@@ -62,15 +62,15 @@ airdrop_http_route_t airdrop_http_classify_request(const uint8_t *request, size_
     static const char discover_prefix[] = "POST /Discover HTTP/1.";
     static const char ask_prefix[] = "POST /Ask HTTP/1.";
     static const char upload_prefix[] = "POST /Upload HTTP/1.";
-    if (length >= sizeof(discover_prefix) - 1 &&
+    if (header_bytes >= sizeof(discover_prefix) - 1 &&
         memcmp(request, discover_prefix, sizeof(discover_prefix) - 1) == 0) {
         return AIRDROP_HTTP_ROUTE_DISCOVER;
     }
-    if (length >= sizeof(ask_prefix) - 1 &&
+    if (header_bytes >= sizeof(ask_prefix) - 1 &&
         memcmp(request, ask_prefix, sizeof(ask_prefix) - 1) == 0) {
         return AIRDROP_HTTP_ROUTE_ASK;
     }
-    if (length >= sizeof(upload_prefix) - 1 &&
+    if (header_bytes >= sizeof(upload_prefix) - 1 &&
         memcmp(request, upload_prefix, sizeof(upload_prefix) - 1) == 0) {
         return AIRDROP_HTTP_ROUTE_UPLOAD;
     }
