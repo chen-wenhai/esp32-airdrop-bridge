@@ -11,6 +11,12 @@ static const char *TAG = "airdrop_sender_tls";
 #define SENDER_TLS_WRITE_SLICE_BYTES 2048U
 #define SENDER_TLS_RESPONSE_TIMEOUT_US 45000000LL
 
+static bool tls_cancelled(const airdrop_sender_tls_t *client)
+{
+    return client != NULL && client->cancelled != NULL &&
+           client->cancelled(client->cancel_context);
+}
+
 static bool tls_send_all(void *context, const uint8_t *data, size_t length)
 {
     airdrop_sender_tls_t *client = context;
@@ -20,6 +26,11 @@ static bool tls_send_all(void *context, const uint8_t *data, size_t length)
     const int64_t deadline = esp_timer_get_time() + 20000000LL;
     size_t written = 0;
     while (written < length && esp_timer_get_time() < deadline) {
+        if (tls_cancelled(client)) {
+            ESP_LOGI(TAG, "SENDER-TLS-WRITE-CANCELLED written=%u/%u", (unsigned)written,
+                     (unsigned)length);
+            return false;
+        }
         // Keep each TLS record small, matching the reference Sender's 2 KiB
         // upload writes over the shared AWDL link.
         size_t part = length - written;
@@ -66,6 +77,11 @@ static int tls_recv_some(void *context, uint8_t *data, size_t length)
         client->response_deadline_active = true;
     }
     while (esp_timer_get_time() < client->response_deadline_us) {
+        if (tls_cancelled(client)) {
+            client->response_deadline_active = false;
+            ESP_LOGI(TAG, "SENDER-TLS-READ-CANCELLED");
+            return AIRDROP_SENDER_RECV_CANCELLED;
+        }
         const int status = mbedtls_ssl_read(&client->ssl, data, length);
         if (status > 0) {
             return status;
@@ -88,7 +104,10 @@ static int tls_recv_some(void *context, uint8_t *data, size_t length)
     return AIRDROP_SENDER_RECV_TIMEOUT;
 }
 
-bool airdrop_sender_tls_open(airdrop_sender_tls_t *client, int fd, uint32_t timeout_ms)
+bool airdrop_sender_tls_open_cancellable(airdrop_sender_tls_t *client, int fd,
+                                         uint32_t timeout_ms,
+                                         airdrop_sender_cancel_fn cancelled,
+                                         void *cancel_context)
 {
     if (!client || fd < 0) {
         return false;
@@ -98,6 +117,8 @@ bool airdrop_sender_tls_open(airdrop_sender_tls_t *client, int fd, uint32_t time
     mbedtls_ssl_init(&client->ssl);
     mbedtls_ssl_config_init(&client->config);
     client->net.fd = fd;
+    client->cancelled = cancelled;
+    client->cancel_context = cancel_context;
 
     int status = mbedtls_ssl_config_defaults(&client->config, MBEDTLS_SSL_IS_CLIENT,
                                              MBEDTLS_SSL_TRANSPORT_STREAM,
@@ -113,14 +134,22 @@ bool airdrop_sender_tls_open(airdrop_sender_tls_t *client, int fd, uint32_t time
     if (status == 0) {
         mbedtls_ssl_set_bio(&client->ssl, &client->net, mbedtls_net_send, mbedtls_net_recv, NULL);
         const int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
+        bool was_cancelled = false;
         do {
+            if (tls_cancelled(client)) {
+                was_cancelled = true;
+                break;
+            }
             status = mbedtls_ssl_handshake(&client->ssl);
             if (status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) {
                 vTaskDelay(1);
             }
         } while ((status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) &&
                  esp_timer_get_time() < deadline);
-        if (status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) {
+        if (was_cancelled) {
+            ESP_LOGI(TAG, "SENDER-TLS handshake cancelled");
+            status = MBEDTLS_ERR_SSL_TIMEOUT;
+        } else if (status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE) {
             status = MBEDTLS_ERR_SSL_TIMEOUT;
         }
     }
@@ -133,6 +162,11 @@ bool airdrop_sender_tls_open(airdrop_sender_tls_t *client, int fd, uint32_t time
     }
     client->initialized = true;
     return true;
+}
+
+bool airdrop_sender_tls_open(airdrop_sender_tls_t *client, int fd, uint32_t timeout_ms)
+{
+    return airdrop_sender_tls_open_cancellable(client, fd, timeout_ms, NULL, NULL);
 }
 
 void airdrop_sender_tls_close(airdrop_sender_tls_t *client)
@@ -149,6 +183,13 @@ void airdrop_sender_tls_close(airdrop_sender_tls_t *client)
     client->initialized = false;
     client->response_deadline_us = 0;
     client->response_deadline_active = false;
+    client->cancelled = NULL;
+    client->cancel_context = NULL;
+}
+
+static bool tls_transport_cancelled(void *context)
+{
+    return tls_cancelled((const airdrop_sender_tls_t *)context);
 }
 
 airdrop_sender_transport_t airdrop_sender_tls_transport(airdrop_sender_tls_t *client)
@@ -157,6 +198,7 @@ airdrop_sender_transport_t airdrop_sender_tls_transport(airdrop_sender_tls_t *cl
         .context = client,
         .send = tls_send_all,
         .recv = tls_recv_some,
+        .cancelled = tls_transport_cancelled,
     };
     return transport;
 }

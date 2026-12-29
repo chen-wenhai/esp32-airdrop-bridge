@@ -33,12 +33,19 @@ typedef struct {
     int recv_failure_code;
     bool upload_started;
     bool upload_final_sent;
+    bool cancel_flag;
+    unsigned cancel_after_send_count;
+    bool cancel_after_final_send;
 } mock_t;
 
 static bool mock_send(void *context, const uint8_t *data, size_t length)
 {
     mock_t *mock = context;
     ++mock->send_count;
+    if (mock->cancel_after_send_count != 0 &&
+        mock->send_count >= mock->cancel_after_send_count) {
+        mock->cancel_flag = true;
+    }
     if (!mock->upload_started && mock->ask_send_count < 2) {
         if (length > sizeof(mock->ask_capture) - mock->ask_len) {
             return false;
@@ -61,11 +68,20 @@ static bool mock_send(void *context, const uint8_t *data, size_t length)
     mock->upload_len += length;
     if (length == 5 && memcmp(data, "0\r\n\r\n", 5) == 0) {
         mock->upload_final_sent = true;
+        if (mock->cancel_after_final_send) {
+            mock->cancel_flag = true;
+        }
         mock->recv_source = mock->upload_response;
         mock->recv_len = mock->upload_response_len;
         mock->recv_pos = 0;
     }
     return true;
+}
+
+static bool mock_cancelled(void *context)
+{
+    mock_t *mock = context;
+    return mock->cancel_flag;
 }
 
 static int mock_recv(void *context, uint8_t *data, size_t length)
@@ -487,12 +503,100 @@ static void test_stream_file_ask_read_failures(void)
     }
 }
 
+typedef struct {
+    bool reject_upload_progress;
+} progress_cancel_t;
+
+static bool progress_cancel_cb(void *context, airdrop_sender_progress_event_t event,
+                               uint64_t done, uint64_t total)
+{
+    progress_cancel_t *control = context;
+    (void)done;
+    (void)total;
+    return !(control->reject_upload_progress &&
+             event == AIRDROP_SENDER_PROGRESS_UPLOAD_BYTES);
+}
+
+static void test_stream_cancellation(void)
+{
+    static uint8_t file_data[512];
+    for (size_t i = 0; i < sizeof(file_data); ++i) {
+        file_data[i] = (uint8_t)i;
+    }
+    airdrop_sender_job_t job;
+    memset(&job, 0, sizeof(job));
+    job.host = "[fe80::1]";
+    job.port = 8770;
+    job.sender_computer_name = "ESP32 Bridge";
+    job.file_name = "cancel.bin";
+    job.file_type = "public.data";
+    job.file_size = sizeof(file_data);
+
+    // Cancellation during upload chunk writes.
+    static mock_t mock;
+    init_mock(&mock);
+    mock.cancel_after_send_count = 4;
+    airdrop_sender_transport_t transport = {
+        .context = &mock,
+        .send = mock_send,
+        .recv = mock_recv,
+        .cancelled = mock_cancelled,
+    };
+    airdrop_sender_result_t result;
+    memset(&result, 0, sizeof(result));
+    CHECK(!airdrop_sender_session_ask_upload_file(&transport, &job, file_data,
+                                                  sizeof(file_data), NULL, NULL, &result));
+    CHECK(result.ask_status == 200 && result.upload_status == 0);
+    CHECK(result.failure == AIRDROP_SENDER_FAILURE_CANCELLED);
+    CHECK(!result.upload_complete_sent);
+    CHECK(!mock.upload_final_sent);
+
+    // Cancellation after the final zero chunk leaves an uncertain outcome:
+    // all bytes were handed off, but no Upload response was read.
+    static mock_t final_mock;
+    init_mock(&final_mock);
+    final_mock.cancel_after_final_send = true;
+    airdrop_sender_transport_t final_transport = {
+        .context = &final_mock,
+        .send = mock_send,
+        .recv = mock_recv,
+        .cancelled = mock_cancelled,
+    };
+    memset(&result, 0, sizeof(result));
+    CHECK(!airdrop_sender_session_ask_upload_file(&final_transport, &job, file_data,
+                                                  sizeof(file_data), NULL, NULL, &result));
+    CHECK(result.ask_status == 200 && result.upload_status == 0);
+    CHECK(result.failure == AIRDROP_SENDER_FAILURE_CANCELLED);
+    CHECK(result.upload_complete_sent);
+    CHECK(final_mock.upload_final_sent);
+
+    // Progress callback rejection (without a transport cancel callback) keeps
+    // the dedicated PROGRESS_CANCELLED classification.
+    static mock_t progress_mock;
+    init_mock(&progress_mock);
+    airdrop_sender_transport_t progress_transport = {
+        .context = &progress_mock,
+        .send = mock_send,
+        .recv = mock_recv,
+    };
+    progress_cancel_t control = {.reject_upload_progress = true};
+    memset(&result, 0, sizeof(result));
+    CHECK(!airdrop_sender_session_ask_upload_file(&progress_transport, &job, file_data,
+                                                  sizeof(file_data), progress_cancel_cb,
+                                                  &control, &result));
+    CHECK(result.ask_status == 200 && result.upload_status == 0);
+    CHECK(result.failure == AIRDROP_SENDER_FAILURE_PROGRESS_CANCELLED);
+    CHECK(!result.upload_complete_sent);
+    CHECK(!progress_mock.upload_final_sent);
+}
+
 int main(void)
 {
     test_stream_file_success();
     test_stream_file_multiblock();
     test_legacy_ask_upload_multiblock();
     test_stream_file_ask_read_failures();
+    test_stream_cancellation();
     if (failures != 0) {
         printf("airdrop_sender_stream: %d failure(s)\n", failures);
         return 1;

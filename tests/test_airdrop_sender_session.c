@@ -56,12 +56,19 @@ typedef struct {
     bool trigger_inner_discover;
     bool inner_discover_done;
     bool inner_discover_ok;
+    bool cancel_flag;
+    unsigned cancel_after_send_count;
+    bool cancel_after_final_send;
 } mock_t;
 
 static bool mock_send(void *context, const uint8_t *data, size_t length)
 {
     mock_t *mock = context;
     ++mock->send_count;
+    if (mock->cancel_after_send_count != 0 &&
+        mock->send_count >= mock->cancel_after_send_count) {
+        mock->cancel_flag = true;
+    }
     if (mock->discover_mode) {
         if (length > sizeof(mock->ask_capture) - mock->ask_len) {
             return false;
@@ -92,6 +99,9 @@ static bool mock_send(void *context, const uint8_t *data, size_t length)
     mock->upload_len += length;
     if (length == 5 && memcmp(data, "0\r\n\r\n", 5) == 0) {
         mock->upload_final_sent = true;
+        if (mock->cancel_after_final_send) {
+            mock->cancel_flag = true;
+        }
         mock->recv_source = mock->upload_response;
         mock->recv_len = mock->upload_response_len;
         mock->recv_pos = 0;
@@ -100,6 +110,12 @@ static bool mock_send(void *context, const uint8_t *data, size_t length)
         }
     }
     return true;
+}
+
+static bool mock_cancelled(void *context)
+{
+    mock_t *mock = context;
+    return mock->cancel_flag;
 }
 
 static int mock_recv(void *context, uint8_t *data, size_t length)
@@ -119,7 +135,7 @@ static int mock_recv(void *context, uint8_t *data, size_t length)
         inner.discover_response_len = sizeof(response) - 1;
         inner.recv_source = inner.discover_response;
         inner.recv_len = inner.discover_response_len;
-        airdrop_sender_transport_t inner_transport = {&inner, mock_send, mock_recv};
+        airdrop_sender_transport_t inner_transport = {&inner, mock_send, mock_recv, NULL};
         unsigned inner_status = 0;
         mock->inner_discover_ok =
             airdrop_sender_session_discover(&inner_transport, "[fe80::9]", 8770,
@@ -230,10 +246,12 @@ static void test_ask_upload_success(void)
     airdrop_sender_result_t result;
     memset(&result, 0, sizeof(result));
     CHECK(airdrop_sender_session_ask_upload(&transport, &job, &result));
-    CHECK(result.ask_status == 200);
-    CHECK(result.upload_status == 200);
+        CHECK(result.ask_status == 200);
+        CHECK(result.upload_status == 200);
+        CHECK(result.upload_complete_sent);
     CHECK(strcmp(result.transfer_id, "00010203-0405-4607-8809-0A0B0C0D0E0F") == 0);
     CHECK(strcmp(result.sender_id, "0123456789ab") == 0);
+    CHECK(result.upload_complete_sent);
     CHECK(strcmp(result.ask_response.receiver_computer_name, "iPhone") == 0);
     CHECK(strcmp(result.ask_response.receiver_pseudonym, "pseudonym-value-123") == 0);
     CHECK(strcmp(result.ask_response.receiver_push_token, "push-token-value-456") == 0);
@@ -320,7 +338,7 @@ static void test_content_length_lowercase(void)
     CHECK(mock.ask_response_len != 0);
     airdrop_sender_job_t job;
     fill_job(&job);
-    airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv};
+    airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv, NULL};
     airdrop_sender_result_t result;
     memset(&result, 0, sizeof(result));
     CHECK(airdrop_sender_session_ask_upload(&transport, &job, &result));
@@ -338,7 +356,7 @@ static void test_content_length_rejected(uint8_t *response, size_t response_len,
     mock.discover_mode = true;
     mock.recv_source = response;
     mock.recv_len = response_len;
-    airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv};
+    airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv, NULL};
     unsigned status = 0;
     CHECK(!airdrop_sender_session_discover(&transport, "[fe80::2]", 8770, &status));
     CHECK(status == expected_upload_status);
@@ -371,7 +389,7 @@ static void test_response_read_reentrant(void)
     mock.trigger_inner_discover = true;
     airdrop_sender_job_t job;
     fill_job(&job);
-    airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv};
+    airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv, NULL};
     airdrop_sender_result_t result;
     memset(&result, 0, sizeof(result));
     CHECK(airdrop_sender_session_ask_upload(&transport, &job, &result));
@@ -392,6 +410,7 @@ static void test_ask_read_failures(void)
         {AIRDROP_SENDER_RECV_TIMEOUT, 0, AIRDROP_SENDER_FAILURE_ASK_TIMEOUT},
         {0, 0, AIRDROP_SENDER_FAILURE_ASK_CLOSED},
         {AIRDROP_SENDER_RECV_ERROR, 0, AIRDROP_SENDER_FAILURE_ASK_ERROR},
+        {AIRDROP_SENDER_RECV_CANCELLED, 0, AIRDROP_SENDER_FAILURE_CANCELLED},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         mock_t mock;
@@ -400,12 +419,13 @@ static void test_ask_read_failures(void)
         mock.recv_failure_code = cases[i].recv_code;
         airdrop_sender_job_t job;
         fill_job(&job);
-        airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv};
+        airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv, NULL};
         airdrop_sender_result_t result;
         memset(&result, 0, sizeof(result));
         CHECK(!airdrop_sender_session_ask_upload(&transport, &job, &result));
         CHECK(result.ask_status == 0);
         CHECK(result.upload_status == 0);
+        CHECK(!result.upload_complete_sent);
         CHECK(result.failure == cases[i].expected);
         CHECK(mock.send_count == 2);
     }
@@ -420,6 +440,7 @@ static void test_upload_read_failures(void)
         {AIRDROP_SENDER_RECV_TIMEOUT, AIRDROP_SENDER_FAILURE_UPLOAD_TIMEOUT},
         {0, AIRDROP_SENDER_FAILURE_UPLOAD_CLOSED},
         {AIRDROP_SENDER_RECV_ERROR, AIRDROP_SENDER_FAILURE_UPLOAD_ERROR},
+        {AIRDROP_SENDER_RECV_CANCELLED, AIRDROP_SENDER_FAILURE_CANCELLED},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         mock_t mock;
@@ -428,12 +449,13 @@ static void test_upload_read_failures(void)
         mock.upload_recv_failure_code = cases[i].recv_code;
         airdrop_sender_job_t job;
         fill_job(&job);
-        airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv};
+        airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv, NULL};
         airdrop_sender_result_t result;
         memset(&result, 0, sizeof(result));
         CHECK(!airdrop_sender_session_ask_upload(&transport, &job, &result));
         CHECK(result.ask_status == 200);
         CHECK(result.upload_status == 0);
+        CHECK(result.upload_complete_sent);
         CHECK(result.failure == cases[i].expected);
         CHECK(mock.upload_final_sent);
     }
@@ -449,7 +471,7 @@ static void test_discover(void)
     mock.discover_response_len = sizeof(response) - 1;
     mock.recv_source = mock.discover_response;
     mock.recv_len = mock.discover_response_len;
-    airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv};
+    airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv, NULL};
     unsigned status = 0;
     CHECK(airdrop_sender_session_discover(&transport, "[fe80::2]", 8770, &status));
     CHECK(status == 200);
@@ -469,13 +491,76 @@ static void test_declined(void)
     mock.ask_response_len = sizeof(denied) - 1;
     airdrop_sender_job_t job;
     fill_job(&job);
-    airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv};
+    airdrop_sender_transport_t transport = {&mock, mock_send, mock_recv, NULL};
     airdrop_sender_result_t result;
     memset(&result, 0, sizeof(result));
     CHECK(!airdrop_sender_session_ask_upload(&transport, &job, &result));
     CHECK(result.ask_status == 403);
     CHECK(result.upload_status == 0);
     CHECK(mock.send_count == 2);
+}
+
+static void test_cancellation(void)
+{
+    airdrop_sender_job_t job;
+    airdrop_sender_result_t result;
+
+    // Cancelled after both Ask request writes, before any response byte.
+    mock_t mock;
+    init_mock(&mock);
+    mock.cancel_after_send_count = 2;
+    fill_job(&job);
+    airdrop_sender_transport_t transport = {
+        .context = &mock,
+        .send = mock_send,
+        .recv = mock_recv,
+        .cancelled = mock_cancelled,
+    };
+    memset(&result, 0, sizeof(result));
+    CHECK(!airdrop_sender_session_ask_upload(&transport, &job, &result));
+    CHECK(result.ask_status == 0 && result.upload_status == 0);
+    CHECK(result.failure == AIRDROP_SENDER_FAILURE_CANCELLED);
+    CHECK(!result.upload_complete_sent);
+    CHECK(mock.send_count == 2 && mock.recv_calls == 0);
+
+    // Cancelled after Upload request head reached the transport, before any
+    // file payload chunk was sent.
+    mock_t upload_cancel;
+    init_mock(&upload_cancel);
+    upload_cancel.cancel_after_send_count = 3;
+    fill_job(&job);
+    airdrop_sender_transport_t upload_transport = {
+        .context = &upload_cancel,
+        .send = mock_send,
+        .recv = mock_recv,
+        .cancelled = mock_cancelled,
+    };
+    memset(&result, 0, sizeof(result));
+    CHECK(!airdrop_sender_session_ask_upload(&upload_transport, &job, &result));
+    CHECK(result.ask_status == 200 && result.upload_status == 0);
+    CHECK(result.failure == AIRDROP_SENDER_FAILURE_CANCELLED);
+    CHECK(!result.upload_complete_sent);
+    CHECK(!upload_cancel.upload_final_sent);
+
+    // Cancelled right after the terminating Upload chunk was sent: the
+    // receiver may already have the file, so the caller can distinguish this
+    // from a pre-send cancellation via upload_complete_sent.
+    mock_t final_cancel;
+    init_mock(&final_cancel);
+    final_cancel.cancel_after_final_send = true;
+    fill_job(&job);
+    airdrop_sender_transport_t final_transport = {
+        .context = &final_cancel,
+        .send = mock_send,
+        .recv = mock_recv,
+        .cancelled = mock_cancelled,
+    };
+    memset(&result, 0, sizeof(result));
+    CHECK(!airdrop_sender_session_ask_upload(&final_transport, &job, &result));
+    CHECK(result.ask_status == 200 && result.upload_status == 0);
+    CHECK(result.failure == AIRDROP_SENDER_FAILURE_CANCELLED);
+    CHECK(result.upload_complete_sent);
+    CHECK(final_cancel.upload_final_sent);
 }
 
 int main(void)
@@ -489,6 +574,7 @@ int main(void)
     test_upload_read_failures();
     test_discover();
     test_declined();
+    test_cancellation();
     if (failures != 0) {
         printf("%d check(s) failed\n", failures);
         return 1;

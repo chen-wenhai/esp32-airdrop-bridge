@@ -16,6 +16,8 @@
 // It does not open sockets, run TLS or drive AWDL; the caller provides a
 // connected transport.
 
+typedef bool (*airdrop_sender_cancel_fn)(void *context);
+
 typedef struct {
     void *context;
     // Returns true when all bytes were written to the transport.
@@ -25,10 +27,15 @@ typedef struct {
     // error. The distinct timeout/error values let the Sender report a
     // receiver RST/EOF as connection_lost instead of accept_timeout.
     int (*recv)(void *context, uint8_t *data, size_t length);
+    // Optional cooperative cancellation callback. When it returns true the
+    // session stops sending/receiving at the next slice/wait boundary and
+    // reports AIRDROP_SENDER_FAILURE_CANCELLED. It must not block.
+    airdrop_sender_cancel_fn cancelled;
 } airdrop_sender_transport_t;
 
 #define AIRDROP_SENDER_RECV_TIMEOUT (-1)
 #define AIRDROP_SENDER_RECV_ERROR (-2)
+#define AIRDROP_SENDER_RECV_CANCELLED (-3)
 
 typedef struct {
     const char *host;  // Host header value, e.g. "[fe80::1]" or "uuid.local"
@@ -54,6 +61,7 @@ typedef enum {
     AIRDROP_SENDER_FAILURE_RESPONSE_INVALID,
     AIRDROP_SENDER_FAILURE_SEND_FAILED,
     AIRDROP_SENDER_FAILURE_PROGRESS_CANCELLED,
+    AIRDROP_SENDER_FAILURE_CANCELLED,
 } airdrop_sender_failure_t;
 
 typedef struct {
@@ -61,6 +69,11 @@ typedef struct {
     char sender_id[13];
     unsigned ask_status;
     unsigned upload_status;
+    // True once the terminating zero chunk of /Upload was handed to the
+    // transport. If the response is then lost, the receiver may or may not
+    // have accepted the file; callers must treat that as an uncertain result
+    // instead of blindly resending the whole upload.
+    bool upload_complete_sent;
     airdrop_sender_failure_t failure;
     airdrop_sender_ask_response_t ask_response;
 } airdrop_sender_result_t;
