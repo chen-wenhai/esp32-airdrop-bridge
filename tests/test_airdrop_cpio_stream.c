@@ -114,10 +114,17 @@ int main(void)
     airdrop_cpio_stream_init(&stream, capture_sink, &capture, 999);
     CHECK(airdrop_cpio_stream_feed(&stream, archive, archive_length) == AIRDROP_UPLOAD_ERR_TOO_LARGE);
 
-    // Missing trailer is truncated, and corrupt magic is rejected.
+    // A trailer ending exactly at the input end (no trailing CPIO padding) is
+    // complete, while removing the trailer entry entirely is truncated.
     capture = (sink_capture_t){{0}, 0, 0, false};
     airdrop_cpio_stream_init(&stream, capture_sink, &capture, 1000);
     CHECK(airdrop_cpio_stream_feed(&stream, archive, archive_length - 16) == AIRDROP_UPLOAD_OK);
+    CHECK(airdrop_cpio_stream_finish(&stream) == AIRDROP_UPLOAD_OK);
+    capture = (sink_capture_t){{0}, 0, 0, false};
+    airdrop_cpio_stream_init(&stream, capture_sink, &capture, 1000);
+    CHECK(airdrop_cpio_stream_feed(&stream, archive,
+                                   archive_length - 16 - (76 + (int)sizeof("TRAILER!!!"))) ==
+          AIRDROP_UPLOAD_OK);
     CHECK(airdrop_cpio_stream_finish(&stream) == AIRDROP_UPLOAD_ERR_TRUNCATED);
     uint8_t bad[2048];
     build_archive(bad);

@@ -160,6 +160,35 @@ static bool name_equals(const uint8_t *name, size_t length, const char *literal)
     return length == literal_length && memcmp(name, literal, length) == 0;
 }
 
+// Regular-file names must fit the bounded name field and must not be able to
+// escape a save directory. A single leading "./" is accepted because Apple
+// ODC archives commonly spell ordinary entries as "./name"; after that prefix
+// the value must be a plain basename without separators, embedded NULs, "."
+// or "..".
+static bool odc_name_is_safe(const uint8_t *name, size_t length)
+{
+    if (name == NULL || length == 0 || length >= AIRDROP_UPLOAD_NAME_BYTES ||
+        memchr(name, '\0', length) != NULL) {
+        return false;
+    }
+    size_t offset = 0;
+    if (length >= 2 && name[0] == '.' && name[1] == '/') {
+        offset = 2;
+    }
+    const size_t base_length = length - offset;
+    if (base_length == 0 ||
+        (base_length == 1 && name[offset] == '.') ||
+        (base_length == 2 && name[offset] == '.' && name[offset + 1] == '.')) {
+        return false;
+    }
+    for (size_t i = offset; i < length; ++i) {
+        if (name[i] == '/' || name[i] == '\\') {
+            return false;
+        }
+    }
+    return true;
+}
+
 airdrop_upload_result_t airdrop_cpio_extract(const uint8_t *cpio, size_t cpio_len,
                                              airdrop_upload_file_t *files,
                                              size_t max_files, size_t *file_count)
@@ -213,15 +242,16 @@ airdrop_upload_result_t airdrop_cpio_extract(const uint8_t *cpio, size_t cpio_le
             name_equals(name_bytes, name_length, "..") || name_length == 0) {
             continue;
         }
+        if (!odc_name_is_safe(name_bytes, name_length)) {
+            return AIRDROP_UPLOAD_ERR_CORRUPT;
+        }
         if (*file_count >= max_files) {
             return AIRDROP_UPLOAD_ERR_TOO_LARGE;
         }
         airdrop_upload_file_t *file = &files[*file_count];
         memset(file, 0, sizeof(*file));
-        const size_t copied = name_length < sizeof(file->name) - 1
-                                  ? name_length : sizeof(file->name) - 1;
-        memcpy(file->name, name_bytes, copied);
-        file->name[copied] = '\0';
+        memcpy(file->name, name_bytes, name_length);
+        file->name[name_length] = '\0';
         file->data = data;
         file->size = filesize;
         ++(*file_count);
@@ -509,14 +539,12 @@ airdrop_upload_result_t airdrop_cpio_stream_feed(airdrop_cpio_stream_t *stream,
         } else if (stream->phase == CPIO_STREAM_NAME) {
             const size_t take = available < stream->name_remaining
                                     ? available : stream->name_remaining;
-            if (stream->name_used + 1 < sizeof(stream->name)) {
-                size_t room = sizeof(stream->name) - 1 - stream->name_used;
-                if (room > take) {
-                    room = take;
-                }
-                memcpy(stream->name + stream->name_used, data + offset, room);
-                stream->name_used += room;
+            if (stream->name_used + take > sizeof(stream->name)) {
+                stream->phase = CPIO_STREAM_ERROR;
+                return AIRDROP_UPLOAD_ERR_CORRUPT;
             }
+            memcpy(stream->name + stream->name_used, data + offset, take);
+            stream->name_used += take;
             stream->name_remaining -= take;
             stream->position += take;
             offset += take;
@@ -524,6 +552,10 @@ airdrop_upload_result_t airdrop_cpio_stream_feed(airdrop_cpio_stream_t *stream,
                 while (stream->name_used > 0 &&
                        stream->name[stream->name_used - 1] == '\0') {
                     --stream->name_used;
+                }
+                if (stream->name_used >= sizeof(stream->name)) {
+                    stream->phase = CPIO_STREAM_ERROR;
+                    return AIRDROP_UPLOAD_ERR_CORRUPT;
                 }
                 stream->name[stream->name_used] = '\0';
                 const size_t name_length = stream->name_used;
@@ -537,6 +569,10 @@ airdrop_upload_result_t airdrop_cpio_stream_feed(airdrop_cpio_stream_t *stream,
                     !(name_length == 2 && stream->name[0] == '.' &&
                       stream->name[1] == '.');
                 if (stream->regular) {
+                    if (!odc_name_is_safe((const uint8_t *)stream->name, name_length)) {
+                        stream->phase = CPIO_STREAM_ERROR;
+                        return AIRDROP_UPLOAD_ERR_CORRUPT;
+                    }
                     if (stream->file_count >= stream->max_files) {
                         stream->phase = CPIO_STREAM_ERROR;
                         return AIRDROP_UPLOAD_ERR_TOO_LARGE;
@@ -544,10 +580,8 @@ airdrop_upload_result_t airdrop_cpio_stream_feed(airdrop_cpio_stream_t *stream,
                     airdrop_upload_stream_file_t *file =
                         &stream->files[stream->file_count];
                     memset(file, 0, sizeof(*file));
-                    const size_t copied = name_length < sizeof(file->name) - 1
-                                              ? name_length : sizeof(file->name) - 1;
-                    memcpy(file->name, stream->name, copied);
-                    file->name[copied] = '\0';
+                    memcpy(file->name, stream->name, name_length);
+                    file->name[name_length] = '\0';
                     file->size = (size_t)stream->filesize;
                     ++stream->file_count;
                 }
@@ -600,7 +634,9 @@ airdrop_upload_result_t airdrop_cpio_stream_finish(const airdrop_cpio_stream_t *
     if (!stream) {
         return AIRDROP_UPLOAD_ERR_CORRUPT;
     }
-    if (stream->phase == CPIO_STREAM_DONE) {
+    if (stream->phase == CPIO_STREAM_DONE ||
+        (stream->phase == CPIO_STREAM_DATA && stream->data_remaining == 0 &&
+         stream->trailer)) {
         return AIRDROP_UPLOAD_OK;
     }
     return stream->phase == CPIO_STREAM_ERROR

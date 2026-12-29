@@ -1,5 +1,14 @@
 # 变更记录
 
+## 2026-12-29 · R12-4：CPIO 多文件/Unicode/路径安全测试，修复 trailer 末尾与长名截断
+
+- **新增 CPIO 测试**：新增 `tests/test_airdrop_cpio.c` 与 CTest `airdrop_cpio`：整缓冲与增量双路径覆盖 `.` 目录、普通文件、AppleDouble sidecar、UTF-8 中文文件名、0 字节空文件、前导 `./` 文件名、多文件；整缓冲 5 文件（max_files=4 触发 TOO_LARGE / max_files=8 成功）、流式 4 文件且溢出第 5 个报 TOO_LARGE、缺 trailer/截断数据/缺最后一个数据字节、1 字节到多字节分片、capture sink 数据顺序与字节一致性。
+- **名称安全加固（核心 CPIO 解析层）**：`airdrop_cpio_extract()` 与 `airdrop_cpio_stream_feed()` 共享 `odc_name_is_safe()`：普通文件名必须 ≤63 字节（`AIRDROP_UPLOAD_NAME_BYTES-1`）且不再静默截断（64 字节名返回 `AIRDROP_UPLOAD_ERR_CORRUPT`）；拒绝绝对路径、`/`、`\`、嵌入 NUL、`./` 后的空 basename、`./.`/`./..`，允许 Apple/现有归档使用的单个前导 `./`；`airdrop_cpio_extract` 不再截断复制文件名，文件名数组严格 NUL 结尾。
+- **Trailer 边界修复**：`airdrop_cpio_stream_finish()` 在 `phase==CPIO_STREAM_DATA`、`data_remaining==0` 且当前为 trailer 时返回 OK，修复 R12-3 发现的“`TRAILER!!!` 紧贴输入末尾且无 CPIO padding 时误报 TRUNCATED”；现有 `test_airdrop_cpio_stream.c` 相应更新为：去掉 16 B padding 应完成，真正去掉 trailer 条目才 `TRUNCATED`。
+- **其他测试**：畸形/截断头（magic/mode/namesize/filesize/短头）、NUL/零参数、流式 null/空 feed、trailer 带声明数据的非 sink 消费、重复 init/错误粘滞等；原有 27 项全部保持通过（`test_airdrop_cpio_stream` 断言已按修正后的 trailer 语义更新）。
+- **验证**：主机 CTest **28/28** 通过（新增 `airdrop_cpio`；MinGW GCC 8.1.0，临时目录构建）；ESP-IDF v6.1.1 按 duplex overlay 链完整构建成功，产物 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,250,176 B / sha256 `184FD773049EC231CDF2DB733BD3BEDD0BF966DB788A50A1304C1480C2945C64`**，`airdrop_upload.c` 无编译告警。构建目录已清理；**本轮未烧录、未做真实 iPhone 设备测试**，实机回归需重点确认前导 `./` 文件名、空文件与 trailer 无 padding 的真实归档。
+- **边界说明**：空文件在 `airdrop_cpio_stream` 会计入 `files[]` 与 `file_count` 但不会触发数据 sink 回调（0 字节无数据回调）；`airdrop_forward.c` 的上层 relay 仍拒绝 declared_size==0，空文件完整产品转发归 R14；CPIO 未做重复文件名去重/拒绝（仍允许重复条目并分别计数），待 R14 多文件会话语义决定。
+
 ## 2026-12-29 · R12-3：DVZip 多 Record、Record 粒度与截断/终止边界测试
 
 - **新增独立 DVZip CTest**：新增 `tests/test_airdrop_dvzip.c` 并注册 CTest `airdrop_dvzip`（编译 `airdrop_upload.c`、`airdrop_dvzip_stream.c`，主机 zlib 路径仍用 puff，真实 tinfl 仍为 target-only）。
