@@ -1,5 +1,19 @@
 # 变更记录
 
+## 2026-12-29 · 真机验证与修复：iPhone 多文件 CPIO 包装目录、R15/R16 真机结果
+
+- **真机发现（R14 多文件阻塞 Bug）**：iPhone 一次发送 3 张图片时，真实 CPIO 归档在 `.` 之后先有包装目录 `./NSIRD_隔空投送_J1xmEH/`，常规文件名为 `./NSIRD_隔空投送_J1xmEH/IMG_2602.JPG`。R12-4 的 `odc_name_is_safe()` 拒绝任何含 `/` 的常规文件名，导致 `/Upload` 首个 HTTP body chunk（wire 2048、decoded body 2041 B）在 dvzip/CPIO 流式 feed 返回 `corrupt`，尚未发布任何文件元数据，页面因此无确认弹窗、300 s 后超时 `aborted`。诊断用 `CONFIG_BRIDGE_AIRDROP_UPLOAD_BODY_DIAGNOSTICS=y` 抓取失败输入并离线解出：DVZip block0 `00 00 00 8e`（zlib 142 B）→ CPIO 目录项 + 上述嵌套文件路径。
+- **`2f2e5fb`（安全嵌套相对路径修复）**：`airdrop_upload.c` 新增 `odc_relative_path_is_safe()`：允许可选单个 `./` 前缀与安全多级相对路径（兼容 iPhone 多文件包装目录），但仍拒绝绝对路径、反斜杠、嵌入 NUL、空段、`.`/`..` 段、尾随 `/`、长度 ≥64 的名称；新增 `airdrop_upload_safe_basename()` 供 forward/storage 校验并取最后路径分量作为 Windows 交付文件名（`IMG_2602.JPG`），保持不信任路径穿越。`airdrop_forward.c`/`airdrop_storage.c` 改用共享 helper。更新/新增测试：`test_airdrop_cpio.c` 增加真实包装目录 CPIO 提取/流式测试、basename 安全矩阵并调整旧 `dir/file.txt` 拒绝预期；`test_airdrop_forward.c` 多文件 mock 改为 `./NSIRD_test/...` 嵌套形态，端到端验证 4 主文件（含空文件/UTF-8/重复名）+ AppleDouble + 目录包装。主机 CTest **35/35** 通过；无新增固件告警。
+- **`2687672`（可选流式失败 hex 诊断）**：`serve_upload_forward.inc` 在 `CONFIG_BRIDGE_AIRDROP_UPLOAD_BODY_DIAGNOSTICS=y` 时，对 feed 失败的那一片 body 输出最多 2048 B 的分行 hex（每次失败一次，默认产品构建不编译）；用于本次定位。诊断构建临时启用并已由默认关闭的生产候选覆盖。
+- **真机验证结果（当前 COM4 固件 `1,276,048 B / sha256 675D824A19A432B3CE054905F15B9DF46A76A79A9FD2ED7F8C54CE440DD0618C`，已烧录 + esptool Hash verified；分支未 push）**：
+  - 启动正常：USB CDC-NCM `http://192.168.73.1/`、8 MB PSRAM、Receiver port 8770、Sender max 4 MiB，无 panic；日志在本地 `logs/r16_fix_flash.log`、`logs/r16_fix_reboot.log`。
+  - **R15/R16 取消 + BLE 提前释放**：连续 **20/20** 次 64 KiB 暂存→启动（无 iPhone 停在 discovering）→`POST /api/airdrop-send/cancel`→轮询 `cancelled` 全部成功（max cycle 765 ms）；日志 `AirDrop BLE wake started` 20 次、`AirDrop BLE cleanup stop=0 deinit=ESP_OK` 20 次、`SENDER-CANCEL cleaned socket/tls/staged_psram` 20 次；循环结束后空闲堆回到 8,359,348 B（轮前 8,359,228 B），无持续泄漏/panic。真机证明 BLE 提前停止无需等 20 s 且可重复初始化。
+  - **Windows→iPhone 正常发送**：`r16_send_test.png` 12,420 B 与 `r16_send_164k.png` 150,970 B 两次均 `SENDER-RESULT ok=1 ask=200 upload=200`；均观察到 `SENDER-BLE stop after_peer=1 result=ESP_OK` 与 `AirDrop BLE cleanup stop=0 deinit=ESP_OK`。用户确认 iPhone 收到文件（未重算保存文件 SHA-256）。R16 单样本：150,970 B Upload wall 55,644 ms ≈ **2.65 KiB/s**，payload BEGIN→SENT 47,083 ms ≈ **3.13 KiB/s**；12,420 B 的 BEGIN→SENT 34 ms 是 TLS/socket 缓冲吸收，不能作为空口吞吐。尚无 5 次重复对照，不能声称性能提升。
+  - **iPhone→Windows 单文件**：`IMG_2604.JPG` 1,016,681 B 完成，`files[0].state=complete`、`received=delivered=1,016,681`、`upload_active=false`（未取得保存文件 SHA-256）。
+  - **iPhone→Windows 多文件（3 张图片）**：修复后首个文件 `IMG_2602.JPG` 953,924 B 正确发布并弹出页面确认（证明嵌套路径修复生效），页面确认后传输到 **153,154 B** 时 relay `buffered=0`、`received=delivered=153,154`、consumer 仍连接，随后 AWDL/iPhone 停止发送，300 s 超时 `aborted`。后续重试出现 iPhone 找不到目标/等待中；日志显示 224 s 左右 AWDL 握手 3 s 抢占、一次握手失败、第四次连接返回 Discover 200 后 iPhone 仍未发 `/Ask`/`/Upload`；复位后 `AWDL-ECHO-TX/AWDL-ADVERT-TX` 恢复但仍有 Discover 后无 Ask 的握手不稳定。完整 3 文件接收、逐文件连续确认尚未成功，属于 AWDL/iPhone 链路稳定性遗留（非 relay/CPIO 解析）；未盲目修改 AWDL 参数。
+- **验证/清理**：MinGW CTest 35/35；MSVC 14.44 ASan（除既有 `awdl_link` C4701）34/34；ESP-IDF v6.1.1 构建通过（`675D824A…0618C`）。日志/固件备份在本地 `logs/`（ignored），构建目录与临时测试目录已清理；源代码/二进制均未 push。
+- **未解决/边界**：完整 iPhone 多文件 3 文件端到端仍被 AWDL 链路在约 153 KB 停止发送与后续握手不稳定阻断；R15 拒绝/不确定状态与实际上传中取消未真机验证；R16 吞吐仅单样本未做 5 次统计对照；中文/长文件名保存、20 次混合连续发送与 10 分钟长期稳定性待验证；`awdl_link` C4701 与 UBSan 仍为既有环境问题。
+
 ## 2026-12-29 · R16：性能优化（Sender 写入合并、BLE 提前释放与纯 Upload 测量）
 
 - **审计结论**：现有实机证据显示接收约 36–37 KiB/s（AWDL 突发），旧 Sender 约 2.5 KiB/s；TCP_NODELAY 已在 Sender `connect_tcp()` 设置并检查，Receiver 连接路径也已设置；TCP 窗口 65535/32768 与 64/64 实验（更慢，约 78.8 s）已有结论；TCP ACK 快路径、`tx_drain_task`、BATCH/SPLIT_FLIGHT/SAME_WINDOW_POST_FLIGHT、PLL/hybrid cadence、mDNS 即时/合并等均经历多轮实机 A/B 或阴性回退。R16 规格禁止在协议正确性未验证时盲调 TCP_WND/TCP_SND_BUF/TCP_NODELAY/AWDL 参数，因此本轮不修改这些稳定基线，只做证据支持且可主机/构建验证的写入与资源优化，并新增测量工具。

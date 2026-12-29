@@ -73,8 +73,8 @@ py tools\analyze_sender_perf.py --verbose logs\r16_sender_perf_*.log
 
 - 主机 MinGW CTest **35/35** 通过（含 Sender session Send 次数 10→6、stream mock 解码字节不变、R15 取消/结果分类、R14/R12 回归）。
 - `tools/analyze_sender_perf.py` 用合成日志验证：预期 payload 50 KiB/s、wall 40 KiB/s、失败统计正确。
-- ESP-IDF v6.1.1 完整构建通过（duplex overlay 链）：`s3_bridge_usb_ncm.bin` **1,276,048 B / sha256 `5CD0F90865DF3B75E5ECB7F89D72BB912BDB38DD6AC6E7B193E4F44EED347AB0`**；修改文件无新增告警（仅既有 AWDL 3 条 unused 告警）。构建日志与目录已清理。
-- **未烧录、未做真实 iPhone 互操作/吞吐/功耗测量**。主机 mock 只证明写入调用次数与线上字节/解析正确，不证明真机速度提升。
+- ESP-IDF v6.1.1 完整构建通过（duplex overlay 链）：**当前烧录候选**（R14 包装目录路径修复后、诊断默认关闭）`s3_bridge_usb_ncm.bin` **1,276,048 B / sha256 `675D824A19A432B3CE054905F15B9DF46A76A79A9FD2ED7F8C54CE440DD0618C`**；R14 修复前同尺寸构建 hash `5CD0F908…7AB0` 已被覆盖。修改文件无新增告警（仅既有 AWDL 3 条 unused 告警）。构建日志与目录已清理。
+- 本节写作时为未烧录；后续真机验证见 §6.1。主机 mock 只证明写入调用次数与线上字节/解析正确，不证明真机速度提升。
 
 ## 6. 真机性能验证计划（合入/烧录后）
 
@@ -86,6 +86,15 @@ py tools\analyze_sender_perf.py --verbose logs\r16_sender_perf_*.log
 4. **失败/取消/不确定**：R15 的取消、拒绝、Upload 响应丢失路径回归；确保 BLE stop 不阻碍下一次发送的 `ble_airdrop_start()` 重新初始化。
 5. **连续 20 次 / 10 分钟**：成功/失败/取消混合后无任务残留、无堆下降趋势；若某次取消后立即重发，确认 NimBLE teardown/start 周期没有竞态失败。
 6. **不声称**：在本轮未烧录测量前，不得把 10→6 写调用或 BLE 提前释放写成“吞吐已提升 X%”或“已验证功耗改善”。
+
+## 6.1 真机验证记录（2026-12-29，当前板上候选 `675D824A…0618C`）
+
+- **烧录/启动**：通过 COM4 烧录，esptool `Hash of data verified`；启动日志显示 USB NCM `192.168.73.1`、8 MB PSRAM、AWDL Receiver 端口 8770、Sender max 4 MiB，无 panic。日志保存在本地 `logs/r16_fix_flash.log`、`logs/r16_fix_reboot.log`。
+- **R15/R16 取消与 BLE 提前释放（真机，20/20）**：通过 Web API 对 64 KiB 测试文件执行 20 次「暂存→启动（无 iPhone，停在 discovering）→POST cancel→轮询到 cancelled」全部成功（max cycle 765 ms）。日志统计 `AirDrop BLE wake started` 20 次、`AirDrop BLE cleanup stop=0 deinit=ESP_OK` 20 次、`SENDER-CANCEL cleaned socket/tls/staged_psram` 20 次；循环期间临时堆随任务/BLE 波动，结束后空闲堆 **8,359,348 B**（轮前 8,359,228 B），无持续泄漏/panic。证明 `ble_airdrop_stop()` 提前释放与重复初始化在目标板上工作，未等待 20 s 自然到期。
+- **Windows→iPhone 正常发送（真机，2/2）**：`r16_send_test.png` 12,420 B 与 `r16_send_164k.png` 150,970 B 均 `SENDER-RESULT ok=1 ask=200 upload=200 failure=0`；两次选定目标后均出现 `SENDER-BLE stop after_peer=1 result=ESP_OK` 与 `AirDrop BLE cleanup stop=0 deinit=ESP_OK`（远早于 20 s）。iPhone 端用户确认收到文件；未重新核对保存文件 SHA-256。
+- **R16 单样本吞吐**：150,970 B：`SENDER-UPLOAD-BEGIN→SENT` 47,083 ms ≈ **3.13 KiB/s**；`BEGIN→RESULT` 55,644 ms ≈ **2.65 KiB/s**。12,420 B 小文件：`BEGIN→SENT` 仅 34 ms（文件可被 TLS/lwIP 发送缓冲快速吸收，不能代表空口时间），`BEGIN→RESULT` 8,349 ms ≈ 1.45 KiB/s。**只有单样本**，不足以与旧基线（164,684 B ≈65.4 s ≈2.5 KiB/s）做统计对照；不能声称吞吐提升。
+- **iPhone→Windows 单文件接收**：`IMG_2604.JPG` 1,016,681 B（原单文件路径）经页面确认后状态达到 `files[0].state=complete`、`received=delivered=1,016,681`、`upload_active=false`；未取得该轮保存文件 SHA-256。
+- **iPhone→Windows 多文件（3 张图片，部分成功/仍失败）**：修复前真实归档 `./NSIRD_隔空投送_J1xmEH/IMG_2602.JPG` 被旧路径规则拒绝（第一个 body chunk 2041 B 即 `corrupt`，无确认）；修复后首个文件 `IMG_2602.JPG` 953,924 B 正确出现在页面确认弹窗并开始下载。但传输到 **153,154 B** 时 relay `buffered=0`、`received=delivered=153,154`、HTTP consumer 仍连接，之后 AWDL/iPhone 停止发送，300 s Upload 超时转 `aborted`。后续重试出现 iPhone 找不到目标/等待中：日志显示 AWDL 握手 3 s 抢占/一次握手失败，第四次连接返回 Discover 200 后 iPhone 未发送 Ask/Upload；复位后 echo/advert TX 恢复，仍有 Discover 后无 Ask 的情况。该问题不属于 HTTP chunk/CPIO 解析修复范围，AWDL/iPhone 链路稳定性仍在调查，尚未完成完整 3 文件端到端验收。
 
 ## 7. 回退与风险
 
