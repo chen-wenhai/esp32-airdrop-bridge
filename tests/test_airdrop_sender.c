@@ -1,4 +1,5 @@
 #include "airdrop_sender.h"
+#include "airdrop_bplist.h"
 #include "airdrop_upload.h"
 
 #include <stdio.h>
@@ -363,6 +364,48 @@ static void test_ask_response_parse(void)
     CHECK(!airdrop_sender_parse_ask_response(NULL, 0, &response));
 }
 
+static void test_ask_response_utf16_strings(void)
+{
+    static const char computer_name[] = "\xE6\xB5\x8B\xE8\xAF\x95\xF0\x9F\x93\x84";
+    static const char session_id[] = "\xE4\xBC\x9A\xE8\xAF\x9D-123";
+    static const char pseudonym[] = "\xE5\x81\x87\xE5\x90\x8D\xE7\xA7\xB0-\xF0\x9F\x94\x91";
+    static const char push_token[] = "\xE6\x8E\xA8\xE9\x80\x81-token-\xE4\xB8\xAD";
+    static uint8_t plist[2048];
+    airdrop_bplist_writer_t writer;
+    airdrop_bplist_writer_init(&writer, plist, sizeof(plist));
+    const airdrop_bplist_ref_t k_name =
+        airdrop_bplist_writer_add_string(&writer, "ReceiverComputerName");
+    const airdrop_bplist_ref_t v_name =
+        airdrop_bplist_writer_add_string(&writer, computer_name);
+    const airdrop_bplist_ref_t k_session =
+        airdrop_bplist_writer_add_string(&writer, "IDSSessionID");
+    const airdrop_bplist_ref_t v_session =
+        airdrop_bplist_writer_add_string(&writer, session_id);
+    const airdrop_bplist_ref_t k_pseudonym =
+        airdrop_bplist_writer_add_string(&writer, "ReceiverPseudonym");
+    const airdrop_bplist_ref_t v_pseudonym =
+        airdrop_bplist_writer_add_string(&writer, pseudonym);
+    const airdrop_bplist_ref_t k_token =
+        airdrop_bplist_writer_add_string(&writer, "ReceiverPushToken");
+    const airdrop_bplist_ref_t v_token =
+        airdrop_bplist_writer_add_string(&writer, push_token);
+    const airdrop_bplist_ref_t keys[4] = {k_name, k_session, k_pseudonym, k_token};
+    const airdrop_bplist_ref_t values[4] = {v_name, v_session, v_pseudonym, v_token};
+    const airdrop_bplist_ref_t root =
+        airdrop_bplist_writer_add_dict(&writer, keys, values, 4);
+    const size_t length = airdrop_bplist_writer_finish(&writer, root);
+    CHECK(length > 100 && length < sizeof(plist));
+    airdrop_sender_ask_response_t response;
+    CHECK(airdrop_sender_parse_ask_response(plist, length, &response));
+    CHECK(strcmp(response.receiver_computer_name, computer_name) == 0);
+    CHECK(strcmp(response.ids_session_id, session_id) == 0);
+    CHECK(strcmp(response.receiver_pseudonym, pseudonym) == 0);
+    CHECK(strcmp(response.receiver_push_token, push_token) == 0);
+    CHECK(response.has_receiver_pseudonym && response.has_receiver_push_token);
+    // Truncated UTF-16 payload is still rejected.
+    CHECK(!airdrop_sender_parse_ask_response(plist, length - 1, &response));
+}
+
 static uint64_t read_be64_local(const uint8_t *data)
 {
     uint64_t value = 0;
@@ -553,6 +596,7 @@ int main(void)
     test_framing_and_status();
     test_state_machine();
     test_ask_response_parse();
+    test_ask_response_utf16_strings();
     test_ask_response_malformed();
     test_cpio_build();
     if (failures != 0) {

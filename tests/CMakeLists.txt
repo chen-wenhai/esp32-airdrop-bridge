@@ -178,6 +178,7 @@ add_executable(test_fuzz_smoke test_fuzz_smoke.c
                "${airdrop_protocol_dir}/airdrop_upload.c"
                "${airdrop_protocol_dir}/airdrop_dvzip_stream.c"
                "${airdrop_protocol_dir}/airdrop_sender.c"
+               "${airdrop_protocol_dir}/airdrop_bplist.c"
                third_party/puff.c)
 target_include_directories(test_fuzz_smoke PRIVATE
                            "${airdrop_protocol_dir}/include" third_party
@@ -196,6 +197,7 @@ add_test(NAME fuzz_smoke COMMAND test_fuzz_smoke)
 
 add_executable(test_airdrop_sender test_airdrop_sender.c
                "${airdrop_protocol_dir}/airdrop_sender.c"
+               "${airdrop_protocol_dir}/airdrop_bplist.c"
                "${airdrop_protocol_dir}/airdrop_upload.c")
 target_include_directories(test_airdrop_sender PRIVATE
                            "${airdrop_protocol_dir}/include")
@@ -225,6 +227,7 @@ set_tests_properties(sender_ask_plist_matrix PROPERTIES DEPENDS airdrop_sender)
 add_executable(test_airdrop_sender_session test_airdrop_sender_session.c
                "${airdrop_protocol_dir}/airdrop_sender_session.c"
                "${airdrop_protocol_dir}/airdrop_sender.c"
+               "${airdrop_protocol_dir}/airdrop_bplist.c"
                "${airdrop_protocol_dir}/airdrop_http.c")
 target_include_directories(test_airdrop_sender_session PRIVATE
                            "${airdrop_protocol_dir}/include"
@@ -242,6 +245,7 @@ add_test(NAME airdrop_sender_session COMMAND test_airdrop_sender_session)
 add_executable(test_airdrop_sender_stream test_airdrop_sender_stream.c
                "${airdrop_protocol_dir}/airdrop_sender_session.c"
                "${airdrop_protocol_dir}/airdrop_sender.c"
+               "${airdrop_protocol_dir}/airdrop_bplist.c"
                "${airdrop_protocol_dir}/airdrop_http.c")
 target_include_directories(test_airdrop_sender_stream PRIVATE
                            "${airdrop_protocol_dir}/include"
@@ -382,6 +386,25 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_airdrop_forward PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
 add_test(NAME airdrop_forward COMMAND test_airdrop_forward)
+
+add_executable(test_airdrop_bplist test_airdrop_bplist.c
+               "${airdrop_protocol_dir}/airdrop_bplist.c")
+target_include_directories(test_airdrop_bplist PRIVATE
+                           "${airdrop_protocol_dir}/include")
+set_target_properties(test_airdrop_bplist PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_airdrop_bplist PRIVATE /W4 /WX)
+    target_compile_definitions(test_airdrop_bplist PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_airdrop_bplist PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME airdrop_bplist COMMAND test_airdrop_bplist
+         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME bplist_generic_sample
+         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_bplist_matrix.py"
+                 "${CMAKE_CURRENT_BINARY_DIR}")
+set_tests_properties(bplist_generic_sample PROPERTIES DEPENDS airdrop_bplist)
 
 add_executable(test_airdrop_download test_airdrop_download.c
                "${airdrop_protocol_dir}/airdrop_download.c")

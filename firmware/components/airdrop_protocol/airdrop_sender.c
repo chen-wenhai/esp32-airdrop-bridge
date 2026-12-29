@@ -1,9 +1,9 @@
 #include "airdrop_sender.h"
 
+#include "airdrop_bplist.h"
+
 #include <stdio.h>
 #include <string.h>
-
-#define PLIST_MAX_OBJECTS 128U
 
 static bool utf8_decode_one(const uint8_t *input, size_t available, uint32_t *codepoint,
                             size_t *consumed)
@@ -111,264 +111,6 @@ void airdrop_sender_sanitize_file_name(const char *input, char *output, size_t c
     output[length] = '\0';
 }
 
-typedef struct {
-    uint8_t *output;
-    size_t capacity;
-    size_t length;
-    size_t offsets[PLIST_MAX_OBJECTS];
-    size_t count;
-    bool failed;
-} plist_writer_t;
-
-static void pw_bytes(plist_writer_t *w, const void *bytes, size_t length)
-{
-    if (w->failed) {
-        return;
-    }
-    if (length > w->capacity - w->length) {
-        w->failed = true;
-        return;
-    }
-    memcpy(w->output + w->length, bytes, length);
-    w->length += length;
-}
-
-static void pw_byte(plist_writer_t *w, uint8_t value)
-{
-    pw_bytes(w, &value, 1);
-}
-
-static size_t pw_mark(plist_writer_t *w)
-{
-    if (w->failed || w->count >= PLIST_MAX_OBJECTS) {
-        w->failed = true;
-        return 0;
-    }
-    const size_t index = w->count++;
-    w->offsets[index] = w->length;
-    return index;
-}
-
-static void pw_ascii_body(plist_writer_t *w, const char *text)
-{
-    const size_t length = strlen(text);
-    if (length < 15) {
-        pw_byte(w, (uint8_t)(0x50U | length));
-    } else if (length < 256) {
-        pw_byte(w, 0x5f);
-        pw_byte(w, 0x10);
-        pw_byte(w, (uint8_t)length);
-    } else if (length <= 0xFFFFU) {
-        pw_byte(w, 0x5f);
-        pw_byte(w, 0x11);
-        pw_byte(w, (uint8_t)(length >> 8));
-        pw_byte(w, (uint8_t)length);
-    } else {
-        w->failed = true;
-        return;
-    }
-    pw_bytes(w, text, length);
-}
-
-static size_t pw_ascii(plist_writer_t *w, const char *text)
-{
-    const size_t index = pw_mark(w);
-    pw_ascii_body(w, text);
-    return index;
-}
-
-// Writes a binary-plist string. Pure ASCII keeps the compact ASCII marker;
-// valid non-ASCII UTF-8 is converted to the UTF-16BE form (marker 0x6) that
-// Apple's binary plist readers expect for localized file names.
-static size_t pw_text(plist_writer_t *w, const char *text)
-{
-    const size_t index = pw_mark(w);
-    const size_t length = strlen(text);
-    bool ascii = true;
-    for (size_t i = 0; i < length; ++i) {
-        if ((unsigned char)text[i] >= 0x80U) {
-            ascii = false;
-            break;
-        }
-    }
-    if (ascii) {
-        pw_ascii_body(w, text);
-        return index;
-    }
-    size_t units = 0;
-    for (size_t position = 0; position < length;) {
-        uint32_t codepoint = 0;
-        size_t consumed = 0;
-        if (!utf8_decode_one((const uint8_t *)text + position, length - position, &codepoint,
-                             &consumed)) {
-            w->failed = true;
-            return index;
-        }
-        units += codepoint >= 0x10000U ? 2U : 1U;
-        position += consumed;
-    }
-    if (units < 15) {
-        pw_byte(w, (uint8_t)(0x60U | units));
-    } else if (units < 256) {
-        pw_byte(w, 0x6f);
-        pw_byte(w, 0x10);
-        pw_byte(w, (uint8_t)units);
-    } else if (units <= 0xFFFFU) {
-        pw_byte(w, 0x6f);
-        pw_byte(w, 0x11);
-        pw_byte(w, (uint8_t)(units >> 8));
-        pw_byte(w, (uint8_t)units);
-    } else {
-        w->failed = true;
-        return index;
-    }
-    for (size_t position = 0; position < length;) {
-        uint32_t codepoint = 0;
-        size_t consumed = 0;
-        (void)utf8_decode_one((const uint8_t *)text + position, length - position, &codepoint,
-                              &consumed);
-        if (codepoint < 0x10000U) {
-            pw_byte(w, (uint8_t)(codepoint >> 8));
-            pw_byte(w, (uint8_t)codepoint);
-        } else {
-            const uint32_t surrogate = codepoint - 0x10000U;
-            const uint16_t high = (uint16_t)(0xD800U + (surrogate >> 10));
-            const uint16_t low = (uint16_t)(0xDC00U + (surrogate & 0x3FFU));
-            pw_byte(w, (uint8_t)(high >> 8));
-            pw_byte(w, (uint8_t)high);
-            pw_byte(w, (uint8_t)(low >> 8));
-            pw_byte(w, (uint8_t)low);
-        }
-        position += consumed;
-    }
-    return index;
-}
-
-static size_t pw_uint(plist_writer_t *w, uint64_t value)
-{
-    const size_t index = pw_mark(w);
-    if (value <= UINT8_MAX) {
-        pw_byte(w, 0x10);
-        pw_byte(w, (uint8_t)value);
-    } else if (value <= UINT16_MAX) {
-        pw_byte(w, 0x11);
-        pw_byte(w, (uint8_t)(value >> 8));
-        pw_byte(w, (uint8_t)value);
-    } else if (value <= UINT32_MAX) {
-        pw_byte(w, 0x12);
-        pw_byte(w, (uint8_t)(value >> 24));
-        pw_byte(w, (uint8_t)(value >> 16));
-        pw_byte(w, (uint8_t)(value >> 8));
-        pw_byte(w, (uint8_t)value);
-    } else {
-        pw_byte(w, 0x13);
-        for (int shift = 56; shift >= 0; shift -= 8) {
-            pw_byte(w, (uint8_t)(value >> shift));
-        }
-    }
-    return index;
-}
-
-static size_t pw_bool(plist_writer_t *w, bool value)
-{
-    const size_t index = pw_mark(w);
-    pw_byte(w, value ? 0x09 : 0x08);
-    return index;
-}
-
-static size_t pw_array(plist_writer_t *w, const size_t *items, size_t count)
-{
-    const size_t index = pw_mark(w);
-    if (count >= 15) {
-        w->failed = true;
-        return index;
-    }
-    pw_byte(w, (uint8_t)(0xa0U | count));
-    for (size_t i = 0; i < count; ++i) {
-        if (items[i] >= 256) {
-            w->failed = true;
-            return index;
-        }
-        pw_byte(w, (uint8_t)items[i]);
-    }
-    return index;
-}
-
-static size_t pw_dict(plist_writer_t *w, const size_t *keys, const size_t *values, size_t count)
-{
-    const size_t index = pw_mark(w);
-    if (count >= 15) {
-        w->failed = true;
-        return index;
-    }
-    pw_byte(w, (uint8_t)(0xd0U | count));
-    for (size_t i = 0; i < count; ++i) {
-        if (keys[i] >= 256) {
-            w->failed = true;
-            return index;
-        }
-        pw_byte(w, (uint8_t)keys[i]);
-    }
-    for (size_t i = 0; i < count; ++i) {
-        if (values[i] >= 256) {
-            w->failed = true;
-            return index;
-        }
-        pw_byte(w, (uint8_t)values[i]);
-    }
-    return index;
-}
-
-static size_t pw_empty_dict(plist_writer_t *w)
-{
-    const size_t index = pw_mark(w);
-    pw_byte(w, 0xd0);
-    return index;
-}
-
-static void pw_put_be(plist_writer_t *w, uint64_t value, size_t bytes)
-{
-    for (size_t i = 0; i < bytes; ++i) {
-        pw_byte(w, (uint8_t)(value >> ((bytes - 1 - i) * 8)));
-    }
-}
-
-static size_t pw_finalize(plist_writer_t *w, size_t top_object)
-{
-    if (w->failed || w->count == 0 || w->count > 255) {
-        return 0;
-    }
-    const size_t offset_table = w->length;
-    const size_t offset_size = offset_table <= 0xffU ? 1U : 2U;
-    for (size_t i = 0; i < w->count; ++i) {
-        pw_put_be(w, w->offsets[i], offset_size);
-    }
-    const size_t trailer_start = w->length;
-    static const uint8_t zeros[6] = {0};
-    pw_bytes(w, zeros, sizeof(zeros));
-    pw_byte(w, (uint8_t)offset_size);
-    pw_byte(w, 1);  // object reference size
-    pw_put_be(w, w->count, 8);
-    pw_put_be(w, top_object, 8);
-    pw_put_be(w, offset_table, 8);
-    if (w->failed || w->length - trailer_start != 32) {
-        return 0;
-    }
-    return w->length;
-}
-
-static void pw_init(plist_writer_t *w, uint8_t *output, size_t capacity)
-{
-    memset(w, 0, sizeof(*w));
-    w->output = output;
-    w->capacity = capacity;
-    if (!output || capacity < 8) {
-        w->failed = true;
-        return;
-    }
-    pw_bytes(w, "bplist00", 8);
-}
-
 void airdrop_sender_format_transfer_id(char output[37], const uint8_t random_bytes[16])
 {
     uint8_t uuid[16];
@@ -417,52 +159,77 @@ size_t airdrop_sender_build_ask_body(uint8_t *output, size_t capacity,
     if (bom_length <= 0 || (size_t)bom_length >= sizeof(bom_path)) {
         return 0;
     }
-    plist_writer_t w;
-    pw_init(&w, output, capacity);
+    airdrop_bplist_writer_t w;
+    airdrop_bplist_writer_init(&w, output, capacity);
 
-    const size_t key_bundle = pw_ascii(&w, "BundleID");
-    const size_t val_bundle = pw_ascii(&w, "com.apple.finder");
-    const size_t key_convert = pw_ascii(&w, "ConvertMediaFormats");
-    const size_t val_false = pw_bool(&w, false);
-    const size_t key_files = pw_ascii(&w, "Files");
-    const size_t key_bom_path = pw_ascii(&w, "FileBomPath");
-    const size_t key_is_dir = pw_ascii(&w, "FileIsDirectory");
-    const size_t key_name = pw_ascii(&w, "FileName");
-    const size_t key_size = pw_ascii(&w, "FileSize");
-    const size_t key_type = pw_ascii(&w, "FileType");
-    const size_t key_sender_name = pw_ascii(&w, "SenderComputerName");
-    const size_t key_sender_id = pw_ascii(&w, "SenderID");
-    const size_t key_sender_model = pw_ascii(&w, "SenderModelName");
-    const size_t key_transfer_id = pw_ascii(&w, "TransferID");
-    const size_t key_transfer_type = pw_ascii(&w, "TransferType");
-    const size_t key_id = pw_ascii(&w, "id");
-    const size_t key_files_inner = pw_ascii(&w, "files");
+    const airdrop_bplist_ref_t key_bundle = airdrop_bplist_writer_add_string(&w, "BundleID");
+    const airdrop_bplist_ref_t val_bundle =
+        airdrop_bplist_writer_add_string(&w, "com.apple.finder");
+    const airdrop_bplist_ref_t key_convert =
+        airdrop_bplist_writer_add_string(&w, "ConvertMediaFormats");
+    const airdrop_bplist_ref_t val_false = airdrop_bplist_writer_add_bool(&w, false);
+    const airdrop_bplist_ref_t key_files = airdrop_bplist_writer_add_string(&w, "Files");
+    const airdrop_bplist_ref_t key_bom_path =
+        airdrop_bplist_writer_add_string(&w, "FileBomPath");
+    const airdrop_bplist_ref_t key_is_dir =
+        airdrop_bplist_writer_add_string(&w, "FileIsDirectory");
+    const airdrop_bplist_ref_t key_name = airdrop_bplist_writer_add_string(&w, "FileName");
+    const airdrop_bplist_ref_t key_size = airdrop_bplist_writer_add_string(&w, "FileSize");
+    const airdrop_bplist_ref_t key_type = airdrop_bplist_writer_add_string(&w, "FileType");
+    const airdrop_bplist_ref_t key_sender_name =
+        airdrop_bplist_writer_add_string(&w, "SenderComputerName");
+    const airdrop_bplist_ref_t key_sender_id =
+        airdrop_bplist_writer_add_string(&w, "SenderID");
+    const airdrop_bplist_ref_t key_sender_model =
+        airdrop_bplist_writer_add_string(&w, "SenderModelName");
+    const airdrop_bplist_ref_t key_transfer_id =
+        airdrop_bplist_writer_add_string(&w, "TransferID");
+    const airdrop_bplist_ref_t key_transfer_type =
+        airdrop_bplist_writer_add_string(&w, "TransferType");
+    const airdrop_bplist_ref_t key_id = airdrop_bplist_writer_add_string(&w, "id");
+    const airdrop_bplist_ref_t key_files_inner =
+        airdrop_bplist_writer_add_string(&w, "files");
 
-    const size_t val_bom_path = pw_text(&w, bom_path);
-    const size_t val_name = pw_text(&w, file_name);
-    const size_t val_size = pw_uint(&w, file_size);
-    const size_t val_type = pw_ascii(&w, file_type);
-    const size_t val_sender_name = pw_ascii(&w, sender_computer_name);
-    const size_t val_sender_id = pw_ascii(&w, sender_id);
-    const size_t val_sender_model = pw_ascii(&w, "ESP32-S3");
-    const size_t val_transfer_uuid = pw_ascii(&w, transfer_id);
-    const size_t val_empty_dict = pw_empty_dict(&w);
+    const airdrop_bplist_ref_t val_bom_path =
+        airdrop_bplist_writer_add_string(&w, bom_path);
+    const airdrop_bplist_ref_t val_name = airdrop_bplist_writer_add_string(&w, file_name);
+    const airdrop_bplist_ref_t val_size = airdrop_bplist_writer_add_uint(&w, file_size);
+    const airdrop_bplist_ref_t val_type = airdrop_bplist_writer_add_string(&w, file_type);
+    const airdrop_bplist_ref_t val_sender_name =
+        airdrop_bplist_writer_add_string(&w, sender_computer_name);
+    const airdrop_bplist_ref_t val_sender_id =
+        airdrop_bplist_writer_add_string(&w, sender_id);
+    const airdrop_bplist_ref_t val_sender_model =
+        airdrop_bplist_writer_add_string(&w, "ESP32-S3");
+    const airdrop_bplist_ref_t val_transfer_uuid =
+        airdrop_bplist_writer_add_string(&w, transfer_id);
+    const airdrop_bplist_ref_t val_empty_dict =
+        airdrop_bplist_writer_add_dict(&w, NULL, NULL, 0);
 
-    const size_t file_keys[6] = {key_convert, key_bom_path, key_is_dir, key_name, key_size, key_type};
-    const size_t file_vals[6] = {val_false, val_bom_path, val_false, val_name, val_size, val_type};
-    const size_t file_dict = pw_dict(&w, file_keys, file_vals, 6);
-    const size_t files_array = pw_array(&w, &file_dict, 1);
-    const size_t transfer_id_dict = pw_dict(&w, &key_id, &val_transfer_uuid, 1);
-    const size_t transfer_type_dict = pw_dict(&w, &key_files_inner, &val_empty_dict, 1);
+    const airdrop_bplist_ref_t file_keys[6] = {
+        key_convert, key_bom_path, key_is_dir, key_name, key_size, key_type};
+    const airdrop_bplist_ref_t file_vals[6] = {
+        val_false, val_bom_path, val_false, val_name, val_size, val_type};
+    const airdrop_bplist_ref_t file_dict =
+        airdrop_bplist_writer_add_dict(&w, file_keys, file_vals, 6);
+    const airdrop_bplist_ref_t files_array =
+        airdrop_bplist_writer_add_array(&w, &file_dict, 1);
+    const airdrop_bplist_ref_t transfer_id_dict =
+        airdrop_bplist_writer_add_dict(&w, &key_id, &val_transfer_uuid, 1);
+    const airdrop_bplist_ref_t transfer_type_dict =
+        airdrop_bplist_writer_add_dict(&w, &key_files_inner, &val_empty_dict, 1);
 
-    const size_t root_keys[8] = {key_bundle, key_convert, key_files, key_sender_name,
-                                 key_sender_id, key_sender_model, key_transfer_id,
-                                 key_transfer_type};
-    const size_t root_vals[8] = {val_bundle, val_false, files_array, val_sender_name,
-                                 val_sender_id, val_sender_model, transfer_id_dict,
-                                 transfer_type_dict};
-    const size_t root = pw_dict(&w, root_keys, root_vals, 8);
-    return pw_finalize(&w, root);
+    const airdrop_bplist_ref_t root_keys[8] = {
+        key_bundle, key_convert, key_files, key_sender_name,
+        key_sender_id, key_sender_model, key_transfer_id,
+        key_transfer_type};
+    const airdrop_bplist_ref_t root_vals[8] = {
+        val_bundle, val_false, files_array, val_sender_name,
+        val_sender_id, val_sender_model, transfer_id_dict,
+        transfer_type_dict};
+    const airdrop_bplist_ref_t root =
+        airdrop_bplist_writer_add_dict(&w, root_keys, root_vals, 8);
+    return airdrop_bplist_writer_finish(&w, root);
 }
 
 size_t airdrop_sender_build_discover_head(uint8_t *output, size_t capacity,
@@ -693,164 +460,34 @@ unsigned airdrop_sender_parse_http_status(const uint8_t *response, size_t length
            (unsigned)(response[position + 2] - '0');
 }
 
-typedef struct {
-    const uint8_t *data;
-    size_t length;
-    size_t offset_table;
-    size_t offset_size;
-    size_t ref_size;
-    size_t object_count;
-    size_t object_data_end;
-} bplist_view_t;
-
-static uint64_t read_be_n(const uint8_t *p, size_t bytes)
-{
-    uint64_t value = 0;
-    for (size_t i = 0; i < bytes; ++i) {
-        value = (value << 8) | p[i];
-    }
-    return value;
-}
-
-static bool bplist_object_offset(const bplist_view_t *view, size_t index, size_t *offset)
-{
-    if (index >= view->object_count || view->offset_size == 0 || view->offset_size > 8) {
-        return false;
-    }
-    const size_t position = view->offset_table + index * view->offset_size;
-    if (position + view->offset_size > view->object_data_end) {
-        return false;
-    }
-    const uint64_t value = read_be_n(view->data + position, view->offset_size);
-    if (value >= view->offset_table) {
-        return false;
-    }
-    *offset = (size_t)value;
-    return true;
-}
-
-static bool bplist_read_length(const bplist_view_t *view, size_t *position, size_t low_nibble,
-                               size_t *length)
-{
-    if (low_nibble < 15) {
-        *length = low_nibble;
-        return true;
-    }
-    if (*position >= view->offset_table) {
-        return false;
-    }
-    const uint8_t marker = view->data[*position];
-    if ((marker & 0xf0U) != 0x10U) {
-        return false;
-    }
-    const size_t bytes = (size_t)1U << (marker & 0x0fU);
-    if (bytes > 8 || *position + 1 + bytes > view->offset_table) {
-        return false;
-    }
-    *length = (size_t)read_be_n(view->data + *position + 1, bytes);
-    *position += 1 + bytes;
-    return true;
-}
-
-// Reads a string object at object_index into out (ASCII conversion, non-ASCII
-// UTF-16 code units become '?'). Returns false if the object is not a string.
-static bool bplist_read_string(const bplist_view_t *view, size_t object_index, char *out,
-                               size_t out_capacity, size_t *out_length)
-{
-    size_t position = 0;
-    if (!bplist_object_offset(view, object_index, &position) || position >= view->offset_table) {
-        return false;
-    }
-    const uint8_t marker = view->data[position++];
-    const uint8_t type = marker & 0xf0U;
-    if (type != 0x50U && type != 0x60U) {
-        return false;
-    }
-    size_t length = 0;
-    if (!bplist_read_length(view, &position, marker & 0x0fU, &length)) {
-        return false;
-    }
-    const size_t unit = type == 0x50U ? 1U : 2U;
-    if (length > (view->offset_table - position) / unit) {
-        return false;
-    }
-    const size_t copied = length < out_capacity - 1 ? length : out_capacity - 1;
-    for (size_t i = 0; i < copied; ++i) {
-        uint32_t code;
-        if (unit == 1) {
-            code = view->data[position + i];
-        } else {
-            code = ((uint32_t)view->data[position + i * 2] << 8) |
-                   view->data[position + i * 2 + 1];
-        }
-        out[i] = code < 0x80U ? (char)code : '?';
-    }
-    out[copied] = '\0';
-    if (out_length != NULL) {
-        *out_length = copied;
-    }
-    return true;
-}
-
 bool airdrop_sender_parse_ask_response(const uint8_t *plist, size_t length,
                                        airdrop_sender_ask_response_t *out)
 {
-    if (!plist || !out || length < 8 + 32 || memcmp(plist, "bplist00", 8) != 0) {
+    if (plist == NULL || out == NULL) {
+        return false;
+    }
+    airdrop_bplist_view_t view;
+    if (!airdrop_bplist_parse(plist, length, &view)) {
         return false;
     }
     memset(out, 0, sizeof(*out));
-    const uint8_t *trailer = plist + length - 32;
-    bplist_view_t view;
-    memset(&view, 0, sizeof(view));
-    view.data = plist;
-    view.length = length;
-    view.offset_size = trailer[6];
-    view.ref_size = trailer[7];
-    view.object_count = (size_t)read_be_n(trailer + 8, 8);
-    const uint64_t top_object = read_be_n(trailer + 16, 8);
-    const uint64_t offset_table = read_be_n(trailer + 24, 8);
-    if (view.offset_size == 0 || view.offset_size > 8 || view.ref_size == 0 ||
-        view.ref_size > 8 || view.object_count == 0 || view.object_count > 4096 ||
-        top_object >= view.object_count || offset_table < 8 ||
-        offset_table + view.object_count * view.offset_size > length - 32) {
+    airdrop_bplist_ref_t root = AIRDROP_BPLIST_INVALID_REF;
+    if (!airdrop_bplist_root_ref(&view, &root)) {
         return false;
     }
-    view.offset_table = (size_t)offset_table;
-    // Offset-table entries occupy [offset_table, length - 32) and therefore
-    // must be allowed to read past offset_table; object offsets themselves are
-    // still validated to be below offset_table.
-    view.object_data_end = length - 32;
-
-    size_t root = 0;
-    if (!bplist_object_offset(&view, (size_t)top_object, &root) ||
-        root >= view.offset_table) {
+    uint32_t count = 0;
+    if (!airdrop_bplist_get_dict(&view, root, &count) || count > 64U) {
         return false;
     }
-    const uint8_t marker = plist[root];
-    if ((marker & 0xf0U) != 0xd0U) {
-        return false;
-    }
-    size_t position = root + 1;
-    size_t count = 0;
-    if (!bplist_read_length(&view, &position, marker & 0x0fU, &count) || count > 64) {
-        return false;
-    }
-    if (count > (view.offset_table - position) / (2 * view.ref_size)) {
-        return false;
-    }
-    const size_t keys_start = position;
-    const size_t values_start = keys_start + count * view.ref_size;
-    for (size_t i = 0; i < count; ++i) {
-        const size_t key_index =
-            (size_t)read_be_n(plist + keys_start + i * view.ref_size, view.ref_size);
-        const size_t value_index =
-            (size_t)read_be_n(plist + values_start + i * view.ref_size, view.ref_size);
-        if (key_index >= view.object_count || value_index >= view.object_count) {
+    for (uint32_t i = 0; i < count; ++i) {
+        airdrop_bplist_ref_t key_ref = AIRDROP_BPLIST_INVALID_REF;
+        airdrop_bplist_ref_t value_ref = AIRDROP_BPLIST_INVALID_REF;
+        if (!airdrop_bplist_get_dict_item(&view, root, i, &key_ref, &value_ref)) {
             return false;
         }
-        char key[32];
+        char key[32] = "";
         size_t key_length = 0;
-        if (!bplist_read_string(&view, key_index, key, sizeof(key), &key_length)) {
+        if (!airdrop_bplist_get_string(&view, key_ref, key, sizeof(key), &key_length)) {
             return false;
         }
         char *target = NULL;
@@ -871,7 +508,9 @@ bool airdrop_sender_parse_ask_response(const uint8_t *plist, size_t length,
         if (target == NULL) {
             continue;
         }
-        if (!bplist_read_string(&view, value_index, target, target_capacity, &key_length)) {
+        size_t value_length = 0;
+        if (!airdrop_bplist_get_string(&view, value_ref, target, target_capacity,
+                                       &value_length)) {
             target[0] = '\0';
             continue;
         }
