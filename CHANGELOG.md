@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-29 · R12-2：Binary Plist 写入边界、plistlib 交叉验证与畸形解析加固
+
+- **写入边界与 Python 交叉验证**：`tests/test_airdrop_sender.c` 新增 `test_ask_body_boundaries()`：13/255 字节 ASCII 文件名、15 UTF-16 code unit 的 11 个中文字符 + `.txt`、8 个 emoji 代理对 + `.txt`、0/255/256/65536/2^32 文件大小、260 字符长 ASCII SenderComputerName（扩展长度 0x11）、精确容量成功/差一字节失败、NULL 输出、300 字节超长文件名拒绝；同时导出 `sender_discover_body.bin`。新增 `tests/test_sender_plist_matrix.py` 与 CTest `sender_ask_plist_matrix`，用 Python `plistlib` 验证 Discover 空字典及全部 5 组 Ask 边界夹具的完整字段。
+- **解析加固**：`airdrop_sender_parse_ask_response()` 对根字典每个键/值引用检查 `>= object_count` 即判为畸形并返回 false；键对象不是字符串也返回 false（不再当作未知键静默忽略）。有效但非字符串的已知键值仍按 API 约定忽略；缺失或空字符串的 `ReceiverPseudonym`/`ReceiverPushToken` 保持“解析成功但 flag 为 false”。
+- **畸形与截断测试**：新增 `test_ask_response_malformed()`：对 262 字节夹具的所有 0–261 截断长度验证失败；覆盖 offset_size/ref_size 为 0/9、object_count 0/4097、top_object 越界、offset_table 7/218、根 offset 指向 offset table、根对象类型错误、非法 dict 数量/扩展长度标记、越界 key/value 引用、非字符串 key、合法非字符串 value、缺失/改名的必需 key、空字符串值，以及 NULL plist/out 参数。
+- **验证**：主机 CTest **26/26** 通过（原 24 项 + R12-1 `airdrop_chunk_stream` + R12-2 `sender_ask_plist_matrix`；MinGW GCC 8.1.0，临时目录构建）；ESP-IDF v6.1.1 按 duplex overlay 链完整构建成功，产物 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,249,984 B / sha256 `28A0D581C7A5B77B6CF4EF1873325D26148A8D04E62583815DE259D9E9EC592D`**，`airdrop_sender.c` 无编译告警。构建目录已清理；未烧录、未进行真实 iPhone 设备测试；ASan/UBSan 仍未接入。
+
 ## 2026-12-29 · R12-1：HTTP/Chunked 边界与随机分片测试加固，修复路由 header 边界
 
 - **测试增强（整缓冲 HTTP）**：扩展 `tests/test_airdrop_http.c`：补充多条 `Transfer-Encoding`、空白/逗号/repeated token 用例；新增 32 组固定种子随机 chunked 编码（1–97 B 随机 chunk、大小写十六进制、扩展、0–2 行 trailer、0–2048 B 随机载荷），覆盖完整解码、前缀截断 `INCOMPLETE` 且不改写 `decoded_length`、容量差一字节拒绝、空载荷；补充 `0;ext=1`、仅 `0\r\n` 不完整、64 位 chunk 长度上限、NULL output 带非零容量等边界。

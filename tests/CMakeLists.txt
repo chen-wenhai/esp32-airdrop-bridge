@@ -161,6 +161,10 @@ add_test(NAME sender_ask_plist_utf8
          COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_sender_plist_utf8.py"
                  "${CMAKE_CURRENT_BINARY_DIR}/sender_ask_body_utf8.bin")
 set_tests_properties(sender_ask_plist_utf8 PROPERTIES DEPENDS airdrop_sender)
+add_test(NAME sender_ask_plist_matrix
+         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_sender_plist_matrix.py"
+                 "${CMAKE_CURRENT_BINARY_DIR}")
+set_tests_properties(sender_ask_plist_matrix PROPERTIES DEPENDS airdrop_sender)
 
 add_executable(test_airdrop_sender_session test_airdrop_sender_session.c
                "${airdrop_protocol_dir}/airdrop_sender_session.c"

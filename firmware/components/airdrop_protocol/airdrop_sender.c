@@ -845,10 +845,13 @@ bool airdrop_sender_parse_ask_response(const uint8_t *plist, size_t length,
             (size_t)read_be_n(plist + keys_start + i * view.ref_size, view.ref_size);
         const size_t value_index =
             (size_t)read_be_n(plist + values_start + i * view.ref_size, view.ref_size);
+        if (key_index >= view.object_count || value_index >= view.object_count) {
+            return false;
+        }
         char key[32];
         size_t key_length = 0;
         if (!bplist_read_string(&view, key_index, key, sizeof(key), &key_length)) {
-            continue;
+            return false;
         }
         char *target = NULL;
         size_t target_capacity = 0;
