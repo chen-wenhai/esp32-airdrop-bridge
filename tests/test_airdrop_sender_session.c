@@ -324,7 +324,10 @@ static void test_ask_upload_success(void)
         }
     }
     CHECK(mock.upload_final_sent);
-    CHECK(mock.send_count == 10);
+    // Ask head/body (2) + Upload head (1) + coalesced block-header chunk (1)
+    // + coalesced payload chunk (1) + final zero chunk (1) = 6 transport writes.
+    // Previously prefix/data/CRLF were three separate writes per chunk (10).
+    CHECK(mock.send_count == 6);
 }
 
 static void test_content_length_lowercase(void)

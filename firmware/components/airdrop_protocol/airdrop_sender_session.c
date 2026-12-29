@@ -22,7 +22,7 @@ static const char *TAG = "airdrop_sender";
 // (the 4-byte block header is not part of the payload length). Larger files
 // must be split across multiple blocks or the iPhone resets the upload.
 #define SENDER_DVZIP_STREAM_BLOCK_BYTES 131072U
-#define SENDER_STREAM_SLICE_BYTES 4096U
+#define SENDER_STREAM_SLICE_BYTES 4080U
 
 typedef struct {
     unsigned status;
@@ -47,6 +47,8 @@ typedef struct {
     size_t total;
     size_t written;
     size_t block_remaining;
+    uint8_t *chunk_buffer;
+    size_t chunk_capacity;
 } sender_dvzip_writer_t;
 
 static bool transport_cancelled(const airdrop_sender_transport_t *transport)
@@ -301,16 +303,28 @@ static size_t format_chunk_prefix(char *output, size_t capacity, size_t value)
     return length;
 }
 
-static bool send_http_chunk(const airdrop_sender_transport_t *transport, const uint8_t *data,
-                            size_t bytes)
+// Frames prefix + payload + CRLF into one caller-provided bounded scratch
+// buffer and hands the whole chunk to the transport in a single call. This
+// avoids three TLS writes (and their WANT_READ/WANT_WRITE polling overhead)
+// per upload slice while producing the exact same HTTP chunked wire bytes.
+static bool send_http_chunk_buffered(const airdrop_sender_transport_t *transport,
+                                     uint8_t *scratch, size_t scratch_capacity,
+                                     const uint8_t *data, size_t bytes)
 {
     char prefix[24];
     const size_t prefix_length = format_chunk_prefix(prefix, sizeof(prefix), bytes);
-    static const uint8_t suffix[] = "\r\n";
-    return prefix_length != 0 &&
-           transport_send_all(transport, (const uint8_t *)prefix, prefix_length) &&
-           transport_send_all(transport, data, bytes) &&
-           transport_send_all(transport, suffix, sizeof(suffix) - 1);
+    if (prefix_length == 0 || scratch == NULL || bytes > scratch_capacity ||
+        scratch_capacity - bytes < prefix_length + 2U ||
+        (bytes != 0 && data == NULL)) {
+        return false;
+    }
+    memcpy(scratch, prefix, prefix_length);
+    if (bytes != 0) {
+        memcpy(scratch + prefix_length, data, bytes);
+    }
+    scratch[prefix_length + bytes] = '\r';
+    scratch[prefix_length + bytes + 1U] = '\n';
+    return transport_send_all(transport, scratch, prefix_length + bytes + 2U);
 }
 
 static bool sender_dvzip_layout(size_t cpio_total, size_t *dvzip_bytes)
@@ -334,12 +348,15 @@ static bool sender_dvzip_layout(size_t cpio_total, size_t *dvzip_bytes)
 
 static void sender_dvzip_writer_init(sender_dvzip_writer_t *writer,
                                      const airdrop_sender_transport_t *transport,
-                                     size_t cpio_total)
+                                     size_t cpio_total, uint8_t *chunk_buffer,
+                                     size_t chunk_capacity)
 {
     writer->transport = transport;
     writer->total = cpio_total;
     writer->written = 0;
     writer->block_remaining = 0;
+    writer->chunk_buffer = chunk_buffer;
+    writer->chunk_capacity = chunk_capacity;
 }
 
 static bool sender_dvzip_writer_begin_block(sender_dvzip_writer_t *writer)
@@ -358,7 +375,9 @@ static bool sender_dvzip_writer_begin_block(sender_dvzip_writer_t *writer)
         (uint8_t)(encoded >> 8),
         (uint8_t)encoded,
     };
-    if (!send_http_chunk(writer->transport, block_header, sizeof(block_header))) {
+    if (!send_http_chunk_buffered(writer->transport, writer->chunk_buffer,
+                                  writer->chunk_capacity, block_header,
+                                  sizeof(block_header))) {
         return false;
     }
     writer->block_remaining = block_payload;
@@ -385,7 +404,8 @@ static bool sender_dvzip_writer_write(sender_dvzip_writer_t *writer, const uint8
         if (portion > SENDER_STREAM_SLICE_BYTES) {
             portion = SENDER_STREAM_SLICE_BYTES;
         }
-        if (!send_http_chunk(writer->transport, data, portion)) {
+        if (!send_http_chunk_buffered(writer->transport, writer->chunk_buffer,
+                                      writer->chunk_capacity, data, portion)) {
             return false;
         }
         data += portion;
@@ -473,7 +493,8 @@ static bool sender_session_ask_upload_with_scratch(const airdrop_sender_transpor
         return false;
     }
     sender_dvzip_writer_t writer;
-    sender_dvzip_writer_init(&writer, transport, job->payload_bytes);
+    sender_dvzip_writer_init(&writer, transport, job->payload_bytes, scratch->received,
+                             sizeof(scratch->received));
     static const uint8_t final_chunk[] = "0\r\n\r\n";
     if (!sender_dvzip_writer_write(&writer, job->payload, job->payload_bytes) ||
         !transport_send_all(transport, final_chunk, sizeof(final_chunk) - 1)) {
@@ -652,7 +673,8 @@ static bool sender_session_ask_upload_file_with_scratch(
     }
     static const uint8_t final_chunk[] = "0\r\n\r\n";
     sender_dvzip_writer_t writer;
-    sender_dvzip_writer_init(&writer, transport, cpio_total);
+    sender_dvzip_writer_init(&writer, transport, cpio_total, scratch->received,
+                             sizeof(scratch->received));
     bool sent_ok = sender_dvzip_writer_write(&writer, scratch->cpio_prefix, prefix_bytes);
     bool progress_cancelled = false;
     size_t file_offset = 0;
