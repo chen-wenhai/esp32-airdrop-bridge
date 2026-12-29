@@ -47,10 +47,17 @@ def main() -> None:
     z1 = zlib.compress(cpio[:half], 9)
     z2 = zlib.compress(cpio[half:], 9)
     dv2 = struct.pack(">I", len(z1)) + z1 + struct.pack(">I", len(z2)) + z2
+    large_payload = bytes(index & 0xff for index in range(262144))
+    large_z = zlib.compress(large_payload, 9)
+    dv_large = struct.pack(">I", len(large_z)) + large_z
     print(c_array("fixture_cpio", cpio))
     print(c_array("fixture_dvzip_compressed", dv1))
     print(c_array("fixture_dvzip_two_blocks", dv2))
-    print(f"/* cpio={len(cpio)} dv1={len(dv1)} dv2={len(dv2)} content={len(content)} */")
+    print(c_array("fixture_dvzip_large_compressed", dv_large))
+    print(
+        f"/* cpio={len(cpio)} dv1={len(dv1)} dv2={len(dv2)} "
+        f"large_payload={len(large_payload)} dv_large={len(dv_large)} content={len(content)} */"
+    )
 
 
 if __name__ == "__main__":

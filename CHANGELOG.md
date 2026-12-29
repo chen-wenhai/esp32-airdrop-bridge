@@ -1,5 +1,14 @@
 # 变更记录
 
+## 2026-12-29 · R12-3：DVZip 多 Record、Record 粒度与截断/终止边界测试
+
+- **新增独立 DVZip CTest**：新增 `tests/test_airdrop_dvzip.c` 并注册 CTest `airdrop_dvzip`（编译 `airdrop_upload.c`、`airdrop_dvzip_stream.c`，主机 zlib 路径仍用 puff，真实 tinfl 仍为 target-only）。
+- **整缓冲 DVZip 覆盖**：混合 `stored + zlib + stored` 多 Record（使用既有 Python zlib 夹具），精确输出容量成功/差 1 字节 TOO_LARGE、零终止块与零填充接受、终止块后非零尾随 CORRUPT、1–3 字节残缺 Record Header 均 TRUNCATED、NULL/空输入；256 KiB 压缩载荷夹具（262144 B 模式，压缩后 1352 B）解码校验及容量不足拒绝；stored Record 粒度矩阵 4096 / 65536 / 131072 / 262144 B，逐项校验内容、精确容量、差 1 字节 TOO_LARGE、header/payload 截断。
+- **增量流式 DVZip 覆盖**：470,000 B 文件 CPIO 归档经 stored Record 序列（4096、65536、131072、262144 B + 尾部余量）编码，固定种子 1–251 B 随机分片喂入；分别验证**带显式零终止块**与**无零终止块（依赖 `finish()`/`complete()` 边界完成语义）**两种路径；校验 CPIO 输出、文件元数据、截断后流错误、DONE 后非零尾随 CORRUPT、ERROR 状态粘滞、`init` 参数/字典大小/对齐校验与重复 `deinit`。
+- **夹具生成**：扩展 `tests/gen_upload_fixtures.py` 生成 `fixture_dvzip_large_compressed` 并重新生成 `tests/upload_fixtures.inc`（现在 12,266 B）；原有 cpio/dv1/dv2 夹具字节不变。
+- **新发现（未在本 Patch 修复）**：`test_airdrop_dvzip.c` 发现 `airdrop_cpio_stream_finish()` 在 CPIO `TRAILER!!!` 紧贴输入末尾且其后没有 padding 字节时仍为 `CPIO_STREAM_DATA`，会返回 `TRUNCATED`；真实/现有流式夹具通过 trailer 后 16 B 零 padding 规避，本 Patch 的流式测试也使用带 padding 的归档。该 CPIO 边界缺陷留待 R12-4 处理并补回归测试。
+- **验证**：主机 CTest **27/27** 通过（新增 `airdrop_dvzip`）；本轮未修改固件源码，沿用 R12-2 的 ESP-IDF v6.1.1 构建结果（`1,249,984 B / 28A0D581…C592D`）；未烧录、未进行真实设备测试；ASan/UBSan 仍未接入。
+
 ## 2026-12-29 · R12-2：Binary Plist 写入边界、plistlib 交叉验证与畸形解析加固
 
 - **写入边界与 Python 交叉验证**：`tests/test_airdrop_sender.c` 新增 `test_ask_body_boundaries()`：13/255 字节 ASCII 文件名、15 UTF-16 code unit 的 11 个中文字符 + `.txt`、8 个 emoji 代理对 + `.txt`、0/255/256/65536/2^32 文件大小、260 字符长 ASCII SenderComputerName（扩展长度 0x11）、精确容量成功/差一字节失败、NULL 输出、300 字节超长文件名拒绝；同时导出 `sender_discover_body.bin`。新增 `tests/test_sender_plist_matrix.py` 与 CTest `sender_ask_plist_matrix`，用 Python `plistlib` 验证 Discover 空字典及全部 5 组 Ask 边界夹具的完整字段。
