@@ -438,10 +438,11 @@ static bool report_progress(void *context, airdrop_sender_progress_event_t event
                             uint64_t done, uint64_t total)
 {
     (void)context;
-    (void)total;
     if (service_lock == NULL) {
         return false;
     }
+    bool upload_begin = false;
+    bool upload_bytes_done = false;
     xSemaphoreTake(service_lock, portMAX_DELAY);
     if (cancel_requested) {
         xSemaphoreGive(service_lock);
@@ -453,10 +454,22 @@ static bool report_progress(void *context, airdrop_sender_progress_event_t event
     } else if (event == AIRDROP_SENDER_PROGRESS_UPLOAD_BEGIN) {
         service_state = SENDER_SERVICE_UPLOADING;
         sent_bytes = 0;
+        upload_begin = true;
     } else if (event == AIRDROP_SENDER_PROGRESS_UPLOAD_BYTES) {
         sent_bytes = done;
+        upload_bytes_done = total != 0 && done == total;
     }
     xSemaphoreGive(service_lock);
+    if (upload_begin) {
+        // Single low-overhead boundary log used by tools/analyze_sender_perf.py
+        // to measure pure Upload time (excludes BLE, discovery, TCP/TLS and
+        // the iPhone user-accept wait). Not emitted per chunk.
+        ESP_LOGI(TAG, "SENDER-UPLOAD-BEGIN bytes=%llu", (unsigned long long)total);
+    } else if (upload_bytes_done) {
+        // Emitted once when the last original file byte has been handed to
+        // the chunked/dvzip writer, before TRAILER/final chunk/response wait.
+        ESP_LOGI(TAG, "SENDER-UPLOAD-SENT bytes=%llu", (unsigned long long)done);
+    }
     return true;
 }
 
