@@ -1,5 +1,20 @@
 # 变更记录
 
+## 2026-12-29 · R16：性能优化（Sender 写入合并、BLE 提前释放与纯 Upload 测量）
+
+- **审计结论**：现有实机证据显示接收约 36–37 KiB/s（AWDL 突发），旧 Sender 约 2.5 KiB/s；TCP_NODELAY 已在 Sender `connect_tcp()` 设置并检查，Receiver 连接路径也已设置；TCP 窗口 65535/32768 与 64/64 实验（更慢，约 78.8 s）已有结论；TCP ACK 快路径、`tx_drain_task`、BATCH/SPLIT_FLIGHT/SAME_WINDOW_POST_FLIGHT、PLL/hybrid cadence、mDNS 即时/合并等均经历多轮实机 A/B 或阴性回退。R16 规格禁止在协议正确性未验证时盲调 TCP_WND/TCP_SND_BUF/TCP_NODELAY/AWDL 参数，因此本轮不修改这些稳定基线，只做证据支持且可主机/构建验证的写入与资源优化，并新增测量工具。
+- **`6197a81`（Sender HTTP chunk 写入合并）**：`airdrop_sender_session.c` 原先每个 HTTP chunk 分 3 次 `transport_send_all()` 写 prefix/payload/CRLF，经 TLS 2 KiB 切片放大为每个 4 KiB 切片 4 次 SSL 写。新增 `send_http_chunk_buffered()`，复用现有 4096 B session `received` scratch（上传写阶段不用于接收，不增加堆/栈），将 prefix+payload+CRLF 合并成单次 transport 写入；`SENDER_STREAM_SLICE_BYTES` 调整为 4080 B 保证 framing 有界。chunked 语义、decoded CPIO/dvzip body、128 KiB stored-dvzip 块与 `TotalBytes` 不变。主机固定 278 B CPIO 夹具的 transport 写调用由 **10 次降为 6 次**（Ask 2 + Upload head 1 + block-header chunk 1 + payload chunk 1 + final chunk 1），流式 mock 解码字节测试全部通过；未改变 final chunk 或 Upload head 的独立发送。
+- **`281a9ee`（BLE 唤醒提前释放）**：`ble_airdrop.h/.c` 新增 `ble_airdrop_stop()`，复用既有 `cleanup_task`/lifecycle lock 将 advertisement deadline 置 0 并置 `wake_cancelled`，cleanup task 在 ≤~100 ms 轮询中停止广告、`nimble_port_stop()`、`nimble_port_deinit()` 并清理 host 状态；`on_sync` 检查 `wake_cancelled` 避免 syncing 竞态重新启动完整 20 s 广告；无新任务/堆分配。`airdrop_sender_service.c` 在选定目标后（继续 TCP/TLS 前）、发现超时/失败、取消清理（`discard_staged_after_cancel`）调用，不再让剩余 20 s BLE 窗口与 AWDL/TCP/TLS/Upload 争用射频/控制器。BLE 广告内容、默认等待窗口与 Wi-Fi/AWDL 参数未变；cleanup 为异步（非硬实时）。
+- **`9ba5e2d`（纯 Upload 测量）**：`report_progress()` 新增一次性 `SENDER-UPLOAD-BEGIN bytes=<total>`（Upload 开始，已排除 BLE/发现/TCP/TLS/用户接受等待）与 `SENDER-UPLOAD-SENT bytes=<total>`（最后原始文件字节交给 chunk/dvzip writer 后，位于 CPIO trailer/final chunk/响应等待之前），不按 chunk 打印；新增 `tools/analyze_sender_perf.py` 解析 `BEGIN/SENT/RESULT`，输出 payload send（BEGIN→SENT）与 Upload wall（BEGIN→RESULT）的 median/min/max KiB/s、成功/失败计数；合成日志验证（payload 50 KiB/s、wall 40 KiB/s、失败统计正确），并在 `tools/README.md` 登记。
+- **未修改项与原因**：TCP_NODELAY 保持现有设置（Receiver setsockopt 返回值检查未改）；TCP_WND/TCP_SND_BUF 保持 65535/32768；TCP ACK 快路径与 AWDL TX 调度/BATCH/GATED/IMMEDIATE 等保持既有实机稳定配置（已有大量对照和阴性回退，无新证据不调参）；不改变 Receiver 32 KiB relay 与 16 KiB tinfl 字典容量；不做 BLE/Wi-Fi 功率或队列参数盲调。
+- **验证结果**：
+  - MinGW GCC 8.1.0 主机 CTest：**35/35 通过**（含更新后的发送调用次数断言 10→6、Sender 流式/取消/结果分类、R14/R15 及更早回归）。
+  - MSVC 14.44 AddressSanitizer：除既有 `awdl_link` C4701 在 `/W4 /WX` 下阻断外，**34/34 通过**。
+  - `tools/analyze_sender_perf.py` 合成日志验证通过；`status.html` 脚本 `node --check` 通过（本轮未改页面逻辑）。
+  - ESP-IDF v6.1.1 按既有 duplex overlay 链完整构建通过（最终包含边界日志）：`s3_bridge_usb_ncm.bin` **1,276,048 B / sha256 `5CD0F90865DF3B75E5ECB7F89D72BB912BDB38DD6AC6E7B193E4F44EED347AB0`**；修改文件无新增告警（全量仅既有 AWDL 3 条 unused 告警）。构建目录与临时测试产物已清理；**未烧录**。
+- **真机测试要求**：按规格 §17.3 固定设备/iOS/距离/文件/方向/配置，性能实验至少重复 5 次，报告中位数、范围与失败率；纯 Upload 吞吐用 `tools/analyze_sender_perf.py` 从 `SENDER-UPLOAD-BEGIN` 到 `SENT/RESULT` 计算（排除 BLE 唤醒、发现、TLS 建连、用户等待）。先回归单文件发送 Ask 200/Upload 200 + SHA-256；验证选定 peer、取消、发现超时后 `SENDER-BLE stop after_peer=1` 与 `AirDrop BLE cleanup ...` 及时出现且不再等 20 s，下一轮可重新初始化 BLE；验证新镜像与旧基线的吞吐差异（若旧日志无 BEGIN/SENT 标记，不得伪造同轮 A/B，应明确旧基线参考值或补做对照版本）；连续 20 次/10 分钟无任务/堆/队列残留；未取得真机数据前不得声称吞吐或功耗已提升。
+- **未解决/边界**：本轮**未烧录、未测量真实吞吐/功耗**，10→6 transport 写仅证明调用减少，不能证明真机提速（当前瓶颈仍可能是 AWDL 突发/ACK/窗口）；TLS 仍按 2 KiB 记录切片，block-header/trailer/final chunk 仍有小写入；BLE stop 通过 100 ms cleanup 轮询 + NimBLE teardown 异步执行，无法中断已经阻塞的 BLE 调用，且仅 Web Sender 服务路径调用（旧独立实验任务不涉及 BLE 唤醒）；Receiver `setsockopt(TCP_NODELAY)` 返回值仍未检查；R15/R16 真机取消/拒绝/不确定/性能回归均未做；UBSan 未验证；既有 `awdl_link` C4701 仍阻断 MSVC 全量构建。
+
 ## 2026-12-29 · R15：Sender 完善（Plist/UTI、拒绝/取消/重试策略与多文件设计）
 
 - **发现的问题**：Sender 的 Binary Plist 编解码与 UTI 表分别内嵌在 `airdrop_sender.c`/`airdrop_sender_service.c`，无法独立复用/测试；Ask 响应 UTF-16 字段被转成 `?`；Web Sender 没有取消入口，取消回调在服务层恒为继续；状态只有 `failed`，Ask 拒绝、用户取消、上传响应丢失都混在 failed/error 文本；Upload 响应丢失时未区分“终止块已发出、可能已被 iPhone 接收”的不确定结果；无多文件发送方案文档。R15 规格要求 Plist/UTI、拒绝/取消/重试与多文件设计。

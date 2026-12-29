@@ -9,8 +9,9 @@ ESP32-S3 离线 AirDrop 桥：iPhone 原生 AirDrop ⇄（AWDL / TLS 1.2）⇄ E
 - **发送（Windows → iPhone）**：状态页选择/拖放本地文件（≤4 MiB，仅暂存 PSRAM），BLE 唤醒 iPhone 后经 AWDL/TLS `/Ask → /Upload` 发送。`send_test_164k.png`（164,684 B）实测约 65.4 s / 2.5 KiB/s；发送缓冲 64/64 实验更慢（约 78.8 s）已回退到 64/32。
 - **R14 多文件候选（未烧录）**：ESP-IDF v6.1.1 完整构建 `1,266,640 B / sha256 A011169D…B972`。CPIO 中每个主文件按顺序单独进入原有 32 KiB relay，状态页逐个文件确认/下载并显示各自状态；支持空文件、重复文件名、AppleDouble 过滤，每归档最多 8 个 CPIO 常规条目（含 sidecar）。真实 iPhone 多文件、逐文件确认、长中文文件名与中断重试尚未实机验证；当前板上实机证据仍属于旧单文件固件。
 - **R15 Sender 完善候选（未烧录）**：ESP-IDF v6.1.1 完整构建 `1,275,488 B / sha256 37D93554…0141`。新增独立有界 Binary Plist（UTF-16 响应字段解码为 UTF-8）与 UTI 映射模块；Web Sender 支持协作取消（发现/选目标/连接/TLS/等待接受/上传），新增 `rejected / cancelled / uncertain` 终态与页面取消按钮；Upload 终止块已发出但响应丢失时标为 `uncertain`，绝不自动重发。多文件发送仅完成设计（[R15 多文件发送设计](docs/r15-sender-multifile-design.md)），当前固件仍只发送单文件。真实 iPhone 取消/拒绝/不确定状态回归尚未做，当前板上实机证据仍属于旧固件。
+- **R16 性能优化候选（未烧录，未做真机吞吐测量）**：ESP-IDF v6.1.1 完整构建 `1,276,048 B / sha256 5CD0F908…7AB0`。Sender 将每个 HTTP chunk 的前缀/数据/CRLF 合并为单次 transport 写入（4080 B 切片，复用现有 4096 B scratch，不新增堆；主机 fixture transport 写调用 10→6）；BLE 唤醒广告在选定目标、取消或发现超时/失败后提前停止并释放 NimBLE 控制器；新增一次性 `SENDER-UPLOAD-BEGIN/SENT` 边界日志与 [analyze_sender_perf.py](tools/analyze_sender_perf.py) 纯 Upload 统计分析。TCP_NODELAY、TCP 窗口、ACK 与 AWDL TX 调度经审计保持既有实机基线，未盲调；实际吞吐/功耗收益仍待在真机按 [R16 性能审计](docs/r16-performance-audit.md) 测量。
 - **质量状态**：主机 CTest **35/35**（2026-12-29，含 R12/R13/R14/R15 新增测试：`airdrop_bplist`+Python plistlib 交叉校验、`airdrop_uti`、`airdrop_forward` 多文件端到端、Sender 取消/结果分类）、页面脚本 `node --check`、MSVC 14.44 ASan 除既有 `awdl_link` C4701 外 **34/34**、ESP-IDF v6.1.1 交叉编译通过。12-27 低优先级修复后的中文/长文件名与失败细分未逐项做真实 iPhone 回归；最新两轮接收因下载文件已被移动/删除，未做保存文件 SHA-256 复核。
-- **已知瓶颈**：接收采样呈 AWDL 突发（瞬时峰值约 138 KB/s、间隔为 0 B/s），瓶颈在 AWDL/iPhone 发送窗口与 ACK 节奏；发送方向更慢，尚无有效优化。
+- **已知瓶颈**：接收采样呈 AWDL 突发（瞬时峰值约 138 KB/s、间隔为 0 B/s），瓶颈在 AWDL/iPhone 发送窗口与 ACK 节奏；发送方向旧实机基线约 2.5 KiB/s。R16 候选仅完成写入合并/BLE 提前释放/测量工具，真机吞吐收益尚未测量。
 
 ## 功能与边界
 
