@@ -10,12 +10,45 @@ typedef struct {
     airdrop_receiver_session_t *session;
 } forward_upload_emit_t;
 
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_BODY_DIAGNOSTICS
+// Error-path-only bounded dump of the exact decoded HTTP body slice that made
+// the streaming dvzip/CPIO decoder fail. This is compiled only for diagnostic
+// builds; normal product builds emit no hex body data.
+static void forward_log_failed_input(const uint8_t *data, size_t length)
+{
+    if (data == NULL || length == 0) {
+        return;
+    }
+    static const char digits[] = "0123456789abcdef";
+    const size_t preview = length < 2048U ? length : 2048U;
+    ESP_LOGW(TAG, "AIRDROP-FORWARD-FEED-INPUT-BEGIN bytes=%u total=%u",
+             (unsigned)preview, (unsigned)length);
+    for (size_t offset = 0; offset < preview; offset += 128U) {
+        const size_t chunk = preview - offset < 128U ? preview - offset : 128U;
+        char hex[257];
+        for (size_t i = 0; i < chunk; ++i) {
+            hex[i * 2] = digits[data[offset + i] >> 4];
+            hex[i * 2 + 1] = digits[data[offset + i] & 0x0f];
+        }
+        hex[chunk * 2] = '\0';
+        ESP_LOGW(TAG, "AIRDROP-FORWARD-FEED-INPUT offset=%u bytes=%u hex=%s",
+                 (unsigned)offset, (unsigned)chunk, hex);
+    }
+    ESP_LOGW(TAG, "AIRDROP-FORWARD-FEED-INPUT-END");
+}
+#endif
+
 static bool forward_upload_emit(void *context, const uint8_t *data, size_t length)
 {
     forward_upload_emit_t *emit = (forward_upload_emit_t *)context;
     emit->bytes += length;
     const airdrop_upload_result_t result = airdrop_forward_upload_feed(data, length);
     if (result != AIRDROP_UPLOAD_OK) {
+#if CONFIG_BRIDGE_AIRDROP_UPLOAD_BODY_DIAGNOSTICS
+        if (!emit->forward_failed) {
+            forward_log_failed_input(data, length);
+        }
+#endif
         emit->forward_failed = true;
         emit->forward_result = result;
         ESP_LOGW(TAG, "AIRDROP-FORWARD-FEED-FAIL result=%s bytes=%llu",
