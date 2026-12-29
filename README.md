@@ -53,6 +53,8 @@ cmake --build tests/build --config Debug
 cmake -E chdir tests/build ctest -C Debug --output-on-failure
 ```
 
+可选 sanitizer 构建（默认关闭，不影响普通测试）：`-DBRIDGE_HOST_SANITIZERS=ON`。MSVC 工具集启用 `/fsanitize=address`（需带 ASan 运行时的工具集，如本机 14.44）；GCC/Clang 启用 `-fsanitize=address,undefined` 并需对应 `libasan`/`libubsan`。另含 `fuzz_smoke` 测试目标（确定性随机/变异输入快速烟测）。
+
 ## 使用（当前双向固件）
 
 1. 浏览器打开 `http://192.168.73.1/`。

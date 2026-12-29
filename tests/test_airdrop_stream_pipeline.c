@@ -116,8 +116,9 @@ static size_t build_chunked(size_t encoded_length)
         chunked_bytes[output++] = '\n';
         input += count;
     }
-    memcpy(chunked_bytes + output, "0\r\n\r\n", 7);
-    return output + 7;
+    static const char final_chunk[] = "0\r\n\r\n";
+    memcpy(chunked_bytes + output, final_chunk, sizeof(final_chunk) - 1U);
+    return output + sizeof(final_chunk) - 1U;
 }
 
 typedef struct {

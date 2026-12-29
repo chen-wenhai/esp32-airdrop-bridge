@@ -1,5 +1,16 @@
 # 变更记录
 
+## 2026-12-29 · R12-0：主机测试 sanitizer 开关与确定性变异/模糊冒烟
+
+- **CMake sanitizer 开关**：`tests/CMakeLists.txt` 新增 `BRIDGE_HOST_SANITIZERS`（默认 OFF）；MSVC 为所有测试目标添加 `/fsanitize=address`（需带 ASan 运行时的工具集，本机使用 MSVC 14.44）；GCC/Clang 添加 `-fsanitize=address,undefined -fno-omit-frame-pointer` 编译与链接选项；其他编译器配置时报错。MSVC 下 `puff.c` 同样忽略第三方告警（`/w`）。
+- **新增 `fuzz_smoke` 测试**：新增 `tests/test_fuzz_smoke.c` 与 CTest `fuzz_smoke`（29 项）：固定种子 xorshift32，800 轮随机输入 + 每个夹具 300 轮 1–4 处变异/随机截断，覆盖 `airdrop_chunked_decode`、`airdrop_chunk_stream`、`airdrop_dvzip_decode`（主机 puff）、`airdrop_cpio_extract`、`airdrop_cpio_stream`、`airdrop_sender_parse_ask_response`；校验输出 canary、容量上限、decoded_length 不变量、NUL 结尾与文件数上限。
+- **ASan 发现并修复测试夹具越界读**：`test_airdrop_stream_pipeline.c` 原先 `memcpy(chunked_bytes + output, "0\r\n\r\n", 7)` 对 6 字节字符串字面量（5 字节 + NUL）读取 7 字节，ASan 报 `global-buffer-overflow`；改为 `static const char final_chunk[] = "0\r\n\r\n"` 并复制 `sizeof(final_chunk) - 1`（5 字节）。产品代码未受影响。
+- **验证**：
+  - 普通 MinGW GCC 8.1.0 主机 CTest：**29/29 通过**（含 `fuzz_smoke` 约 0.18 s）。
+  - MSVC 14.44 ASan 构建/运行：除 `awdl_link`（既有 `C4701` 在 `/W4 /WX` 下阻断全量 MSVC 构建，与本轮无关）外，其余 **28/28 通过**，包含 `fuzz_smoke` 与 `airdrop_stream_pipeline`。运行使用 `vcvars64.bat -vcvars_ver=14.44`，编译器 `cl 19.44`。
+  - UBSan 本地未验证（MSVC 仅提供 ASan；本机 MinGW GCC 8.1 缺少 `libasan`/`libubsan`，且 `-fsanitize=address` 在该 GCC 上触发编译器 ICE `based_loc_descr`）；GCC/Clang 的 ASan+UBSan 选项已接入 CMake，但需在具备运行时的工具链/CI 上执行并记录。
+- README 已补充 sanitizer 构建参数说明；本轮未修改固件源码，沿用 R12-4 的 ESP-IDF v6.1.1 构建结果（`1,250,176 B / 184FD773…945C64`）；未烧录、未做实机测试。
+
 ## 2026-12-29 · R12-4：CPIO 多文件/Unicode/路径安全测试，修复 trailer 末尾与长名截断
 
 - **新增 CPIO 测试**：新增 `tests/test_airdrop_cpio.c` 与 CTest `airdrop_cpio`：整缓冲与增量双路径覆盖 `.` 目录、普通文件、AppleDouble sidecar、UTF-8 中文文件名、0 字节空文件、前导 `./` 文件名、多文件；整缓冲 5 文件（max_files=4 触发 TOO_LARGE / max_files=8 成功）、流式 4 文件且溢出第 5 个报 TOO_LARGE、缺 trailer/截断数据/缺最后一个数据字节、1 字节到多字节分片、capture sink 数据顺序与字节一致性。

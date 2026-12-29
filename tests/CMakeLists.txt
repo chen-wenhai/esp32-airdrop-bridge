@@ -5,6 +5,20 @@ enable_testing()
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
+option(BRIDGE_HOST_SANITIZERS
+       "Build host tests with AddressSanitizer/UndefinedBehaviorSanitizer" OFF)
+if(BRIDGE_HOST_SANITIZERS)
+    if(MSVC)
+        add_compile_options(/fsanitize=address)
+    elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=address,undefined)
+    else()
+        message(FATAL_ERROR
+                "BRIDGE_HOST_SANITIZERS requires MSVC (ASan) or GCC/Clang (ASan+UBSan)")
+    endif()
+endif()
+
 set(stream_manager_dir "../firmware/components/stream_manager")
 add_executable(test_stream_manager
                test_stream_manager.c
@@ -132,6 +146,7 @@ set_target_properties(test_airdrop_upload PROPERTIES
 if(MSVC)
     target_compile_options(test_airdrop_upload PRIVATE /W4 /WX)
     target_compile_definitions(test_airdrop_upload PRIVATE _CRT_SECURE_NO_WARNINGS)
+    set_source_files_properties(third_party/puff.c PROPERTIES COMPILE_OPTIONS "/w")
 elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_airdrop_upload PRIVATE -Wall -Wextra -Wpedantic -Werror)
     set_source_files_properties(third_party/puff.c PROPERTIES COMPILE_OPTIONS "-w")
@@ -150,11 +165,34 @@ set_target_properties(test_airdrop_dvzip PROPERTIES
 if(MSVC)
     target_compile_options(test_airdrop_dvzip PRIVATE /W4 /WX)
     target_compile_definitions(test_airdrop_dvzip PRIVATE _CRT_SECURE_NO_WARNINGS)
+    set_source_files_properties(third_party/puff.c PROPERTIES COMPILE_OPTIONS "/w")
 elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_airdrop_dvzip PRIVATE -Wall -Wextra -Wpedantic -Werror)
     set_source_files_properties(third_party/puff.c PROPERTIES COMPILE_OPTIONS "-w")
 endif()
 add_test(NAME airdrop_dvzip COMMAND test_airdrop_dvzip)
+
+add_executable(test_fuzz_smoke test_fuzz_smoke.c
+               "${airdrop_protocol_dir}/airdrop_http.c"
+               "${airdrop_protocol_dir}/airdrop_chunk_stream.c"
+               "${airdrop_protocol_dir}/airdrop_upload.c"
+               "${airdrop_protocol_dir}/airdrop_dvzip_stream.c"
+               "${airdrop_protocol_dir}/airdrop_sender.c"
+               third_party/puff.c)
+target_include_directories(test_fuzz_smoke PRIVATE
+                           "${airdrop_protocol_dir}/include" third_party
+                           "${CMAKE_CURRENT_SOURCE_DIR}")
+set_target_properties(test_fuzz_smoke PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_fuzz_smoke PRIVATE /W4 /WX)
+    target_compile_definitions(test_fuzz_smoke PRIVATE _CRT_SECURE_NO_WARNINGS)
+    set_source_files_properties(third_party/puff.c PROPERTIES COMPILE_OPTIONS "/w")
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_fuzz_smoke PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    set_source_files_properties(third_party/puff.c PROPERTIES COMPILE_OPTIONS "-w")
+endif()
+add_test(NAME fuzz_smoke COMMAND test_fuzz_smoke)
 
 add_executable(test_airdrop_sender test_airdrop_sender.c
                "${airdrop_protocol_dir}/airdrop_sender.c"
