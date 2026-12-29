@@ -84,17 +84,7 @@ static bool relay_is_active(airdrop_relay_state_t state)
 
 static const char *safe_basename(const char *name)
 {
-    if (name == NULL) {
-        return NULL;
-    }
-    if (name[0] == '.' && name[1] == '/') {
-        name += 2;
-    }
-    if (name[0] == '\0' || strchr(name, '/') != NULL || strchr(name, '\\') != NULL ||
-        strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
-        return NULL;
-    }
-    return name;
+    return airdrop_upload_safe_basename(name);
 }
 
 static uint8_t *forward_alloc(size_t bytes)

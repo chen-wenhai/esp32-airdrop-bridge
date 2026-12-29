@@ -91,6 +91,14 @@ typedef bool (*airdrop_upload_sink_fn)(void *context, const char *name,
 typedef bool (*airdrop_cpio_entry_fn)(void *context, const char *name,
                                       size_t declared_size);
 
+// Validates an ODC CPIO regular-file name as a safe relative path (optional
+// single leading "./", no empty/"."/".." segments, no backslash or embedded
+// NUL, bound by AIRDROP_UPLOAD_NAME_BYTES) and returns a pointer to the final
+// path component within name, or NULL when unsafe. This lets iPhone multi-file
+// wrapper directories (for example "./NSIRD_.../IMG_0001.JPG") be flattened to
+// their basename for Windows delivery without accepting traversal paths.
+const char *airdrop_upload_safe_basename(const char *name);
+
 typedef struct {
     char name[AIRDROP_UPLOAD_NAME_BYTES];
     size_t size;

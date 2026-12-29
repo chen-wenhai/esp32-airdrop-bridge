@@ -119,17 +119,23 @@ static size_t append_trailer(uint8_t *out, size_t position)
 static size_t build_multi_archive(void)
 {
     static const uint8_t sidecar[] = {0xde, 0xad, 0xbe, 0xef};
+    static const char wrapper[] = "./NSIRD_test";
     size_t position = 0;
     position = append_entry(archive_bytes, position, 0040755, ".", NULL, 0);
-    position = append_entry(archive_bytes, position, 0100644, "first.bin", big_payload,
-                            sizeof(big_payload));
-    position = append_entry(archive_bytes, position, 0100644, "._first.bin", sidecar,
-                            sizeof(sidecar));
-    position = append_entry(archive_bytes, position, 0100644, "empty.bin", NULL, 0);
+    position = append_entry(archive_bytes, position, 0040700, wrapper, NULL, 0);
     position = append_entry(archive_bytes, position, 0100644,
-                            "\xE6\xB5\x8B\xE8\xAF\x95.txt", unicode_payload,
+                            "./NSIRD_test/first.bin", big_payload,
+                            sizeof(big_payload));
+    position = append_entry(archive_bytes, position, 0100644,
+                            "./NSIRD_test/._first.bin", sidecar,
+                            sizeof(sidecar));
+    position = append_entry(archive_bytes, position, 0100644,
+                            "./NSIRD_test/empty.bin", NULL, 0);
+    position = append_entry(archive_bytes, position, 0100644,
+                            "./NSIRD_test/\xE6\xB5\x8B\xE8\xAF\x95.txt", unicode_payload,
                             sizeof(unicode_payload));
-    position = append_entry(archive_bytes, position, 0100644, "first.bin",
+    position = append_entry(archive_bytes, position, 0100644,
+                            "./NSIRD_test/first.bin",
                             duplicate_payload, sizeof(duplicate_payload));
     return append_trailer(archive_bytes, position);
 }

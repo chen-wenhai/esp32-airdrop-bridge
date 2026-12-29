@@ -222,8 +222,13 @@ static void test_name_safety_and_length_boundaries(void)
     static const char *const unsafe_names[] = {
         "../escape.txt",
         "/absolute.txt",
-        "dir/file.txt",
         "dir\\file.txt",
+        "dir/../escape.txt",
+        "dir/./file.txt",
+        "dir//file.txt",
+        "dir/",
+        "dir/..",
+        "./dir/../escape.txt",
         "./../escape.txt",
         "./",
         "./.",
@@ -473,6 +478,84 @@ static void test_stream_entry_callbacks(void)
     CHECK(trace.begins == 0 && trace.ends == 0);
 }
 
+static void test_nested_wrapper_paths_and_safe_basename(void)
+{
+    static uint8_t archive[4096];
+    static const char wrapper[] = "./NSIRD_\xE9\x9A\x94\xE7\xA9\xBA\xE6\x8A\x95"
+                                  "\xE9\x80\x81_J1xmEH";
+    static const char first_name[] = "./NSIRD_\xE9\x9A\x94\xE7\xA9\xBA\xE6\x8A\x95"
+                                     "\xE9\x80\x81_J1xmEH/IMG_2602.JPG";
+    static const char second_name[] = "./NSIRD_\xE9\x9A\x94\xE7\xA9\xBA\xE6\x8A\x95"
+                                      "\xE9\x80\x81_J1xmEH/IMG_2603.JPG";
+    static const uint8_t first_payload[] = {'i', 'm', 'g', '2'};
+    static const uint8_t second_payload[] = {'i', 'm', 'g', '3'};
+    size_t length = append_cstr_entry(archive, sizeof(archive), 0, 1, 0040755, ".", NULL, 0);
+    CHECK(length > 0);
+    length = append_cstr_entry(archive, sizeof(archive), length, 2, 0040700, wrapper, NULL, 0);
+    CHECK(length > 0);
+    length = append_cstr_entry(archive, sizeof(archive), length, 3, 0100644, first_name,
+                               first_payload, sizeof(first_payload));
+    CHECK(length > 0);
+    length = append_cstr_entry(archive, sizeof(archive), length, 4, 0100644, second_name,
+                               second_payload, sizeof(second_payload));
+    CHECK(length > 0);
+    length = append_trailer(archive, sizeof(archive), length);
+    CHECK(length > 0);
+
+    airdrop_upload_file_t files[8];
+    size_t count = 0;
+    CHECK(airdrop_cpio_extract(archive, length, files, 8, &count) == AIRDROP_UPLOAD_OK);
+    CHECK(count == 2);
+    if (count == 2) {
+        CHECK(strcmp(files[0].name, first_name) == 0 && files[0].size == sizeof(first_payload));
+        CHECK(memcmp(files[0].data, first_payload, sizeof(first_payload)) == 0);
+        CHECK(strcmp(files[1].name, second_name) == 0 &&
+              files[1].size == sizeof(second_payload));
+        CHECK(memcmp(files[1].data, second_payload, sizeof(second_payload)) == 0);
+    }
+
+    // The incremental parser accepts the same nested wrapper path and exposes
+    // it unchanged to consumers; forward/storage flatten via the helper.
+    capture_t capture = {{0}, 0, 0, false};
+    airdrop_cpio_stream_t stream;
+    airdrop_cpio_stream_init(&stream, capture_sink, &capture, SIZE_MAX);
+    CHECK(feed_archive(&stream, archive, length, 3) == AIRDROP_UPLOAD_OK);
+    CHECK(airdrop_cpio_stream_finish(&stream) == AIRDROP_UPLOAD_OK);
+    CHECK(stream.file_count == 2);
+    CHECK(strcmp(stream.files[0].name, first_name) == 0);
+    CHECK(strcmp(stream.files[1].name, second_name) == 0);
+    CHECK(capture.length == 8 && memcmp(capture.data, "img2img3", 8) == 0);
+
+    CHECK(strcmp(airdrop_upload_safe_basename(first_name), "IMG_2602.JPG") == 0);
+    CHECK(strcmp(airdrop_upload_safe_basename(second_name), "IMG_2603.JPG") == 0);
+    CHECK(strcmp(airdrop_upload_safe_basename("dir/file.txt"), "file.txt") == 0);
+    CHECK(strcmp(airdrop_upload_safe_basename("./a.png"), "a.png") == 0);
+    static const char *const unsafe_paths[] = {
+        NULL,
+        "",
+        ".",
+        "..",
+        "./",
+        "./.",
+        "./..",
+        "../escape.txt",
+        "/absolute.txt",
+        "dir/../escape.txt",
+        "dir/./file.txt",
+        "dir//file.txt",
+        "dir/",
+        "dir\\file.txt",
+        "./dir/../escape.txt",
+    };
+    for (size_t i = 0; i < sizeof(unsafe_paths) / sizeof(unsafe_paths[0]); ++i) {
+        CHECK(airdrop_upload_safe_basename(unsafe_paths[i]) == NULL);
+    }
+    char too_long[AIRDROP_UPLOAD_NAME_BYTES + 1];
+    memset(too_long, 'p', AIRDROP_UPLOAD_NAME_BYTES);
+    too_long[AIRDROP_UPLOAD_NAME_BYTES] = '\0';
+    CHECK(airdrop_upload_safe_basename(too_long) == NULL);
+}
+
 int main(void)
 {
     test_extract_multifile_unicode_empty_and_sidecar();
@@ -480,6 +563,7 @@ int main(void)
     test_name_safety_and_length_boundaries();
     test_stream_finish_and_error_boundaries();
     test_stream_entry_callbacks();
+    test_nested_wrapper_paths_and_safe_basename();
     if (failures != 0) {
         printf("airdrop_cpio: %d failure(s)\n", failures);
         return 1;

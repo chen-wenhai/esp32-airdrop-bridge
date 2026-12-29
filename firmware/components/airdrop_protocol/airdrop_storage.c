@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "airdrop_upload.h"
 #include "esp_log.h"
 #include "esp_partition.h"
 
@@ -25,17 +26,7 @@ static size_t metadata_offset(const esp_partition_t *partition)
 
 static const char *safe_basename(const char *name)
 {
-    if (name == NULL) {
-        return NULL;
-    }
-    if (name[0] == '.' && name[1] == '/') {
-        name += 2;
-    }
-    if (name[0] == '\0' || strchr(name, '/') != NULL || strchr(name, '\\') != NULL ||
-        strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
-        return NULL;
-    }
-    return name;
+    return airdrop_upload_safe_basename(name);
 }
 
 static void digest_hex(const uint8_t digest[32], char out[65])

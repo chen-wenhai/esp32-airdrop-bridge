@@ -160,33 +160,72 @@ static bool name_equals(const uint8_t *name, size_t length, const char *literal)
     return length == literal_length && memcmp(name, literal, length) == 0;
 }
 
-// Regular-file names must fit the bounded name field and must not be able to
-// escape a save directory. A single leading "./" is accepted because Apple
-// ODC archives commonly spell ordinary entries as "./name"; after that prefix
-// the value must be a plain basename without separators, embedded NULs, "."
-// or "..".
-static bool odc_name_is_safe(const uint8_t *name, size_t length)
+// Relative-path policy for regular entries: optional single leading "./",
+// then one or more non-empty path segments; no "."/".." segments, backslash,
+// embedded NUL, empty segment or trailing slash. length includes raw name bytes
+// (NULs are rejected). Safe nested paths occur in real iPhone multi-file
+// archives that wrap items in "./NSIRD_.../NAME".
+static bool odc_relative_path_is_safe(const uint8_t *name, size_t length,
+                                      size_t *basename_offset)
 {
-    if (name == NULL || length == 0 || length >= AIRDROP_UPLOAD_NAME_BYTES ||
-        memchr(name, '\0', length) != NULL) {
+    if (name == NULL || length == 0 || memchr(name, '\0', length) != NULL) {
         return false;
     }
     size_t offset = 0;
     if (length >= 2 && name[0] == '.' && name[1] == '/') {
         offset = 2;
     }
-    const size_t base_length = length - offset;
-    if (base_length == 0 ||
-        (base_length == 1 && name[offset] == '.') ||
-        (base_length == 2 && name[offset] == '.' && name[offset + 1] == '.')) {
+    if (offset >= length) {
         return false;
     }
+    size_t segment_start = offset;
     for (size_t i = offset; i < length; ++i) {
-        if (name[i] == '/' || name[i] == '\\') {
+        if (name[i] == '\\') {
             return false;
         }
+        if (name[i] != '/') {
+            continue;
+        }
+        const size_t segment_length = i - segment_start;
+        if (segment_length == 0 ||
+            (segment_length == 1 && name[segment_start] == '.') ||
+            (segment_length == 2 && name[segment_start] == '.' &&
+             name[segment_start + 1] == '.')) {
+            return false;
+        }
+        segment_start = i + 1;
+    }
+    const size_t final_length = length - segment_start;
+    if (final_length == 0 ||
+        (final_length == 1 && name[segment_start] == '.') ||
+        (final_length == 2 && name[segment_start] == '.' &&
+         name[segment_start + 1] == '.')) {
+        return false;
+    }
+    if (basename_offset != NULL) {
+        *basename_offset = segment_start;
     }
     return true;
+}
+
+static bool odc_name_is_safe(const uint8_t *name, size_t length)
+{
+    return name != NULL && length != 0 && length < AIRDROP_UPLOAD_NAME_BYTES &&
+           odc_relative_path_is_safe(name, length, NULL);
+}
+
+const char *airdrop_upload_safe_basename(const char *name)
+{
+    if (name == NULL) {
+        return NULL;
+    }
+    const size_t length = strlen(name);
+    size_t offset = 0;
+    if (length == 0 || length >= AIRDROP_UPLOAD_NAME_BYTES ||
+        !odc_relative_path_is_safe((const uint8_t *)name, length, &offset)) {
+        return NULL;
+    }
+    return name + offset;
 }
 
 airdrop_upload_result_t airdrop_cpio_extract(const uint8_t *cpio, size_t cpio_len,
