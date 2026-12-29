@@ -11,6 +11,7 @@
 
 #include "airdrop_forward.h"
 #include "airdrop_sender.h"
+#include "airdrop_uti.h"
 #include "airdrop_sender_peer.h"
 #include "airdrop_sender_session.h"
 #include "airdrop_sender_tls.h"
@@ -104,55 +105,6 @@ static bool state_can_replace_file(sender_service_state_t state)
 {
     return state == SENDER_SERVICE_IDLE || state == SENDER_SERVICE_STAGED ||
            state == SENDER_SERVICE_COMPLETE || state == SENDER_SERVICE_FAILED;
-}
-
-static bool extension_is(const char *name, const char *extension)
-{
-    const char *dot = strrchr(name, '.');
-    if (dot == NULL || dot[1] == '\0') {
-        return false;
-    }
-    ++dot;
-    while (*dot != '\0' && *extension != '\0') {
-        unsigned char a = (unsigned char)*dot++;
-        unsigned char b = (unsigned char)*extension++;
-        if (a >= 'A' && a <= 'Z') {
-            a = (unsigned char)(a + ('a' - 'A'));
-        }
-        if (b >= 'A' && b <= 'Z') {
-            b = (unsigned char)(b + ('a' - 'A'));
-        }
-        if (a != b) {
-            return false;
-        }
-    }
-    return *dot == '\0' && *extension == '\0';
-}
-
-static const char *file_type_for_name(const char *name)
-{
-    static const struct {
-        const char *extension;
-        const char *uti;
-    } types[] = {
-        {"png", "public.png"},        {"jpg", "public.jpeg"},       {"jpeg", "public.jpeg"},
-        {"heic", "public.heic"},      {"heif", "public.heif"},      {"gif", "com.compuserve.gif"},
-        {"pdf", "com.adobe.pdf"},     {"txt", "public.plain-text"}, {"md", "net.daringfireball.markdown"},
-        {"rtf", "public.rtf"},        {"csv", "public.comma-separated-values-text"},
-        {"json", "public.json"},      {"xml", "public.xml"},        {"html", "public.html"},
-        {"zip", "public.zip-archive"},{"mp4", "public.mpeg-4"},     {"mov", "com.apple.quicktime-movie"},
-        {"mp3", "public.mp3"},        {"m4a", "public.mpeg-4-audio"},{"wav", "com.microsoft.waveform-audio"},
-        {"webp", "org.webmproject.webp"}, {"bmp", "com.microsoft.bmp"}, {"tiff", "public.tiff"},
-        {"doc", "com.microsoft.word.doc"}, {"docx", "org.openxmlformats.wordprocessingml.document"},
-        {"xls", "com.microsoft.excel.xls"}, {"xlsx", "org.openxmlformats.spreadsheetml.sheet"},
-        {"ppt", "com.microsoft.powerpoint.ppt"}, {"pptx", "org.openxmlformats.presentationml.presentation"},
-    };
-    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
-        if (extension_is(name, types[i].extension)) {
-            return types[i].uti;
-        }
-    }
-    return "public.data";
 }
 
 static void set_state(sender_service_state_t state, const char *error)
@@ -459,7 +411,7 @@ static void sender_service_task(void *argument)
             continue;
         }
         ESP_LOGI(TAG, "SENDER-START name=\"%s\" size=%u type=%s max=%u", name, (unsigned)file_size,
-                 file_type_for_name(name), (unsigned)AIRDROP_SENDER_SERVICE_MAX_FILE_BYTES);
+                 airdrop_uti_for_file_name(name), (unsigned)AIRDROP_SENDER_SERVICE_MAX_FILE_BYTES);
         const esp_err_t wake_result = ble_airdrop_start(CONFIG_BRIDGE_BLE_AIRDROP_DURATION_MS);
         if (wake_result != ESP_OK) {
             ESP_LOGW(TAG, "SENDER-BLE wake trigger result=%s", esp_err_to_name(wake_result));
@@ -514,7 +466,7 @@ static void sender_service_task(void *argument)
         job.port = peer.port;
         job.sender_computer_name = "ESP32 Bridge";
         job.file_name = name;
-        job.file_type = file_type_for_name(name);
+        job.file_type = airdrop_uti_for_file_name(name);
         job.file_size = file_size;
         job.payload = NULL;
         job.payload_bytes = 0;
@@ -636,7 +588,7 @@ esp_err_t airdrop_sender_service_stage_begin(uint32_t size, const char *name)
         heap_caps_free(old);
     }
     ESP_LOGI(TAG, "SENDER-STAGE begin name=\"%s\" size=%u type=%s", safe, (unsigned)size,
-             file_type_for_name(safe));
+             airdrop_uti_for_file_name(safe));
     return ESP_OK;
 }
 
