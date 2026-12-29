@@ -20,6 +20,7 @@ static bool host_started;
 static bool advertising;
 static bool host_synced;
 static bool stopping;
+static bool wake_cancelled;
 static uint32_t advertisement_generation;
 static int64_t advertisement_deadline_us;
 static SemaphoreHandle_t state_lock;
@@ -103,7 +104,7 @@ static void on_sync(void)
     if (state_lock != NULL) {
         xSemaphoreTake(state_lock, portMAX_DELAY);
         host_synced = true;
-        should_advertise = host_started && !stopping;
+        should_advertise = host_started && !stopping && !wake_cancelled;
         xSemaphoreGive(state_lock);
     }
     if (should_advertise) {
@@ -168,6 +169,7 @@ static void cleanup_task(void *context)
         host_synced = false;
         stopping = false;
         advertising = false;
+        wake_cancelled = false;
         xSemaphoreGive(state_lock);
         ESP_LOGI(TAG, "AirDrop BLE cleanup stop=%d deinit=%s generation=%u",
                  stop_result, esp_err_to_name(deinit_result), (unsigned)generation);
@@ -209,6 +211,7 @@ esp_err_t ble_airdrop_start(uint32_t duration_ms)
             advertisement_ms = duration_ms;
             advertisement_deadline_us =
                 esp_timer_get_time() + (int64_t)duration_ms * 1000LL;
+            wake_cancelled = false;
             ++advertisement_generation;
             const bool synced = host_synced;
             const bool was_advertising = advertising;
@@ -262,6 +265,7 @@ esp_err_t ble_airdrop_start(uint32_t duration_ms)
         host_synced = false;
         stopping = false;
         advertising = false;
+        wake_cancelled = false;
         host_started = true;
         xSemaphoreGive(state_lock);
         nimble_port_freertos_init(host_task);
@@ -280,6 +284,7 @@ esp_err_t ble_airdrop_start(uint32_t duration_ms)
             host_synced = false;
             stopping = false;
             advertising = false;
+            wake_cancelled = false;
             xSemaphoreGive(state_lock);
             ESP_LOGE(TAG, "BLE cleanup task create failed; stop=%d deinit=%s",
                      stop_result, esp_err_to_name(deinit_result));
@@ -290,4 +295,23 @@ esp_err_t ble_airdrop_start(uint32_t duration_ms)
         xSemaphoreGive(lifecycle_lock);
         return ESP_OK;
     }
+}
+
+esp_err_t ble_airdrop_stop(void)
+{
+    if (state_lock == NULL || lifecycle_lock == NULL) {
+        return ESP_OK;
+    }
+    // Serialize the request with ble_airdrop_start() and cleanup_task(), but
+    // do not wait for the whole NimBLE teardown here: cleanup_task observes
+    // the expired deadline and performs the stop/deinit asynchronously.
+    xSemaphoreTake(lifecycle_lock, portMAX_DELAY);
+    xSemaphoreTake(state_lock, portMAX_DELAY);
+    if (host_started) {
+        advertisement_deadline_us = 0;
+        wake_cancelled = true;
+    }
+    xSemaphoreGive(state_lock);
+    xSemaphoreGive(lifecycle_lock);
+    return ESP_OK;
 }

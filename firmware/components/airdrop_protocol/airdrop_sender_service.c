@@ -256,6 +256,7 @@ static void stop_discovery(void)
 static void discard_staged_after_cancel(void)
 {
     stop_discovery();
+    (void)ble_airdrop_stop();
     uint8_t *old = NULL;
     xSemaphoreTake(service_lock, portMAX_DELAY);
     old = staged_file;
@@ -495,6 +496,9 @@ static void sender_service_task(void *argument)
                 discard_staged_after_cancel();
                 continue;
             }
+            // No further BLE wake is useful after discovery failed/timed out;
+            // release the controller/radio before returning to idle.
+            (void)ble_airdrop_stop();
             bool had_candidates = false;
             portENTER_CRITICAL(&peer_lock);
             for (size_t i = 0; i < peer_table.count; ++i) {
@@ -514,6 +518,12 @@ static void sender_service_task(void *argument)
             discard_staged_after_cancel();
             continue;
         }
+        // The target is chosen and mDNS discovery is complete; BLE wake is no
+        // longer needed. Release the NimBLE controller early so it stops
+        // sharing radio time with TCP/TLS/AWDL and the upcoming Upload.
+        const esp_err_t ble_stop_result = ble_airdrop_stop();
+        ESP_LOGI(TAG, "SENDER-BLE stop after_peer=1 result=%s",
+                 esp_err_to_name(ble_stop_result));
         stop_discovery();
         set_state(SENDER_SERVICE_PEER_FOUND, NULL);
         char peer_address[64] = {0};
