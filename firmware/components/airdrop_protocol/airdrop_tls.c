@@ -10,6 +10,7 @@
 
 #include "sdkconfig.h"
 #include "airdrop_http.h"
+#include "airdrop_receiver_session.h"
 #include "airdrop_sender.h"
 #if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_STORAGE
 #include "airdrop_storage.h"
@@ -103,6 +104,7 @@ enum {
 static const char *TAG = "airdrop_tls";
 static uint16_t listener_port;
 static bool listener_started;
+static airdrop_receiver_session_table_t receiver_sessions;
 /* Readable in the HTTP /Ask drain: a pending accept means sharingd has read
  * our 200 and opened /Upload on a fresh connection (ESP32Drop sv_peer_waiting). */
 static int tls_listener_backlog_fd = -1;
@@ -243,6 +245,7 @@ typedef struct {
     unsigned connection;
     unsigned source_port;
     char source[INET6_ADDRSTRLEN];
+    uint8_t source_ipv6[16];
     unsigned slot_index;
     bool tls_connected;
     int last_status;
@@ -1559,6 +1562,7 @@ static void handle_connection(int client_fd, const struct sockaddr_in6 *source, 
 #endif
     slot->source_port = (unsigned)ntohs(source->sin6_port);
     (void)inet6_ntoa_r(source->sin6_addr, slot->source, sizeof(slot->source));
+    memcpy(slot->source_ipv6, source->sin6_addr.s6_addr, sizeof(slot->source_ipv6));
 #if CONFIG_BRIDGE_AIRDROP_TLS_FAILURE_SUMMARY
     tls_diag_reset(&slot->diag);
 #endif
@@ -2196,6 +2200,8 @@ static bool dual_slot_setup(void *context, unsigned slot_index, int conn_id)
 #endif
     slot->source_port = (unsigned)ntohs(tls_pending_source.sin6_port);
     (void)inet6_ntoa_r(tls_pending_source.sin6_addr, slot->source, sizeof(slot->source));
+    memcpy(slot->source_ipv6, tls_pending_source.sin6_addr.s6_addr,
+           sizeof(slot->source_ipv6));
     (void)fcntl(conn_id, F_SETFL, fcntl(conn_id, F_GETFL, 0) | O_NONBLOCK);
     const int no_delay = 1;
     (void)setsockopt(conn_id, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay));
@@ -2529,6 +2535,7 @@ esp_err_t airdrop_tls_listener_start(uint16_t port)
              (unsigned)TLS_REQUEST_BYTES, (unsigned)TLS_DECODED_BODY_BYTES);
 #endif
     listener_port = port;
+    airdrop_receiver_session_table_init(&receiver_sessions);
 #if CONFIG_BRIDGE_AIRDROP_TLS_TRACE
     awdl_tls_trace_reset();
 #endif

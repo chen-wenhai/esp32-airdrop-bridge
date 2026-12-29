@@ -7,6 +7,7 @@ typedef struct {
     uint64_t bytes;
     bool forward_failed;
     airdrop_upload_result_t forward_result;
+    airdrop_receiver_session_t *session;
 } forward_upload_emit_t;
 
 static bool forward_upload_emit(void *context, const uint8_t *data, size_t length)
@@ -22,6 +23,10 @@ static bool forward_upload_emit(void *context, const uint8_t *data, size_t lengt
                  (unsigned long long)emit->bytes);
         return false;
     }
+    if (emit->session != NULL) {
+        (void)airdrop_receiver_session_add_received(emit->session, length,
+                                                    (uint64_t)esp_timer_get_time());
+    }
     return true;
 }
 
@@ -35,7 +40,8 @@ static int serve_upload_forward_fail(tls_slot_t *slot, const char *reason,
 }
 
 static int serve_upload_forward(tls_slot_t *slot, size_t header_bytes,
-                                size_t received, bool chunked, size_t content_length)
+                                size_t received, bool chunked, size_t content_length,
+                                airdrop_receiver_session_t *session)
 {
 #if CONFIG_BRIDGE_AIRDROP_UI_LATENCY_PROBE
     slot->probe_route = TLS_PROBE_ROUTE_UPLOAD;
@@ -101,6 +107,7 @@ static int serve_upload_forward(tls_slot_t *slot, size_t header_bytes,
     }
 
     forward_upload_emit_t emit = {0};
+    emit.session = session;
     airdrop_chunk_stream_t chunk_state;
     airdrop_chunk_stream_init(&chunk_state);
     size_t body_bytes = 0;

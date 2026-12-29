@@ -334,6 +334,21 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME airdrop_cpio COMMAND test_airdrop_cpio)
 
+add_executable(test_airdrop_receiver_session test_airdrop_receiver_session.c
+               "${airdrop_protocol_dir}/airdrop_receiver_session.c")
+target_include_directories(test_airdrop_receiver_session PRIVATE
+                           "${airdrop_protocol_dir}/include")
+set_target_properties(test_airdrop_receiver_session PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_airdrop_receiver_session PRIVATE /W4 /WX)
+    target_compile_definitions(test_airdrop_receiver_session PRIVATE
+                               _CRT_SECURE_NO_WARNINGS)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_airdrop_receiver_session PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME airdrop_receiver_session COMMAND test_airdrop_receiver_session)
+
 add_executable(test_airdrop_download test_airdrop_download.c
                "${airdrop_protocol_dir}/airdrop_download.c")
 target_include_directories(test_airdrop_download PRIVATE

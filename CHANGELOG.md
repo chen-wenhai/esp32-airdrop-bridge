@@ -1,5 +1,20 @@
 # 变更记录
 
+## 2026-12-29 · R13：Receiver Session Manager（Ask/Upload 会话关联、可选 TransferID、单活动与超时）
+
+- **新增纯 C 会话模块**：`firmware/components/airdrop_protocol/airdrop_receiver_session.c` / `include/airdrop_receiver_session.h`（已加入组件 CMake 与主机测试）。状态：`IDLE / ASK_PENDING / ASK_ACKED / RECEIVING / COMPLETE / ABORTED`；表大小 `AIRDROP_RECEIVER_SESSION_MAX=4`，单调递增 `generation`（32 位回绕跳过 0）；会话字段含 `peer_ipv6[16]`、`created_at_us`、`last_activity_us`、可选 `transfer_id[64]`（`has_transfer_id`）、`expected_file_count/expected_total_bytes`（预留）、`received_bytes`、`ask_seen/upload_started/completed`。
+- **关联与限制语义**：
+  - `/Ask` 开始：同 peer 且仍 pending 的重复 Ask 合并到同一 generation（可选 TransferID 缺失时允许，已有 ID 与不同 ID 冲突返回 `transfer_id_mismatch`）；有 RECEIVING 活动传输时同 peer 返回 `duplicate`、其他 peer 返回 `busy`；表满返回 `busy`。
+  - `/Upload` 开始：必须存在同 peer 的 pending Ask（`ASK_PENDING`/`ASK_ACKED`），否则 `no_ask`；另一 peer 正在 RECEIVING 返回 `busy`，同 peer 重复 Upload 返回 `duplicate`；TransferID 可选，双方都有值时必须一致。`add_received` 累计并饱和于 `UINT64_MAX`、刷新活动时间；`complete` 置 `COMPLETE/completed=true`，`abort` 幂等置 `ABORTED`，`upload_started` 开始后保持。
+  - `expire`：pending Ask 120 s 未活动过期；RECEIVING 会话 300 s 未活动过期；时间戳倒退不误过期。
+- **TLS/HTTP 接线**：`tls_slot_t` 新增 `source_ipv6[16]`，单连接路径 `handle_connection()` 与双槽/racing 路径 `dual_slot_setup()` 均从 accept source 填充；`airdrop_tls_listener_start()` 初始化全局 `receiver_sessions`。
+  - `serve_http_early.inc`：`/Ask` 在发送 header-first 200 前调用 `ask_begin`（失败返回 503/409，不创建半会话），发送成功后 `ask_acknowledged`，发送失败 `abort`；`/Upload` 在进入流式转发/旧存储路径前调用 `upload_begin`（无 Ask/TransferID 冲突等返回 409，busy 返回 503），完成后按 `serve_upload_forward`/`serve_upload` 返回值调用 `complete` 或 `abort`；日志 `AIRDROP-RECEIVER-SESSION event=ask/ask-ack/upload-begin/complete/abort/reject/response-fail ...`。
+  - 仅当请求头存在非空 `TransferID` 头时传入；真实 iPhone 的 Ask/Upload 头虽无该字段也可正常关联，不强制要求。
+  - `serve_upload_forward()` 增加 session 参数，`forward_upload_emit()` 每成功喂入数据后调用 `add_received` 累计接收字节；不改 Relay/DVZip/CPIO 流程。
+- **测试**：新增 `tests/test_airdrop_receiver_session.c` 与 CTest `airdrop_receiver_session`（第 30 项）：跨连接 Ask→Ask ACK→重复 Ask 合并→Upload（同 peer、可选 TransferID、冲突 ID 拒绝）→add_received→complete/abort→重放拒绝/新 generation；无 Ask Upload 拒绝；不同 peer BUSY/DUPLICATE；重复 Upload 不重置进度；Ask/Active 超时边界（timeout-1/恰好 timeout）、时间倒退不误过期；4 槽容量满 BUSY、abort 后复用、generation 32 位回绕；无效 peer/参数/ID 长度、状态错误与幂等 abort；`add_received` 溢出饱和。原 29 项测试全部通过。
+- **验证**：主机 CTest **30/30**（MinGW GCC 8.1.0，临时目录）；ESP-IDF v6.1.1 按 duplex overlay 链完整构建成功，产物 `idf-build-duplex/s3_bridge_usb_ncm.bin` **1,254,080 B / sha256 `C5596885C4679E7597FE443084F12C7F2AE24C8BA0B0CF0E8C2ABE100836AFD8`**，修改文件无新增告警。构建目录已清理；**未烧录、未进行真实 iPhone 测试**。
+- **当前边界/待验证**：HTTP listener 仍保持一连接一请求的已验证行为（未实现同一 TLS 连接 keep-alive 多请求循环；会话本身不依赖连接，同 peer 跨连接已验证）；真实 iPhone `/Ask` 的 99 B 请求头无 TransferID、body 仍 Header-first 后丢弃不解析，因此真实路径按 IPv6+时序关联；`expected_file_count/expected_total_bytes` 字段预留未填充；旧 storage 路径未接入接收进度累计（仅 complete/abort）；同 peer 重复 Ask 在另一 peer RECEIVING 时若自身已有 pending 会被合并（不新建会话）；真实设备需重点验证正常 Ask→Upload 接收、错误 Upload 409/503、取消重试与多轮连续传输。
+
 ## 2026-12-29 · R12-0：主机测试 sanitizer 开关与确定性变异/模糊冒烟
 
 - **CMake sanitizer 开关**：`tests/CMakeLists.txt` 新增 `BRIDGE_HOST_SANITIZERS`（默认 OFF）；MSVC 为所有测试目标添加 `/fsanitize=address`（需带 ASan 运行时的工具集，本机使用 MSVC 14.44）；GCC/Clang 添加 `-fsanitize=address,undefined -fno-omit-frame-pointer` 编译与链接选项；其他编译器配置时报错。MSVC 下 `puff.c` 同样忽略第三方告警（`/w`）。

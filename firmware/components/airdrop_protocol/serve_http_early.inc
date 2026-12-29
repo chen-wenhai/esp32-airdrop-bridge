@@ -176,12 +176,52 @@ static int serve_http(tls_slot_t *slot)
     const bool chunked = airdrop_has_chunked_transfer_encoding(request_buffer, header_bytes);
 
     if (upload) {
+        char upload_transfer_id[AIRDROP_RECEIVER_SESSION_TRANSFER_ID_BYTES] = "";
+        const char *transfer_id = NULL;
+        if (header_value(request_buffer, header_bytes, "TransferID", upload_transfer_id,
+                         sizeof(upload_transfer_id)) &&
+            upload_transfer_id[0] != '\0') {
+            transfer_id = upload_transfer_id;
+        }
+        airdrop_receiver_session_t *upload_session = NULL;
+        const airdrop_receiver_session_result_t session_result =
+            airdrop_receiver_session_upload_begin(
+                &receiver_sessions, slot->source_ipv6, (uint64_t)esp_timer_get_time(),
+                transfer_id, &upload_session);
+        if (session_result != AIRDROP_RECEIVER_SESSION_OK) {
+            ESP_LOGW(TAG, "AIRDROP-RECEIVER-SESSION upload-reject result=%s peer=%s",
+                     airdrop_receiver_session_result_name(session_result), slot->source);
+            const bool busy = session_result == AIRDROP_RECEIVER_SESSION_ERR_BUSY;
+            int reject_status = 0;
+            (void)send_upload_status(slot, busy ? 503 : 409,
+                                     busy ? "Service Unavailable" : "Conflict",
+                                     &reject_status);
+            return -2;
+        }
+        ESP_LOGI(TAG, "AIRDROP-RECEIVER-SESSION event=upload-begin gen=%u state=%s peer=%s",
+                 (unsigned)upload_session->generation,
+                 airdrop_receiver_session_state_name(upload_session->state), slot->source);
+        int upload_status;
 #if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
-        return serve_upload_forward(slot, header_bytes, received, chunked, body_bytes);
+        upload_status = serve_upload_forward(slot, header_bytes, received, chunked, body_bytes,
+                                              upload_session);
 #else
         /* Unchanged verified path: streaming /Upload -> raw flash storage. */
-        return serve_upload(slot, header_bytes, received, chunked, body_bytes);
+        upload_status = serve_upload(slot, header_bytes, received, chunked, body_bytes);
 #endif
+        const uint64_t end_us = (uint64_t)esp_timer_get_time();
+        const airdrop_receiver_session_result_t finish_result =
+            upload_status == 0 ? airdrop_receiver_session_complete(upload_session, end_us)
+                               : airdrop_receiver_session_abort(upload_session, end_us);
+        ESP_LOGI(TAG,
+                 "AIRDROP-RECEIVER-SESSION event=%s result=%s gen=%u state=%s received=%llu "
+                 "peer=%s",
+                 upload_status == 0 ? "complete" : "abort",
+                 airdrop_receiver_session_result_name(finish_result),
+                 (unsigned)upload_session->generation,
+                 airdrop_receiver_session_state_name(upload_session->state),
+                 (unsigned long long)upload_session->received_bytes, slot->source);
+        return upload_status;
     }
     if (!discover && !ask) {
         static const uint8_t not_found[] =
@@ -191,6 +231,33 @@ static int serve_http(tls_slot_t *slot)
         (void)tls_write_all(slot, not_found, sizeof(not_found) - 1, response_deadline, &status);
         log_request_summary(request_buffer, received, header_bytes, 0, chunked);
         return -2;
+    }
+    airdrop_receiver_session_t *ask_session = NULL;
+    if (ask) {
+        char ask_transfer_id[AIRDROP_RECEIVER_SESSION_TRANSFER_ID_BYTES] = "";
+        const char *transfer_id = NULL;
+        if (header_value(request_buffer, header_bytes, "TransferID", ask_transfer_id,
+                         sizeof(ask_transfer_id)) &&
+            ask_transfer_id[0] != '\0') {
+            transfer_id = ask_transfer_id;
+        }
+        const airdrop_receiver_session_result_t session_result =
+            airdrop_receiver_session_ask_begin(&receiver_sessions, slot->source_ipv6,
+                                               (uint64_t)esp_timer_get_time(), transfer_id,
+                                               &ask_session);
+        if (session_result != AIRDROP_RECEIVER_SESSION_OK) {
+            ESP_LOGW(TAG, "AIRDROP-RECEIVER-SESSION ask-reject result=%s peer=%s",
+                     airdrop_receiver_session_result_name(session_result), slot->source);
+            const bool busy = session_result == AIRDROP_RECEIVER_SESSION_ERR_BUSY;
+            int reject_status = 0;
+            (void)send_upload_status(slot, busy ? 503 : 409,
+                                     busy ? "Service Unavailable" : "Conflict",
+                                     &reject_status);
+            return -2;
+        }
+        ESP_LOGI(TAG, "AIRDROP-RECEIVER-SESSION event=ask result=ok gen=%u state=%s peer=%s",
+                 (unsigned)ask_session->generation,
+                 airdrop_receiver_session_state_name(ask_session->state), slot->source);
     }
     /* Contract shared with the host test: these routes never wait for a body. */
     (void)airdrop_http_responds_before_body(route);
@@ -239,6 +306,17 @@ static int serve_http(tls_slot_t *slot)
     }
 #endif
     if (!response_sent) {
+        if (ask && ask_session != NULL) {
+            const uint64_t now_us = (uint64_t)esp_timer_get_time();
+            const airdrop_receiver_session_result_t abort_result =
+                airdrop_receiver_session_abort(ask_session, now_us);
+            ESP_LOGI(TAG,
+                     "AIRDROP-RECEIVER-SESSION event=ask-response-fail result=%s gen=%u state=%s "
+                     "peer=%s",
+                     airdrop_receiver_session_result_name(abort_result),
+                     (unsigned)ask_session->generation,
+                     airdrop_receiver_session_state_name(ask_session->state), slot->source);
+        }
         return status;
     }
     ESP_LOGI(TAG, "AIRDROP-HTTP-200 route=%s content_type=%s body=%u early=1 "
@@ -247,6 +325,15 @@ static int serve_http(tls_slot_t *slot)
              (unsigned)header_bytes, (unsigned)received, (unsigned)leftover_bytes,
              chunked ? 1u : 0u);
     log_request_summary(request_buffer, received, header_bytes, 0, chunked);
+    if (ask && ask_session != NULL) {
+        const uint64_t now_us = (uint64_t)esp_timer_get_time();
+        const airdrop_receiver_session_result_t ack_result =
+            airdrop_receiver_session_ask_acknowledged(ask_session, now_us);
+        ESP_LOGI(TAG, "AIRDROP-RECEIVER-SESSION event=ask-ack result=%s gen=%u state=%s peer=%s",
+                 airdrop_receiver_session_result_name(ack_result),
+                 (unsigned)ask_session->generation,
+                 airdrop_receiver_session_state_name(ask_session->state), slot->source);
+    }
     if (ask) {
         tls_ask_drain_until_upload(slot, leftover_bytes);
     } else {
