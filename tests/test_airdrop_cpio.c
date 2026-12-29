@@ -331,10 +331,10 @@ static void test_stream_finish_and_error_boundaries(void)
     CHECK(airdrop_cpio_stream_finish(&stream) == AIRDROP_UPLOAD_OK);
     CHECK(capture.length == sizeof(payload));
 
-    // Five regular files exceed the fixed four-file stream table.
+    // Nine regular files exceed the fixed eight-entry stream table.
     static uint8_t too_many[4096];
     size_t pos = 0;
-    for (unsigned i = 0; i < 5; ++i) {
+    for (unsigned i = 0; i < 9; ++i) {
         char name[32];
         snprintf(name, sizeof(name), "file%u.bin", i);
         pos = append_cstr_entry(too_many, sizeof(too_many), pos, i + 1, 0100644, name,
@@ -380,12 +380,106 @@ static void test_stream_finish_and_error_boundaries(void)
     CHECK(airdrop_cpio_extract(broken, 20, files, 4, &count) == AIRDROP_UPLOAD_ERR_TRUNCATED);
 }
 
+typedef struct {
+    char names[8][64];
+    size_t sizes[8];
+    size_t begins;
+    size_t ends;
+    size_t fail_begin_at;
+    size_t fail_end_at;
+} entry_trace_t;
+
+static bool trace_begin(void *context, const char *name, size_t declared_size)
+{
+    entry_trace_t *trace = context;
+    if (trace->fail_begin_at != 0 && trace->begins + 1 == trace->fail_begin_at) {
+        return false;
+    }
+    if (trace->begins >= 8 || name == NULL) {
+        return false;
+    }
+    snprintf(trace->names[trace->begins], sizeof(trace->names[0]), "%s", name);
+    trace->sizes[trace->begins] = declared_size;
+    ++trace->begins;
+    return true;
+}
+
+static bool trace_end(void *context, const char *name, size_t declared_size)
+{
+    entry_trace_t *trace = context;
+    if (trace->fail_end_at != 0 && trace->ends + 1 == trace->fail_end_at) {
+        return false;
+    }
+    if (trace->ends >= trace->begins || trace->sizes[trace->ends] != declared_size ||
+        strcmp(trace->names[trace->ends], name) != 0) {
+        return false;
+    }
+    ++trace->ends;
+    return true;
+}
+
+static void test_stream_entry_callbacks(void)
+{
+    static uint8_t archive[8192];
+    const size_t length = build_multi_archive(archive, sizeof(archive), true, false, true);
+    CHECK(length > 0);
+    capture_t capture = {{0}, 0, 0, false};
+    entry_trace_t trace = {0};
+    airdrop_cpio_stream_t stream;
+    airdrop_cpio_stream_init(&stream, capture_sink, &capture, SIZE_MAX);
+    airdrop_cpio_stream_set_entry_callbacks(&stream, trace_begin, trace_end, &trace);
+    CHECK(feed_archive(&stream, archive, length, 1) == AIRDROP_UPLOAD_OK);
+    CHECK(airdrop_cpio_stream_finish(&stream) == AIRDROP_UPLOAD_OK);
+    CHECK(trace.begins == 5 && trace.ends == 5);
+    CHECK(strcmp(trace.names[0], "alpha.txt") == 0 && trace.sizes[0] == 5);
+    CHECK(strcmp(trace.names[1], "._alpha.txt") == 0 && trace.sizes[1] == 3);
+    CHECK(strcmp(trace.names[2], "\xE6\xB5\x8B\xE8\xAF\x95.txt") == 0 &&
+          trace.sizes[2] == 3);
+    CHECK(strcmp(trace.names[3], "empty.bin") == 0 && trace.sizes[3] == 0);
+    CHECK(strcmp(trace.names[4], "./prefixed.txt") == 0 && trace.sizes[4] == 6);
+    CHECK(stream.entry_open == false && capture.length == 17);
+
+    // Begin failure aborts before payload is delivered and surfaces ERR_SINK.
+    capture = (capture_t){{0}, 0, 0, false};
+    trace = (entry_trace_t){0};
+    trace.fail_begin_at = 3;
+    airdrop_cpio_stream_init(&stream, capture_sink, &capture, SIZE_MAX);
+    airdrop_cpio_stream_set_entry_callbacks(&stream, trace_begin, trace_end, &trace);
+    CHECK(feed_archive(&stream, archive, length, 7) == AIRDROP_UPLOAD_ERR_SINK);
+    CHECK(trace.begins == 2 && trace.ends == 2);
+    CHECK(capture.length == 8); // alpha.txt + sidecar only
+    CHECK(airdrop_cpio_stream_finish(&stream) == AIRDROP_UPLOAD_ERR_CORRUPT);
+
+    // End failure for the zero-byte entry fires during header/name handling.
+    capture = (capture_t){{0}, 0, 0, false};
+    trace = (entry_trace_t){0};
+    trace.fail_end_at = 4;
+    airdrop_cpio_stream_init(&stream, capture_sink, &capture, SIZE_MAX);
+    airdrop_cpio_stream_set_entry_callbacks(&stream, trace_begin, trace_end, &trace);
+    CHECK(feed_archive(&stream, archive, length, 5) == AIRDROP_UPLOAD_ERR_SINK);
+    CHECK(trace.begins == 4 && trace.ends == 3);
+    CHECK(airdrop_cpio_stream_finish(&stream) == AIRDROP_UPLOAD_ERR_CORRUPT);
+
+    // A trailer-only archive never calls entry callbacks.
+    static uint8_t trailer_only[256];
+    const size_t trailer_length =
+        append_trailer(trailer_only, sizeof(trailer_only), 0);
+    trace = (entry_trace_t){0};
+    airdrop_cpio_stream_init(&stream, NULL, NULL, SIZE_MAX);
+    airdrop_cpio_stream_set_entry_callbacks(&stream, trace_begin, trace_end, &trace);
+    CHECK(trailer_length > 0);
+    CHECK(feed_archive(&stream, trailer_only, trailer_length, 1) == AIRDROP_UPLOAD_OK);
+    CHECK(airdrop_cpio_stream_finish(&stream) == AIRDROP_UPLOAD_OK);
+    CHECK(trace.begins == 0 && trace.ends == 0);
+}
+
 int main(void)
 {
     test_extract_multifile_unicode_empty_and_sidecar();
     test_stream_multifile_unicode_empty_and_trailer_without_padding();
     test_name_safety_and_length_boundaries();
     test_stream_finish_and_error_boundaries();
+    test_stream_entry_callbacks();
     if (failures != 0) {
         printf("airdrop_cpio: %d failure(s)\n", failures);
         return 1;

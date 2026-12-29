@@ -9,7 +9,7 @@
 // inflater uses ESP32-S3 ROM tinfl on the target and an injected implementation
 // on the host. All outputs are caller-owned bounded buffers.
 
-#define AIRDROP_UPLOAD_MAX_FILES 4
+#define AIRDROP_UPLOAD_MAX_FILES 8
 #define AIRDROP_UPLOAD_NAME_BYTES 64
 
 typedef enum {
@@ -81,6 +81,15 @@ const char *airdrop_upload_result_name(airdrop_upload_result_t result);
 typedef bool (*airdrop_upload_sink_fn)(void *context, const char *name,
                                        size_t declared_size,
                                        const uint8_t *data, size_t len);
+// Optional per-entry lifecycle callbacks for incremental CPIO. begin() fires
+// once when a regular file's header/name is accepted (before any payload);
+// end() fires once after its last payload byte, or immediately for a zero-byte
+// file. They allow a consumer to publish per-file metadata and release the
+// bounded relay before the next entry begins. Returning false aborts parsing
+// with AIRDROP_UPLOAD_ERR_SINK. AppleDouble/ordinary entries all receive the
+// callbacks; the consumer decides which to forward.
+typedef bool (*airdrop_cpio_entry_fn)(void *context, const char *name,
+                                      size_t declared_size);
 
 typedef struct {
     char name[AIRDROP_UPLOAD_NAME_BYTES];
@@ -106,14 +115,22 @@ typedef struct {
     airdrop_upload_stream_file_t files[AIRDROP_UPLOAD_MAX_FILES];
     airdrop_upload_sink_fn sink;
     void *sink_context;
+    airdrop_cpio_entry_fn entry_begin;
+    airdrop_cpio_entry_fn entry_end;
+    void *entry_context;
     uint8_t phase;
     bool regular;
     bool trailer;
+    bool entry_open;
 } airdrop_cpio_stream_t;
 
 void airdrop_cpio_stream_init(airdrop_cpio_stream_t *stream,
                               airdrop_upload_sink_fn sink, void *sink_context,
                               size_t max_output_bytes);
+void airdrop_cpio_stream_set_entry_callbacks(airdrop_cpio_stream_t *stream,
+                                            airdrop_cpio_entry_fn begin,
+                                            airdrop_cpio_entry_fn end,
+                                            void *entry_context);
 airdrop_upload_result_t airdrop_cpio_stream_feed(airdrop_cpio_stream_t *stream,
                                                  const uint8_t *data, size_t length);
 airdrop_upload_result_t airdrop_cpio_stream_finish(const airdrop_cpio_stream_t *stream);

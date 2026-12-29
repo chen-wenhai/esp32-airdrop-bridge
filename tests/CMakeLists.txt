@@ -349,6 +349,40 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME airdrop_receiver_session COMMAND test_airdrop_receiver_session)
 
+add_executable(test_airdrop_forward_queue test_airdrop_forward_queue.c
+               "${airdrop_protocol_dir}/airdrop_forward_queue.c")
+target_include_directories(test_airdrop_forward_queue PRIVATE
+                           "${airdrop_protocol_dir}/include")
+set_target_properties(test_airdrop_forward_queue PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_airdrop_forward_queue PRIVATE /W4 /WX)
+    target_compile_definitions(test_airdrop_forward_queue PRIVATE
+                               _CRT_SECURE_NO_WARNINGS)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_airdrop_forward_queue PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME airdrop_forward_queue COMMAND test_airdrop_forward_queue)
+
+add_executable(test_airdrop_forward test_airdrop_forward.c freertos_stub.c
+               "${airdrop_protocol_dir}/airdrop_forward.c"
+               "${airdrop_protocol_dir}/airdrop_forward_queue.c"
+               "${airdrop_protocol_dir}/airdrop_relay.c"
+               "${airdrop_protocol_dir}/airdrop_dvzip_stream.c"
+               "${airdrop_protocol_dir}/airdrop_upload.c")
+target_include_directories(test_airdrop_forward PRIVATE
+                           "${CMAKE_CURRENT_SOURCE_DIR}/stubs"
+                           "${airdrop_protocol_dir}/include")
+set_target_properties(test_airdrop_forward PROPERTIES
+                      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(test_airdrop_forward PRIVATE /W4 /WX)
+    target_compile_definitions(test_airdrop_forward PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_airdrop_forward PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME airdrop_forward COMMAND test_airdrop_forward)
+
 add_executable(test_airdrop_download test_airdrop_download.c
                "${airdrop_protocol_dir}/airdrop_download.c")
 target_include_directories(test_airdrop_download PRIVATE

@@ -249,6 +249,17 @@
     .confirm-btn.decline { color: #5b6f7e; background: #f1f5f8; border-color: #dbe5ec; }
     .confirm-btn:disabled { opacity: .55; cursor: default; transform: none; }
     .confirm-note { margin: 12px 0 0; color: #7a8d9b; font-size: 11.5px; line-height: 1.55; }
+    .receive-files { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(13, 148, 136, .16); display: grid; gap: 7px; max-height: 186px; overflow-y: auto; }
+    .receive-files[hidden] { display: none; }
+    .receive-file-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 7px 9px; border-radius: 10px; background: rgba(240, 249, 250, .75); border: 1px solid rgba(13, 148, 136, .1); }
+    .receive-file-index { flex: none; width: 21px; height: 21px; display: grid; place-items: center; border-radius: 50%; background: rgba(15, 118, 110, .1); color: #0f766e; font-size: 11px; font-weight: 800; }
+    .receive-file-name { flex: 1; min-width: 0; color: #173b4c; font-size: 12.5px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .receive-file-size { flex: none; color: #6b8292; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+    .receive-file-state { flex: none; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #e6f0f5; color: #446376; }
+    .receive-file-state.awaiting { background: #fff3e0; color: #b45309; }
+    .receive-file-state.receiving { background: #e0f2fe; color: #0369a1; }
+    .receive-file-state.complete { background: #dcfce7; color: #15803d; }
+    .receive-file-state.declined, .receive-file-state.aborted { background: #fee2e2; color: #b91c1c; }
     .toast { position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 16px); padding: 10px 15px; max-width: min(90vw, 480px); border-radius: 12px; background: #102b3b; color: #fff; font-size: 12.5px; box-shadow: 0 16px 30px -12px rgba(10, 30, 44, .6); opacity: 0; pointer-events: none; transition: .22s ease; z-index: 5; }
     .toast.show { transform: translate(-50%, 0); opacity: 1; }
     .page-footer { display: flex; justify-content: center; align-items: center; gap: 8px; margin-top: 24px; color: #8193a0; font-size: 11.5px; text-align: center; }
@@ -368,6 +379,7 @@
               <div><span>实时速率</span><b id="speed">—</b></div>
             </div>
           </div>
+          <div class="receive-files" id="receiveFileList" hidden aria-label="本次接收文件"></div>
         </div>
       </section>
 
@@ -489,7 +501,7 @@
         <button class="confirm-btn decline" id="confirmDecline" type="button">拒绝</button>
         <button class="confirm-btn accept" id="confirmAccept" type="button">确认接收</button>
       </div>
-      <p class="confirm-note">设备不保存完整文件，文件直接流式写入 Windows 下载目录。</p>
+      <p class="confirm-note">每个文件单独确认并直接流式写入 Windows 下载目录；拒绝将取消本次发送。</p>
     </div>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -515,8 +527,9 @@
 
       const view = {
         phase: 'standby',
-        requested: false,
-        startGeneration: null,
+        requestedId: null,
+        requestedSince: 0,
+        finishedFile: null,
         last: null,
         speed: null,
         lastSample: null,
@@ -526,14 +539,17 @@
         frame: null,
         frameSeq: 0,
         armedAt: 0,
+        confirmFileId: null,
+        confirmIndex: 0,
         confirmStartedAt: 0,
-        confirmGeneration: null,
         confirmTimeoutMs: 120000,
         autoDeclineAttempted: false,
         declining: false,
+        declineFileId: null,
         declineGeneration: null,
         declineSeq: 0,
-        settleTimer: 0
+        settleTimer: 0,
+        fileListSignature: ''
       };
 
       function formatBytes(bytes) {
@@ -572,10 +588,44 @@
         }
       }
       function resetConfirmState() {
+        view.confirmFileId = null;
+        view.confirmIndex = 0;
         view.confirmStartedAt = 0;
-        view.confirmGeneration = null;
         view.confirmTimeoutMs = 120000;
         view.autoDeclineAttempted = false;
+      }
+
+      // Multi-file firmware returns status.files with one entry per main file.
+      // Keep a minimal fallback so an older single-file status payload still
+      // renders if a browser has a cached page during an update.
+      function statusFiles(status) {
+        if (!status || !status.enabled) return [];
+        if (Array.isArray(status.files)) {
+          return status.files.map(file => ({
+            id: Number(file.id || 0),
+            index: Number(file.index || 0),
+            name: file.name || '',
+            size: Number(file.size || 0),
+            state: file.state || 'pending',
+            received: Number(file.received || 0),
+            delivered: Number(file.delivered || 0)
+          }));
+        }
+        let state = 'pending';
+        if (status.state === 'complete') state = 'complete';
+        else if (status.state === 'aborted') state = 'aborted';
+        else if (status.awaiting) state = 'awaiting';
+        else if (status.state === 'streaming' || status.state === 'draining') state = 'receiving';
+        if (state === 'pending') return [];
+        return [{
+          id: Number(status.file_id || 0),
+          index: 1,
+          name: status.name || '',
+          size: Number(status.size || 0),
+          state,
+          received: Number(status.received || 0),
+          delivered: Number(status.delivered || 0)
+        }];
       }
 
       function phaseMeta(phase, status) {
@@ -583,20 +633,20 @@
         const size = Number(status.size || 0);
         switch (phase) {
           case 'standby':
-            return { chip: '待机中', chipClass: 'busy', title: '等待 iPhone 发送…', desc: '保持页面打开；iPhone 发送后在此确认接收。', btn: '待机监听中' };
+            return { chip: '待机中', chipClass: 'busy', title: '等待 iPhone 发送…', desc: '保持页面打开；iPhone 发送后逐个文件确认接收。', btn: '待机监听中' };
           case 'confirm':
-            return { chip: '等待确认', chipClass: 'warn', title: 'iPhone 想发送文件', desc: '请在弹窗中选择是否接收。', btn: '等待确认…' };
+            return { chip: '等待确认', chipClass: 'warn', title: 'iPhone 想发送文件', desc: '请在弹窗中确认当前文件；后续文件会逐一向你确认。', btn: '等待确认…' };
           case 'connecting':
-            return { chip: '已确认', chipClass: 'busy', title: '正在准备接收…', desc: '正在准备保存文件…', btn: '正在准备接收…' };
+            return { chip: '已确认', chipClass: 'busy', title: '正在准备接收…', desc: '正在准备保存当前文件…', btn: '正在准备接收…' };
           case 'streaming':
           case 'draining':
-            return { chip: phase === 'draining' ? '正在收尾' : '实时传输中', chipClass: 'stream', title: phase === 'draining' ? '正在完成接收…' : '正在实时接收', desc: '请保持 USB 连接与页面打开。', btn: '正在接收…' };
+            return { chip: phase === 'draining' ? '正在收尾' : '实时传输中', chipClass: 'stream', title: phase === 'draining' ? '正在完成接收…' : '正在实时接收', desc: '请保持 USB 连接与页面打开；当前文件完成后会继续下一个。', btn: '正在接收…' };
           case 'complete':
-            return { chip: '已完成', chipClass: 'done', title: '接收完成', desc: '文件已保存到 Windows 下载目录。', btn: '接收完成' };
+            return { chip: '已完成', chipClass: 'done', title: '接收完成', desc: '当前文件已保存到 Windows 下载目录；如有后续文件，将继续提示确认。', btn: '接收完成' };
           case 'aborted':
             return { chip: '已中断', chipClass: 'warn', title: '传输已中断', desc: size ? `已送达 ${formatBytes(delivered)}，共 ${formatBytes(size)}。` : '本次接收已取消或连接中断。', btn: '已中断' };
           case 'external':
-            return { chip: '其他页面接收中', chipClass: 'busy', title: '另一个页面正在接收文件', desc: '请等待当前接收完成。', btn: '由其他页面接收' };
+            return { chip: '其他页面接收中', chipClass: 'busy', title: '另一个页面正在接收文件', desc: '请等待当前文件接收完成；归档中的每个文件都需单独确认。', btn: '由其他页面接收' };
           case 'error':
             return { chip: '设备离线', chipClass: 'err', title: '未能读取接收状态', desc: '请检查 USB 连接。', btn: '设备连接中断' };
           default:
@@ -626,9 +676,11 @@
         }
       }
 
-      function showConfirmModal(status) {
-        $('confirmFileName').textContent = status.name || '未知文件';
-        $('confirmFileMeta').textContent = `大小 ${formatBytes(Number(status.size || 0))}`;
+      function showConfirmModal(file, status) {
+        const index = Number(file.index || 1);
+        $('confirmTitle').textContent = index > 1 ? `iPhone 想发送第 ${index} 个文件` : 'iPhone 想发送文件';
+        $('confirmFileName').textContent = file.name || '未知文件';
+        $('confirmFileMeta').textContent = `第 ${index} 个文件 · 大小 ${formatBytes(Number(file.size || 0))}`;
         $('confirmBackdrop').hidden = false;
         updateCountdown();
       }
@@ -659,16 +711,55 @@
         el.textContent = '等待确认超时，正在取消…';
         // Do not call declineReceive() synchronously here: this function runs
         // from render(), while declineReceive() hides the modal and renders.
-        const scheduledGeneration = view.confirmGeneration;
+        const scheduledFileId = view.confirmFileId;
         const scheduledStartedAt = view.confirmStartedAt;
         setTimeout(() => {
           if (view.phase === 'confirm' && !view.declining &&
-              view.confirmGeneration === scheduledGeneration &&
+              view.confirmFileId === scheduledFileId &&
               view.confirmStartedAt === scheduledStartedAt &&
               view.autoDeclineAttempted) {
             declineReceive();
           }
         }, 0);
+      }
+
+      function renderFileList(files, status, phase) {
+        const list = $('receiveFileList');
+        const show = files.length > 0 && (Boolean(status.upload_active) ||
+          phase === 'confirm' || phase === 'connecting' || phase === 'streaming' ||
+          phase === 'draining' || phase === 'complete' || phase === 'aborted' ||
+          phase === 'external');
+        list.hidden = !show;
+        if (!show) return;
+        const signature = files.map(file => [file.id, file.index, file.name, file.size,
+          file.state, file.received, file.delivered].join(':')).join('|') + '|' + String(Boolean(status.upload_active));
+        if (signature === view.fileListSignature) return;
+        view.fileListSignature = signature;
+        const labels = { awaiting: '待确认', receiving: '接收中', complete: '已完成', declined: '已拒绝', aborted: '已中断' };
+        list.replaceChildren();
+        for (const file of files) {
+          const row = document.createElement('div');
+          row.className = 'receive-file-row';
+          const index = document.createElement('span');
+          index.className = 'receive-file-index';
+          index.textContent = String(file.index || 1);
+          const name = document.createElement('span');
+          name.className = 'receive-file-name';
+          name.textContent = file.name || '未知文件';
+          name.title = file.name || '';
+          const size = document.createElement('span');
+          size.className = 'receive-file-size';
+          if (file.state === 'receiving' && file.size > 0) {
+            size.textContent = `${Math.min(99, Math.floor(file.delivered * 100 / file.size))}%`;
+          } else {
+            size.textContent = formatBytes(file.size);
+          }
+          const state = document.createElement('span');
+          state.className = `receive-file-state ${file.state}`;
+          state.textContent = labels[file.state] || file.state || '等待';
+          row.append(index, name, size, state);
+          list.append(row);
+        }
       }
 
       function render() {
@@ -685,24 +776,50 @@
         $('stateChip').className = `state-chip ${meta.chipClass}`.trim();
         $('stateTitle').textContent = meta.title;
         $('stateDesc').textContent = meta.desc;
-        const size = Number(status.size || 0);
-        const delivered = Number(status.delivered || 0);
-        const hasProgress = phase === 'streaming' || phase === 'draining' || phase === 'complete' || phase === 'aborted' || (phase === 'connecting' && size > 0);
+
+        const files = statusFiles(status);
+        const requestedFile = view.requestedId !== null
+          ? files.find(file => Number(file.id) === Number(view.requestedId)) : null;
+        const awaitingFile = files.find(file => file.state === 'awaiting') || null;
+        const receivingFile = files.find(file => file.state === 'receiving') || null;
+        const confirmFile = view.confirmFileId !== null
+          ? files.find(file => Number(file.id) === Number(view.confirmFileId)) : null;
+        const finishedFile = (phase === 'complete' || phase === 'aborted') ? view.finishedFile : null;
+        const displayFile = requestedFile || finishedFile ||
+          (phase === 'confirm' ? (confirmFile || awaitingFile) : null) ||
+          (phase === 'connecting' && confirmFile) ||
+          (phase === 'external' ? receivingFile : null) ||
+          receivingFile || (files.length > 0 ? files[files.length - 1] : null);
+        const size = Number(displayFile ? displayFile.size : (status.size || 0));
+        const delivered = Number(displayFile ? displayFile.delivered : (status.delivered || 0));
+        const hasProgress = Boolean(displayFile) && (phase === 'confirm' || phase === 'connecting' ||
+          phase === 'streaming' || phase === 'draining' || phase === 'complete' ||
+          phase === 'aborted' || phase === 'external');
         $('progressWrap').hidden = !hasProgress;
         let percent = 0;
-        if (hasProgress) {
+        if (hasProgress && displayFile) {
           const ratio = size > 0 ? Math.max(0, Math.min(1, delivered / size)) : 0;
           percent = phase === 'complete' ? 100 : Math.floor(ratio * 100);
           if (phase === 'streaming' && percent >= 100) percent = 99;
-          $('fileName').textContent = status.name || '正在等待文件…';
-          $('fileMeta').textContent = phase === 'complete' ? `已保存到 Windows 下载 · ${formatBytes(size)}` : (phase === 'aborted' ? `已中断 · ${formatBytes(delivered)} / ${formatBytes(size)}` : '来自 iPhone · 不落盘 · 实时写入');
+          const indexLabel = displayFile.index > 0 ? `第 ${displayFile.index} 个文件 · ` : '';
+          $('fileName').textContent = displayFile.name || '正在等待文件…';
+          if (phase === 'complete') {
+            $('fileMeta').textContent = `已保存到 Windows 下载 · ${formatBytes(size)}`;
+          } else if (phase === 'aborted') {
+            $('fileMeta').textContent = `已中断 · ${formatBytes(delivered)} / ${formatBytes(size)}`;
+          } else if (phase === 'confirm' || phase === 'connecting') {
+            $('fileMeta').textContent = `${indexLabel}来自 iPhone · 不落盘 · 等待确认`;
+          } else {
+            $('fileMeta').textContent = `${indexLabel}来自 iPhone · 不落盘 · 实时写入`;
+          }
           $('percent').textContent = `${percent}%`;
           $('progressBar').style.width = `${percent}%`;
           $('progressBar').classList.toggle('busy', phase === 'streaming' || phase === 'draining' || phase === 'connecting');
           $('progressTrack').setAttribute('aria-valuenow', String(percent));
           $('delivered').textContent = formatBytes(delivered);
-          $('fileSize').textContent = size > 0 ? formatBytes(size) : '—';
-          $('speed').textContent = phase === 'streaming' || phase === 'draining' ? formatRate(view.speed) : (phase === 'complete' ? '已完成' : '—');
+          $('fileSize').textContent = size > 0 ? formatBytes(size) : '0 B';
+          $('speed').textContent = (phase === 'streaming' || phase === 'draining')
+            ? formatRate(view.speed) : (phase === 'complete' ? '已完成' : '—');
         }
         const showTimer = phase === 'streaming' || phase === 'draining';
         $('waitTimer').hidden = !showTimer;
@@ -710,19 +827,21 @@
           const elapsed = view.armedAt ? Date.now() - view.armedAt : 0;
           $('timerText').textContent = '本次已用 ' + formatDuration(elapsed);
         }
-        const showModal = phase === 'confirm' && !sendBusy && !view.declining;
+        const showModal = phase === 'confirm' && !sendBusy && !view.declining &&
+          confirmFile && confirmFile.state === 'awaiting' && Number(confirmFile.id) === Number(view.confirmFileId);
         if (showModal) {
-          showConfirmModal(status);
+          showConfirmModal(confirmFile, status);
           $('confirmAccept').disabled = false;
           $('confirmDecline').disabled = false;
         } else {
           hideConfirmModal();
         }
-        if (showModal) document.title = '【待确认】iPhone 想发送文件 · AirDrop Bridge';
+        if (showModal) document.title = `【待确认】第 ${Number(confirmFile.index || 1)} 个文件 · AirDrop Bridge`;
         else if (phase === 'streaming' || phase === 'draining') document.title = `接收中 ${percent}% · AirDrop Bridge`;
         else if (phase === 'complete') document.title = '接收完成 · AirDrop Bridge';
         else if (sendBusy) document.title = '发送中 · AirDrop Bridge';
         else document.title = BASE_TITLE;
+        renderFileList(files, status, phase);
         setSteps(phase);
         // Keep the send controls in sync when the receive phase changes
         // (e.g. disable the picker/send button while a confirmation is open).
@@ -757,25 +876,28 @@
           view.settleTimer = 0;
           if (view.phase === 'complete' || view.phase === 'aborted') {
             view.phase = 'standby';
-            view.requested = false;
+            view.requestedId = null;
+            view.requestedSince = 0;
+            view.finishedFile = null;
             view.armedAt = 0;
             view.speed = null;
             view.lastSample = null;
             resetConfirmState();
-            if (view.last) view.last = Object.assign({}, view.last, { awaiting: false });
             render();
           }
         }, delay);
       }
 
-      function finishRequested(nextPhase, status) {
+      function finishRequested(nextPhase, status, file) {
         removeFrame();
+        view.requestedId = null;
+        view.requestedSince = 0;
         view.phase = nextPhase;
-        view.requested = false;
         view.armedAt = 0;
         view.speed = null;
         view.lastSample = null;
         view.last = status;
+        view.finishedFile = file || null;
         resetConfirmState();
         if (nextPhase === 'complete' || nextPhase === 'aborted') {
           settleToStandby(nextPhase === 'complete' ? 1800 : 2400);
@@ -786,136 +908,138 @@
         const previous = view.last;
         view.last = status;
         if (!status || !status.enabled) {
+          removeFrame();
+          view.requestedId = null;
+          view.requestedSince = 0;
+          view.requestErrors = 0;
           view.phase = 'error';
-          view.requested = false;
+          view.finishedFile = null;
           view.declining = false;
+          view.declineFileId = null;
           view.declineGeneration = null;
           view.declineSeq++;
           resetConfirmState();
           hideConfirmModal();
           return;
         }
-        const state = status.state;
-        const consumer = Boolean(status.consumer);
-        const awaiting = Boolean(status.awaiting);
+        const files = statusFiles(status);
         const generation = Number(status.generation || 0);
+        const consumer = Boolean(status.consumer);
         if (view.declining) {
-          const sameUpload = view.declineGeneration === null ||
-                             generation === view.declineGeneration;
-          const stillAwaiting = sameUpload &&
-                                (state === 'streaming' || state === 'draining') &&
-                                awaiting && !consumer;
+          const sameUpload = view.declineGeneration === null || generation === view.declineGeneration;
+          const declinedFile = files.find(file => Number(file.id) === Number(view.declineFileId));
+          const stillAwaiting = sameUpload && declinedFile && declinedFile.state === 'awaiting' && !consumer;
           if (stillAwaiting) {
             view.phase = 'standby';
-            view.requested = false;
             hideConfirmModal();
             return;
           }
-          // The declined upload is gone, or a new generation arrived. Let the
-          // normal state machine process this status (which may be a new
-          // upload waiting for confirmation).
+          // The declined file is gone (or a new upload generation arrived):
+          // let the normal state machine process the current status.
           view.declining = false;
+          view.declineFileId = null;
           view.declineGeneration = null;
           view.declineSeq++;
-          view.phase = 'standby';
-          view.requested = false;
-          resetConfirmState();
         }
-        if (view.requested) {
-          if (state === 'streaming' || state === 'draining') {
-            if (view.phase !== state) { view.speed = null; view.lastSample = null; }
-            view.phase = state;
-            view.armedAt = view.armedAt || Date.now();
-            if (!consumer && awaiting && Date.now() - view.armedAt > 3500) {
+        if (view.requestedId !== null) {
+          const requestedFile = files.find(file => Number(file.id) === Number(view.requestedId));
+          if (!requestedFile) {
+            finishRequested('aborted', status, null);
+            toast('本次下载未找到对应的文件，请重试');
+            return;
+          }
+          if (requestedFile.state === 'awaiting') {
+            if (Date.now() - view.requestedSince > 3500) {
               removeFrame();
-              view.requested = false;
+              view.requestedId = null;
+              view.requestedSince = 0;
               view.phase = 'confirm';
-              // The firmware countdown kept running while the browser tried
-              // to start the download. Preserve the original start time (and
-              // only seed it if this page never saw the initial prompt).
-              if (!view.confirmStartedAt) view.confirmStartedAt = Date.now();
-              if (view.confirmGeneration === null) view.confirmGeneration = generation;
+              view.finishedFile = null;
+              view.confirmFileId = Number(requestedFile.id);
+              view.confirmIndex = Number(requestedFile.index || 1);
+              view.confirmStartedAt = Date.now();
+              view.autoDeclineAttempted = false;
               view.confirmTimeoutMs = Number(status.accept_timeout_ms || view.confirmTimeoutMs || 120000);
               toast('未能开始下载，请再次点击“确认接收”');
             } else {
-              const now = Date.now();
-              const delivered = Number(status.delivered || 0);
-              if (view.lastSample) {
-                const dt = now - view.lastSample.t;
-                if (dt >= 420) {
-                  const instant = Math.max(0, (delivered - view.lastSample.delivered) * 1000 / dt);
-                  view.speed = view.speed === null ? instant : view.speed * 0.62 + instant * 0.38;
-                  view.lastSample = { t: now, delivered };
-                }
-              } else {
+              view.phase = 'connecting';
+            }
+            return;
+          }
+          if (requestedFile.state === 'receiving') {
+            if (view.phase !== 'streaming') { view.speed = null; view.lastSample = null; }
+            view.phase = 'streaming';
+            view.armedAt = view.armedAt || Date.now();
+            view.finishedFile = null;
+            const now = Date.now();
+            const delivered = Number(requestedFile.delivered || 0);
+            if (view.lastSample) {
+              const dt = now - view.lastSample.t;
+              if (dt >= 420) {
+                const instant = Math.max(0, (delivered - view.lastSample.delivered) * 1000 / dt);
+                view.speed = view.speed === null ? instant : view.speed * 0.62 + instant * 0.38;
                 view.lastSample = { t: now, delivered };
               }
+            } else {
+              view.lastSample = { t: now, delivered };
             }
-          } else if (state === 'complete') {
-            finishRequested('complete', status);
-          } else if (state === 'aborted') {
-            finishRequested('aborted', status);
-          } else if ((state === 'open' || state === 'idle') && Date.now() - view.armedAt > 4000) {
-            removeFrame();
-            view.requested = false;
-            view.phase = 'standby';
+            return;
+          }
+          if (requestedFile.state === 'complete') {
+            finishRequested('complete', status, requestedFile);
+            return;
+          }
+          if (requestedFile.state === 'aborted' || requestedFile.state === 'declined') {
+            finishRequested('aborted', status, requestedFile);
+            return;
+          }
+        }
+        const receivingFile = files.find(file => file.state === 'receiving');
+        if (consumer && receivingFile) {
+          if (view.phase !== 'external') {
+            view.phase = 'external';
+            view.finishedFile = null;
+            hideConfirmModal();
             resetConfirmState();
-            toast('本次发送已结束，未能开始接收');
           }
           return;
         }
-        if (state === 'streaming' || state === 'draining') {
-          if (consumer) {
-            if (view.phase !== 'external') {
-              view.phase = 'external';
-              hideConfirmModal();
+        const awaitingFile = files.find(file => file.state === 'awaiting');
+        if (awaitingFile) {
+          const id = Number(awaitingFile.id);
+          if (view.phase !== 'confirm' || Number(view.confirmFileId) !== id) {
+            if (view.phase === 'streaming' || view.phase === 'draining' || view.phase === 'connecting') {
+              removeFrame();
+              view.requestedId = null;
+              view.requestedSince = 0;
             }
-          } else if (awaiting) {
-            if (view.phase !== 'confirm' && view.phase !== 'external') {
-              view.phase = 'confirm';
-              view.confirmStartedAt = Date.now();
-              view.confirmGeneration = generation;
-              view.autoDeclineAttempted = false;
-              view.confirmTimeoutMs = Number(status.accept_timeout_ms || 120000);
-              toast('iPhone 想发送文件，请在弹窗中确认接收');
-            } else if (view.phase === 'confirm' && view.confirmGeneration !== generation) {
-              // A new upload replaced the previous one without an idle poll.
-              view.confirmStartedAt = Date.now();
-              view.confirmGeneration = generation;
-              view.autoDeclineAttempted = false;
-              view.confirmTimeoutMs = Number(status.accept_timeout_ms || 120000);
-            } else if (view.phase === 'confirm') {
-              view.confirmTimeoutMs = Number(status.accept_timeout_ms || view.confirmTimeoutMs || 120000);
-            }
-          } else if (view.phase !== 'external') {
-            view.phase = 'standby';
-            if (view.confirmStartedAt || view.confirmGeneration !== null) resetConfirmState();
+            view.phase = 'confirm';
+            view.finishedFile = null;
+            view.confirmFileId = id;
+            view.confirmIndex = Number(awaitingFile.index || 1);
+            view.confirmStartedAt = Date.now();
+            view.autoDeclineAttempted = false;
+            view.confirmTimeoutMs = Number(status.accept_timeout_ms || 120000);
+            toast(Number(awaitingFile.index || 1) > 1
+              ? `第 ${Number(awaitingFile.index)} 个文件等待确认`
+              : 'iPhone 想发送文件，请在弹窗中确认接收');
+          } else {
+            view.confirmTimeoutMs = Number(status.accept_timeout_ms || view.confirmTimeoutMs || 120000);
           }
-        } else if (state === 'complete') {
-          if (view.phase !== 'complete' && view.phase !== 'aborted') {
-            view.phase = 'standby';
-            resetConfirmState();
-          }
-        } else if (state === 'aborted') {
-          if (view.phase === 'confirm') {
-            view.phase = 'standby';
-            resetConfirmState();
-            toast('本次发送已取消或等待确认超时');
-          } else if (view.phase !== 'aborted') {
-            view.phase = 'standby';
-            resetConfirmState();
-          }
-        } else if (state === 'idle' || state === 'open') {
-          if (view.phase === 'confirm') {
-            view.phase = 'standby';
-            resetConfirmState();
-            toast('本次发送已取消或等待确认超时');
-          } else if (view.phase !== 'complete' && view.phase !== 'aborted') {
-            view.phase = 'standby';
-            resetConfirmState();
-          }
+          return;
         }
-        if (previous && previous.state === 'complete' && state !== 'complete' && view.phase === 'complete') {
+        if (view.phase === 'confirm') {
+          view.phase = 'standby';
+          resetConfirmState();
+          hideConfirmModal();
+        } else if (view.phase === 'external') {
+          view.phase = 'standby';
+        } else if (view.phase !== 'complete' && view.phase !== 'aborted') {
+          // A terminal complete/aborted display remains until its settle timer.
+          view.phase = 'standby';
+          resetConfirmState();
+        }
+        if (previous && previous.state === 'complete' && status.state !== 'complete' && view.phase === 'complete') {
           view.phase = 'standby';
         }
       }
@@ -923,24 +1047,29 @@
       function acceptReceive() {
         if (view.phase !== 'confirm' || view.declining || sendActive() || send.reserving) return;
         const status = view.last || {};
-        if (!status.awaiting || status.consumer) {
+        const files = statusFiles(status);
+        const file = files.find(item => Number(item.id) === Number(view.confirmFileId));
+        if (!file || file.state !== 'awaiting') {
           toast('该发送已结束，无法接收');
           return;
         }
-        view.requested = true;
+        view.requestedId = Number(file.id);
+        view.requestedSince = Date.now();
         view.phase = 'connecting';
         view.armedAt = Date.now();
         view.speed = null;
         view.lastSample = null;
         view.requestErrors = 0;
+        view.finishedFile = null;
         clearSettleTimer();
         hideConfirmModal();
+        removeFrame();
         const frame = document.createElement('iframe');
         frame.style.display = 'none';
         frame.setAttribute('aria-hidden', 'true');
         frame.tabIndex = -1;
         frame.dataset.receive = String(++view.frameSeq);
-        frame.src = '/airdrop-live';
+        frame.src = file.id ? `/airdrop-live?file=${encodeURIComponent(String(file.id))}` : '/airdrop-live';
         document.body.appendChild(frame);
         view.frame = frame;
         render();
@@ -950,11 +1079,19 @@
       async function declineReceive() {
         if (view.phase !== 'confirm' || view.declining || sendActive() || send.reserving) return;
         const status = view.last || {};
+        const files = statusFiles(status);
+        const file = files.find(item => Number(item.id) === Number(view.confirmFileId));
+        if (!file || file.state !== 'awaiting') {
+          toast('该发送已结束，无法拒绝');
+          return;
+        }
         view.declining = true;
+        view.declineFileId = Number(file.id);
         view.declineGeneration = Number(status.generation || 0);
         const seq = ++view.declineSeq;
         view.phase = 'standby';
-        view.requested = false;
+        view.requestedId = null;
+        view.finishedFile = null;
         hideConfirmModal();
         render();
         await sendDeclineRequest(seq, 0);
@@ -973,18 +1110,21 @@
           try { data = await response.json(); } catch (error) { data = null; }
           if (!view.declining || view.declineSeq !== seq) return;
           if (data && data.ok === false) {
-            // The firmware has no pending upload to cancel: it already ended.
+            // The firmware has no pending confirmation to cancel: it already ended.
             view.declining = false;
+            view.declineFileId = null;
             view.declineGeneration = null;
             view.declineSeq++;
             view.phase = 'standby';
+            view.finishedFile = null;
+            resetConfirmState();
             render();
             toast('本次发送已结束');
             setTimeout(pollLive, 80);
             return;
           }
-          toast('已拒绝本次接收');
-          // Keep declining=true until a status poll confirms this upload is
+          toast('已拒绝当前文件，本次发送将取消');
+          // Keep declining=true until a status poll confirms this upload/file is
           // no longer awaiting, so a stale status cannot flash the modal.
           setTimeout(pollLive, 80);
         } catch (error) {
@@ -998,15 +1138,19 @@
           // user can retry instead of seeing it flicker on every poll.
           view.declining = false;
           const last = view.last || {};
+          const lastFiles = statusFiles(last);
           const sameUpload = Number(last.generation || 0) === view.declineGeneration;
-          const stillAwaiting = sameUpload && last.awaiting && !last.consumer &&
-                                (last.state === 'streaming' || last.state === 'draining');
+          const stillAwaiting = sameUpload && lastFiles.some(file =>
+            Number(file.id) === Number(view.declineFileId) && file.state === 'awaiting');
+          view.declineFileId = null;
           view.declineGeneration = null;
           view.declineSeq++;
           if (stillAwaiting) {
             view.phase = 'confirm';
+            view.finishedFile = null;
           } else {
             view.phase = 'standby';
+            view.finishedFile = null;
             resetConfirmState();
           }
           render();
@@ -1036,13 +1180,13 @@
           render();
         } catch (error) {
           view.requestErrors++;
-          if (view.requestErrors >= 2 && view.phase !== 'error' && !view.requested) {
+          if (view.requestErrors >= 2 && view.phase !== 'error' && view.requestedId === null) {
             view.phase = 'error';
             hideConfirmModal();
             render();
             toast('读取接收状态失败，请检查 USB 连接');
           }
-          delay = view.requested ? 700 : 2400;
+          delay = view.requestedId !== null ? 700 : 2400;
         } finally {
           view.polling = false;
           setTimeout(pollLive, delay);

@@ -40,12 +40,14 @@ typedef struct {
 } bridge_http_airdrop_provider_t;
 
 // Optional live (no-storage) relay provider used by GET /airdrop-live.
-// open() attaches the single consumer and waits for the next upload's file
-// metadata. send() forwards bounded chunks until both sides complete. close()
-// detaches; completed=false must cancel an in-flight producer. status_json()
-// produces the small /api/airdrop-live status payload.
+// open() attaches the single consumer for file_id (0 = earliest awaiting file,
+// used by legacy single-file requests) and returns that file's metadata.
+// send() forwards bounded chunks until that file completes. close() detaches;
+// completed=false must cancel the current file's in-flight producer.
+// status_json() produces the bounded /api/airdrop-live status payload,
+// including per-file entries for multi-file archives.
 typedef bool (*bridge_http_airdrop_live_open_fn)(
-    void *context, int socket_fd, bridge_http_airdrop_info_t *info);
+    void *context, int socket_fd, uint32_t file_id, bridge_http_airdrop_info_t *info);
 typedef bool (*bridge_http_airdrop_live_send_fn)(
     void *context, bridge_http_send_chunk_fn send, void *send_context);
 typedef void (*bridge_http_airdrop_live_close_fn)(void *context, bool completed);

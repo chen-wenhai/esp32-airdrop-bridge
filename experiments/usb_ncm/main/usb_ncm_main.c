@@ -82,7 +82,8 @@ static const bridge_http_airdrop_provider_t airdrop_downloads = {
 #endif
 
 #if CONFIG_BRIDGE_AIRDROP_UPLOAD_STREAM_FORWARD
-static bool airdrop_live_open(void *context, int socket_fd, bridge_http_airdrop_info_t *info)
+static bool airdrop_live_open(void *context, int socket_fd, uint32_t file_id,
+                              bridge_http_airdrop_info_t *info)
 {
     (void)context;
     if (info == NULL) {
@@ -96,7 +97,7 @@ static bool airdrop_live_open(void *context, int socket_fd, bridge_http_airdrop_
 #endif
     airdrop_forward_file_info_t file;
     memset(&file, 0, sizeof(file));
-    if (!airdrop_forward_http_open(socket_fd, &file)) {
+    if (!airdrop_forward_http_open(socket_fd, file_id, &file)) {
         return false;
     }
     memset(info, 0, sizeof(*info));

@@ -83,8 +83,6 @@ static void test_length_bounds_and_abort(void)
 
     assert(airdrop_relay_init(&relay, ring, sizeof(ring)) == AIRDROP_RELAY_OK);
     assert(airdrop_relay_start_upload(&relay) == AIRDROP_RELAY_OK);
-    assert(airdrop_relay_set_file(&relay, "sample.bin", 0) ==
-           AIRDROP_RELAY_INVALID_ARGUMENT);
     assert(airdrop_relay_set_file(&relay, "", 4) == AIRDROP_RELAY_INVALID_ARGUMENT);
     assert(airdrop_relay_set_file(&relay,
                                   "too-long-name-0123456789012345678901234567890123456789012345678901234567890123456789",
@@ -126,6 +124,28 @@ static void test_length_bounds_and_abort(void)
     assert(relay.state == AIRDROP_RELAY_COMPLETE);
     assert(airdrop_relay_abort(&relay) == AIRDROP_RELAY_OK);
     assert(relay.state == AIRDROP_RELAY_COMPLETE);
+}
+
+static void test_empty_file(void)
+{
+    uint8_t ring[1];
+    uint8_t output[1];
+    airdrop_relay_t relay;
+    size_t count = 0;
+
+    assert(airdrop_relay_init(&relay, ring, sizeof(ring)) == AIRDROP_RELAY_OK);
+    assert(airdrop_relay_start_upload(&relay) == AIRDROP_RELAY_OK);
+    assert(airdrop_relay_set_file(&relay, "empty.bin", 0) == AIRDROP_RELAY_OK);
+    assert(relay.state == AIRDROP_RELAY_STREAMING && relay.meta_ready);
+    assert(relay.declared_size == 0 && relay.buffered == 0);
+    assert(airdrop_relay_write(&relay, (const uint8_t *)"x", 1, &count) ==
+           AIRDROP_RELAY_TOO_LARGE);
+    assert(count == 0 && relay.received == 0);
+    assert(airdrop_relay_finish(&relay) == AIRDROP_RELAY_OK);
+    assert(relay.state == AIRDROP_RELAY_COMPLETE && relay.producer_done);
+    assert(airdrop_relay_read(&relay, output, sizeof(output), &count) ==
+           AIRDROP_RELAY_END);
+    assert(count == 0 && relay.received == 0 && relay.delivered == 0);
 }
 
 static void test_many_wraps(void)
@@ -172,6 +192,7 @@ int main(void)
     test_backpressure_order_and_finish();
     test_length_bounds_and_abort();
     test_many_wraps();
+    test_empty_file();
     printf("airdrop_relay: all checks passed\n");
     return 0;
 }

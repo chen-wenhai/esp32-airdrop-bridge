@@ -488,6 +488,35 @@ void airdrop_cpio_stream_init(airdrop_cpio_stream_t *stream,
     stream->phase = CPIO_STREAM_HEADER;
 }
 
+void airdrop_cpio_stream_set_entry_callbacks(airdrop_cpio_stream_t *stream,
+                                            airdrop_cpio_entry_fn begin,
+                                            airdrop_cpio_entry_fn end,
+                                            void *entry_context)
+{
+    if (stream == NULL) {
+        return;
+    }
+    stream->entry_begin = begin;
+    stream->entry_end = end;
+    stream->entry_context = entry_context;
+}
+
+static airdrop_upload_result_t cpio_stream_entry_end(airdrop_cpio_stream_t *stream)
+{
+    if (!stream->entry_open) {
+        return AIRDROP_UPLOAD_OK;
+    }
+    stream->entry_open = false;
+    if (stream->entry_end != NULL && stream->file_count > 0) {
+        const airdrop_upload_stream_file_t *file = &stream->files[stream->file_count - 1];
+        if (!stream->entry_end(stream->entry_context, file->name, file->size)) {
+            stream->phase = CPIO_STREAM_ERROR;
+            return AIRDROP_UPLOAD_ERR_SINK;
+        }
+    }
+    return AIRDROP_UPLOAD_OK;
+}
+
 static airdrop_upload_result_t cpio_stream_finish_entry(airdrop_cpio_stream_t *stream)
 {
     if (stream->trailer) {
@@ -584,9 +613,30 @@ airdrop_upload_result_t airdrop_cpio_stream_feed(airdrop_cpio_stream_t *stream,
                     file->name[name_length] = '\0';
                     file->size = (size_t)stream->filesize;
                     ++stream->file_count;
+                    if (stream->entry_begin != NULL) {
+                        if (!stream->entry_begin(stream->entry_context, file->name,
+                                                 file->size)) {
+                            stream->phase = CPIO_STREAM_ERROR;
+                            return AIRDROP_UPLOAD_ERR_SINK;
+                        }
+                    }
+                    stream->entry_open = true;
                 }
                 stream->data_remaining = (size_t)stream->filesize;
-                stream->phase = CPIO_STREAM_DATA;
+                if (stream->regular && stream->data_remaining == 0) {
+                    const airdrop_upload_result_t end_result =
+                        cpio_stream_entry_end(stream);
+                    if (end_result != AIRDROP_UPLOAD_OK) {
+                        return end_result;
+                    }
+                    const airdrop_upload_result_t entry_result =
+                        cpio_stream_finish_entry(stream);
+                    if (entry_result != AIRDROP_UPLOAD_OK) {
+                        return entry_result;
+                    }
+                } else {
+                    stream->phase = CPIO_STREAM_DATA;
+                }
             }
         } else if (stream->phase == CPIO_STREAM_DATA) {
             if (stream->data_remaining == 0) {
@@ -617,6 +667,13 @@ airdrop_upload_result_t airdrop_cpio_stream_feed(airdrop_cpio_stream_t *stream,
             stream->position += take;
             offset += take;
             if (stream->data_remaining == 0) {
+                if (stream->regular) {
+                    const airdrop_upload_result_t end_result =
+                        cpio_stream_entry_end(stream);
+                    if (end_result != AIRDROP_UPLOAD_OK) {
+                        return end_result;
+                    }
+                }
                 const airdrop_upload_result_t entry_result = cpio_stream_finish_entry(stream);
                 if (entry_result != AIRDROP_UPLOAD_OK) {
                     return entry_result;

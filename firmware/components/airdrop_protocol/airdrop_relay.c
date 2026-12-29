@@ -51,7 +51,7 @@ airdrop_relay_result_t airdrop_relay_start_upload(airdrop_relay_t *relay)
 airdrop_relay_result_t airdrop_relay_set_file(airdrop_relay_t *relay, const char *name,
                                              uint32_t declared_size)
 {
-    if (relay == NULL || name == NULL || declared_size == 0) {
+    if (relay == NULL || name == NULL) {
         return AIRDROP_RELAY_INVALID_ARGUMENT;
     }
     if (relay->state != AIRDROP_RELAY_OPEN || relay->meta_ready) {

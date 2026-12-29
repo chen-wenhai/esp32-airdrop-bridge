@@ -118,7 +118,11 @@ static esp_err_t serve_airdrop_status(httpd_req_t *request)
     const bool available = provider != NULL && info.size == 0 &&
                            provider->get_info(provider->context, &info) &&
                            info.size != 0;
-    char json[512];
+    // A bounded multi-file status payload (up to 8 files with sanitized names
+    // and byte counters) needs more than the old single-file 512-byte buffer.
+    // httpd serves handlers sequentially on its task, so a static scratch
+    // buffer is safe here and keeps the 8 KiB httpd stack small.
+    static char json[3072];
     int length;
     if (available) {
         char hex[BRIDGE_HTTP_SHA256_BYTES * 2 + 1];
@@ -215,6 +219,7 @@ static esp_err_t serve_airdrop_live_decline(httpd_req_t *request)
 typedef struct {
     httpd_req_t *request;
     bridge_http_airdrop_live_provider_t provider;
+    uint32_t file_id;
 } airdrop_live_job_t;
 
 static void airdrop_live_worker(void *argument)
@@ -222,12 +227,13 @@ static void airdrop_live_worker(void *argument)
     airdrop_live_job_t *job = (airdrop_live_job_t *)argument;
     httpd_req_t *request = job->request;
     bridge_http_airdrop_live_provider_t provider = job->provider;
+    const uint32_t file_id = job->file_id;
     free(job);
     bridge_http_airdrop_info_t info;
     memset(&info, 0, sizeof(info));
     const int sockfd = httpd_req_to_sockfd(request);
-    if (!provider.open(provider.context, sockfd, &info) || info.name[0] == '\0' ||
-        info.size == 0) {
+    if (!provider.open(provider.context, sockfd, file_id, &info) ||
+        info.name[0] == '\0') {
         (void)httpd_resp_send_err(request, HTTPD_404_NOT_FOUND,
                                   "No live AirDrop upload available");
         goto done;
@@ -271,6 +277,35 @@ static esp_err_t serve_airdrop_live_download(httpd_req_t *request)
         return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND,
                                    "Live AirDrop streaming unavailable");
     }
+    uint32_t file_id = 0;
+    char query[96];
+    const esp_err_t query_result =
+        httpd_req_get_url_query_str(request, query, sizeof(query));
+    if (query_result == ESP_OK) {
+        char value[16];
+        if (httpd_query_key_value(query, "file", value, sizeof(value)) == ESP_OK) {
+            bool valid = value[0] != '\0';
+            uint64_t parsed = 0;
+            for (size_t i = 0; valid && value[i] != '\0'; ++i) {
+                if (value[i] < '0' || value[i] > '9') {
+                    valid = false;
+                } else {
+                    parsed = parsed * 10U + (uint64_t)(value[i] - '0');
+                    if (parsed > UINT32_MAX || parsed == 0) {
+                        valid = false;
+                    }
+                }
+            }
+            if (!valid) {
+                return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST,
+                                           "Invalid file id");
+            }
+            file_id = (uint32_t)parsed;
+        }
+    } else if (query_result != ESP_ERR_NOT_FOUND) {
+        return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST,
+                                   "Invalid live query");
+    }
     httpd_req_t *async_request = NULL;
     esp_err_t result = httpd_req_async_handler_begin(request, &async_request);
     if (result != ESP_OK) {
@@ -283,6 +318,7 @@ static esp_err_t serve_airdrop_live_download(httpd_req_t *request)
     }
     job->request = async_request;
     job->provider = *provider;
+    job->file_id = file_id;
     if (xTaskCreate(airdrop_live_worker, "airdrop_live", 8192, job, 5, NULL) != pdPASS) {
         ESP_LOGW(TAG, "Unable to create live stream worker");
         free(job);
