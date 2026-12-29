@@ -84,6 +84,19 @@ typedef enum {
     AIRDROP_SENDER_PROGRESS_UPLOAD_BYTES,
 } airdrop_sender_progress_event_t;
 
+typedef enum {
+    AIRDROP_SENDER_OUTCOME_COMPLETE = 0,
+    AIRDROP_SENDER_OUTCOME_FAILED,
+    AIRDROP_SENDER_OUTCOME_REJECTED,
+    AIRDROP_SENDER_OUTCOME_CANCELLED,
+    AIRDROP_SENDER_OUTCOME_UNCERTAIN,
+} airdrop_sender_outcome_status_t;
+
+typedef struct {
+    airdrop_sender_outcome_status_t status;
+    const char *error;
+} airdrop_sender_outcome_t;
+
 // Reports sender progress to the UI adapter. done/total count original file
 // bytes only. Returning false requests cancellation.
 typedef bool (*airdrop_sender_progress_fn)(void *context,
@@ -112,3 +125,15 @@ bool airdrop_sender_session_ask_upload_file(const airdrop_sender_transport_t *tr
 bool airdrop_sender_session_discover(const airdrop_sender_transport_t *transport,
                                      const char *host, uint16_t port,
                                      unsigned *http_status);
+
+// Pure classification of a finished/aborted Ask->Upload attempt for service
+// layers and UI error codes. In particular:
+//   - cancel flag / cancelled failure => CANCELLED;
+//   - Ask HTTP status != 200 => REJECTED ("ask_rejected");
+//   - Upload terminating chunk sent (upload_complete_sent) but response lost
+//     with no HTTP status => UNCERTAIN ("upload_uncertain"), never an automatic
+//     whole-file resend;
+//   - other failures keep the existing timeout/connection/upload error codes.
+airdrop_sender_outcome_t airdrop_sender_classify_outcome(
+    bool ok, bool cancel_requested, bool was_waiting_accept,
+    const airdrop_sender_result_t *result);

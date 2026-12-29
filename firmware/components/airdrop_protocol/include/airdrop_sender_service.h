@@ -43,6 +43,16 @@ airdrop_forward_result_t airdrop_sender_service_receive_begin(void);
 // discovering targets.
 esp_err_t airdrop_sender_service_select_target(int target_id);
 
+// Cooperative user cancellation for an active send (discovering, target
+// selection, connecting, TLS handshake, waiting-for-accept or uploading).
+// Sets the cancellation flag observed by discovery/connect/TLS/session waits.
+// The service task closes TLS/socket, releases the staged PSRAM file and
+// publishes the explicit "cancelled" terminal state. Returns ESP_OK when the
+// request was accepted (or is already pending), ESP_ERR_INVALID_STATE when no
+// cancellable send is active (including staging, which is aborted by the
+// browser upload handler instead).
+esp_err_t airdrop_sender_service_cancel(void);
+
 // True while staging or sending (also used to prevent a concurrent receive).
 bool airdrop_sender_service_busy(void);
 

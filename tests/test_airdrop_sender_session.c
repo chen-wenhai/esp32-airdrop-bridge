@@ -563,6 +563,82 @@ static void test_cancellation(void)
     CHECK(final_cancel.upload_final_sent);
 }
 
+static void expect_outcome(bool ok, bool cancel_requested, bool waiting_accept,
+                           const airdrop_sender_result_t *result,
+                           airdrop_sender_outcome_status_t status, const char *error)
+{
+    const airdrop_sender_outcome_t outcome =
+        airdrop_sender_classify_outcome(ok, cancel_requested, waiting_accept, result);
+    if (outcome.status != status || strcmp(outcome.error, error) != 0) {
+        printf("FAIL outcome: got status=%d error=%s expected status=%d error=%s\n",
+               (int)outcome.status, outcome.error, (int)status, error);
+        ++failures;
+    }
+}
+
+static void test_outcome_classification(void)
+{
+    airdrop_sender_result_t result;
+    memset(&result, 0, sizeof(result));
+    expect_outcome(true, false, false, &result, AIRDROP_SENDER_OUTCOME_COMPLETE, "");
+    expect_outcome(false, true, false, NULL, AIRDROP_SENDER_OUTCOME_CANCELLED, "cancelled");
+    result.failure = AIRDROP_SENDER_FAILURE_CANCELLED;
+    expect_outcome(false, false, false, &result, AIRDROP_SENDER_OUTCOME_CANCELLED,
+                   "cancelled");
+    result.failure = AIRDROP_SENDER_FAILURE_PROGRESS_CANCELLED;
+    expect_outcome(false, false, false, &result, AIRDROP_SENDER_OUTCOME_CANCELLED,
+                   "cancelled");
+    expect_outcome(false, false, false, NULL, AIRDROP_SENDER_OUTCOME_FAILED,
+                   "connection_lost");
+
+    memset(&result, 0, sizeof(result));
+    result.ask_status = 403;
+    expect_outcome(false, false, false, &result, AIRDROP_SENDER_OUTCOME_REJECTED,
+                   "ask_rejected");
+    memset(&result, 0, sizeof(result));
+    result.failure = AIRDROP_SENDER_FAILURE_ASK_TIMEOUT;
+    expect_outcome(false, false, true, &result, AIRDROP_SENDER_OUTCOME_FAILED,
+                   "accept_timeout");
+    result.failure = AIRDROP_SENDER_FAILURE_ASK_CLOSED;
+    expect_outcome(false, false, true, &result, AIRDROP_SENDER_OUTCOME_FAILED,
+                   "connection_lost");
+    expect_outcome(false, false, false, &result, AIRDROP_SENDER_OUTCOME_FAILED,
+                   "connection_lost");
+
+    memset(&result, 0, sizeof(result));
+    result.ask_status = 200;
+    result.upload_status = 500;
+    expect_outcome(false, false, false, &result, AIRDROP_SENDER_OUTCOME_FAILED,
+                   "upload_failed");
+    static const airdrop_sender_failure_t lost_failures[] = {
+        AIRDROP_SENDER_FAILURE_UPLOAD_TIMEOUT,
+        AIRDROP_SENDER_FAILURE_UPLOAD_CLOSED,
+        AIRDROP_SENDER_FAILURE_UPLOAD_ERROR,
+        AIRDROP_SENDER_FAILURE_RESPONSE_INVALID,
+    };
+    for (size_t i = 0; i < sizeof(lost_failures) / sizeof(lost_failures[0]); ++i) {
+        result.upload_status = 0;
+        result.upload_complete_sent = true;
+        result.failure = lost_failures[i];
+        expect_outcome(false, false, false, &result, AIRDROP_SENDER_OUTCOME_UNCERTAIN,
+                       "upload_uncertain");
+    }
+    memset(&result, 0, sizeof(result));
+    result.ask_status = 200;
+    result.failure = AIRDROP_SENDER_FAILURE_SEND_FAILED;
+    expect_outcome(false, false, false, &result, AIRDROP_SENDER_OUTCOME_FAILED,
+                   "connection_lost");
+    result.failure = AIRDROP_SENDER_FAILURE_UPLOAD_CLOSED;
+    expect_outcome(false, false, false, &result, AIRDROP_SENDER_OUTCOME_FAILED,
+                   "connection_lost");
+    result.failure = AIRDROP_SENDER_FAILURE_UPLOAD_ERROR;
+    expect_outcome(false, false, false, &result, AIRDROP_SENDER_OUTCOME_FAILED,
+                   "connection_lost");
+    result.failure = AIRDROP_SENDER_FAILURE_UPLOAD_TIMEOUT;
+    expect_outcome(false, false, false, &result, AIRDROP_SENDER_OUTCOME_FAILED,
+                   "upload_no_response");
+}
+
 int main(void)
 {
     test_ask_upload_success();
@@ -575,6 +651,7 @@ int main(void)
     test_discover();
     test_declined();
     test_cancellation();
+    test_outcome_classification();
     if (failures != 0) {
         printf("%d check(s) failed\n", failures);
         return 1;

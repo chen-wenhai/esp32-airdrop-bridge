@@ -335,6 +335,7 @@ static esp_err_t serve_airdrop_live_download(httpd_req_t *request)
 #define SENDER_START_URI "/api/airdrop-send/start"
 #define SENDER_SELECT_URI "/api/airdrop-send/select"
 #define SENDER_STATUS_URI "/api/airdrop-send/status"
+#define SENDER_CANCEL_URI "/api/airdrop-send/cancel"
 #define SENDER_MAX_NAME_BYTES AIRDROP_SENDER_ENCODED_NAME_BYTES
 
 static esp_err_t sender_send_json(httpd_req_t *request, const char *status, const char *json)
@@ -466,6 +467,20 @@ static esp_err_t serve_sender_select(httpd_req_t *request)
     }
     return sender_send_json(request, "409 Conflict",
                             "{\"ok\":false,\"error\":\"not_discovering\"}\n");
+}
+
+static esp_err_t serve_sender_cancel(httpd_req_t *request)
+{
+    const esp_err_t result = airdrop_sender_service_cancel();
+    if (result == ESP_OK) {
+        return sender_send_json(request, "200 OK", "{\"ok\":true}\n");
+    }
+    if (result == ESP_ERR_INVALID_STATE) {
+        return sender_send_json(request, "409 Conflict",
+                                "{\"ok\":false,\"error\":\"not_sending\"}\n");
+    }
+    return sender_send_json(request, "500 Internal Server Error",
+                            "{\"ok\":false,\"error\":\"cancel_failed\"}\n");
 }
 
 typedef struct {
@@ -668,6 +683,7 @@ esp_err_t bridge_http_server_start_with_providers(
     const httpd_uri_t sender_routes[] = {
         {.uri = SENDER_STATUS_URI, .method = HTTP_GET, .handler = serve_sender_status},
         {.uri = SENDER_START_URI, .method = HTTP_POST, .handler = serve_sender_start},
+        {.uri = SENDER_CANCEL_URI, .method = HTTP_POST, .handler = serve_sender_cancel},
         {.uri = SENDER_SELECT_URI, .method = HTTP_POST, .handler = serve_sender_select},
         {.uri = SENDER_FILE_URI, .method = HTTP_POST, .handler = serve_sender_file},
     };

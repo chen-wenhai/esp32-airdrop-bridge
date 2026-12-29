@@ -789,3 +789,55 @@ bool airdrop_sender_session_discover(const airdrop_sender_transport_t *transport
     free(scratch);
     return ok;
 }
+
+airdrop_sender_outcome_t airdrop_sender_classify_outcome(
+    bool ok, bool cancel_requested, bool was_waiting_accept,
+    const airdrop_sender_result_t *result)
+{
+    airdrop_sender_outcome_t outcome = {
+        .status = AIRDROP_SENDER_OUTCOME_FAILED,
+        .error = "connection_lost",
+    };
+    if (ok) {
+        outcome.status = AIRDROP_SENDER_OUTCOME_COMPLETE;
+        outcome.error = "";
+        return outcome;
+    }
+    const airdrop_sender_failure_t failure =
+        result != NULL ? result->failure : AIRDROP_SENDER_FAILURE_NONE;
+    if (cancel_requested || failure == AIRDROP_SENDER_FAILURE_CANCELLED ||
+        failure == AIRDROP_SENDER_FAILURE_PROGRESS_CANCELLED) {
+        outcome.status = AIRDROP_SENDER_OUTCOME_CANCELLED;
+        outcome.error = "cancelled";
+        return outcome;
+    }
+    if (result == NULL) {
+        return outcome;
+    }
+    if (result->ask_status == 0 && was_waiting_accept) {
+        outcome.error = failure == AIRDROP_SENDER_FAILURE_ASK_TIMEOUT
+                            ? "accept_timeout"
+                            : "connection_lost";
+        return outcome;
+    }
+    if (result->ask_status != 0 && result->ask_status != 200) {
+        outcome.status = AIRDROP_SENDER_OUTCOME_REJECTED;
+        outcome.error = "ask_rejected";
+        return outcome;
+    }
+    if (result->ask_status == 200 && result->upload_status != 200) {
+        if (result->upload_status != 0) {
+            outcome.error = "upload_failed";
+        } else if (result->upload_complete_sent) {
+            outcome.status = AIRDROP_SENDER_OUTCOME_UNCERTAIN;
+            outcome.error = "upload_uncertain";
+        } else if (failure == AIRDROP_SENDER_FAILURE_UPLOAD_CLOSED ||
+                   failure == AIRDROP_SENDER_FAILURE_UPLOAD_ERROR ||
+                   failure == AIRDROP_SENDER_FAILURE_SEND_FAILED) {
+            outcome.error = "connection_lost";
+        } else {
+            outcome.error = "upload_no_response";
+        }
+    }
+    return outcome;
+}

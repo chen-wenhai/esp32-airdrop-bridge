@@ -27,6 +27,7 @@
 #include "lwip/sockets.h"
 
 #define SENDER_PEER_TIMEOUT_MS 60000U
+#define SENDER_CONNECT_CANCELLED (-2)
 
 static const char *TAG = "airdrop_sender";
 
@@ -42,6 +43,9 @@ typedef enum {
     SENDER_SERVICE_UPLOADING,
     SENDER_SERVICE_COMPLETE,
     SENDER_SERVICE_FAILED,
+    SENDER_SERVICE_REJECTED,
+    SENDER_SERVICE_CANCELLED,
+    SENDER_SERVICE_UNCERTAIN,
 } sender_service_state_t;
 
 static SemaphoreHandle_t service_lock;
@@ -62,6 +66,19 @@ static char staged_name[AIRDROP_SENDER_FILE_NAME_BYTES];
 static uint32_t generation;
 static uint64_t sent_bytes;
 static char error_code[40];
+static bool cancel_requested;
+
+static bool service_cancel_callback(void *context)
+{
+    (void)context;
+    if (service_lock == NULL) {
+        return false;
+    }
+    xSemaphoreTake(service_lock, portMAX_DELAY);
+    const bool cancelled = cancel_requested;
+    xSemaphoreGive(service_lock);
+    return cancelled;
+}
 
 static const char *state_name(sender_service_state_t state)
 {
@@ -88,6 +105,12 @@ static const char *state_name(sender_service_state_t state)
         return "complete";
     case SENDER_SERVICE_FAILED:
         return "failed";
+    case SENDER_SERVICE_REJECTED:
+        return "rejected";
+    case SENDER_SERVICE_CANCELLED:
+        return "cancelled";
+    case SENDER_SERVICE_UNCERTAIN:
+        return "uncertain";
     default:
         return "unknown";
     }
@@ -104,7 +127,9 @@ static bool state_is_busy(sender_service_state_t state)
 static bool state_can_replace_file(sender_service_state_t state)
 {
     return state == SENDER_SERVICE_IDLE || state == SENDER_SERVICE_STAGED ||
-           state == SENDER_SERVICE_COMPLETE || state == SENDER_SERVICE_FAILED;
+           state == SENDER_SERVICE_COMPLETE || state == SENDER_SERVICE_FAILED ||
+           state == SENDER_SERVICE_REJECTED || state == SENDER_SERVICE_CANCELLED ||
+           state == SENDER_SERVICE_UNCERTAIN;
 }
 
 static void set_state(sender_service_state_t state, const char *error)
@@ -225,6 +250,31 @@ static void stop_discovery(void)
     portEXIT_CRITICAL(&peer_lock);
 }
 
+// Runs only on the service task after it has stopped using its local
+// file_data pointer. Releases the PSRAM staging buffer and publishes the
+// explicit cancelled terminal state.
+static void discard_staged_after_cancel(void)
+{
+    stop_discovery();
+    uint8_t *old = NULL;
+    xSemaphoreTake(service_lock, portMAX_DELAY);
+    old = staged_file;
+    staged_file = NULL;
+    staged_size = 0;
+    staged_written = 0;
+    staged_name[0] = '\0';
+    sent_bytes = 0;
+    snprintf(error_code, sizeof(error_code), "%s", "cancelled");
+    service_state = SENDER_SERVICE_CANCELLED;
+    cancel_requested = false;
+    xSemaphoreGive(service_lock);
+    if (old != NULL) {
+        heap_caps_free(old);
+    }
+    ESP_LOGW(TAG, "SENDER-RESULT ok=0 error=cancelled");
+    ESP_LOGI(TAG, "SENDER-CANCEL cleaned socket/tls/staged_psram");
+}
+
 static void begin_discovery(void)
 {
     portENTER_CRITICAL(&peer_lock);
@@ -242,6 +292,9 @@ static void begin_discovery(void)
 static bool wait_for_selected_peer(airdrop_sender_peer_t *selected)
 {
     for (unsigned attempt = 0; attempt < SENDER_PEER_TIMEOUT_MS / 100U; ++attempt) {
+        if (service_cancel_callback(NULL)) {
+            return false;
+        }
         bool chosen = false;
         portENTER_CRITICAL(&peer_lock);
         if (target_selected) {
@@ -259,6 +312,9 @@ static bool wait_for_selected_peer(airdrop_sender_peer_t *selected)
 
 static int connect_tcp(const uint8_t ipv6[16], uint16_t port)
 {
+    if (service_cancel_callback(NULL)) {
+        return SENDER_CONNECT_CANCELLED;
+    }
     const int fd = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
     if (fd < 0) {
         ESP_LOGE(TAG, "SENDER-TCP socket failed errno=%d", errno);
@@ -323,6 +379,11 @@ static int connect_tcp(const uint8_t ipv6[16], uint16_t port)
     }
     const int64_t deadline_us = esp_timer_get_time() + 15000000LL;
     while (esp_timer_get_time() < deadline_us) {
+        if (service_cancel_callback(NULL)) {
+            ESP_LOGI(TAG, "SENDER-TCP cancelled");
+            close(fd);
+            return SENDER_CONNECT_CANCELLED;
+        }
         fd_set writable;
         FD_ZERO(&writable);
         FD_SET(fd, &writable);
@@ -348,6 +409,10 @@ static int connect_tcp(const uint8_t ipv6[16], uint16_t port)
                 return -1;
             }
             if (error == 0) {
+                if (service_cancel_callback(NULL)) {
+                    close(fd);
+                    return SENDER_CONNECT_CANCELLED;
+                }
                 return fd;
             }
             ESP_LOGE(TAG, "SENDER-TCP connect error=%d", error);
@@ -377,6 +442,10 @@ static bool report_progress(void *context, airdrop_sender_progress_event_t event
         return false;
     }
     xSemaphoreTake(service_lock, portMAX_DELAY);
+    if (cancel_requested) {
+        xSemaphoreGive(service_lock);
+        return false;
+    }
     if (event == AIRDROP_SENDER_PROGRESS_ASK_WAIT) {
         service_state = SENDER_SERVICE_WAITING_ACCEPT;
         sent_bytes = 0;
@@ -395,6 +464,10 @@ static void sender_service_task(void *argument)
     (void)argument;
     for (;;) {
         (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        if (service_cancel_callback(NULL)) {
+            discard_staged_after_cancel();
+            continue;
+        }
         char name[AIRDROP_SENDER_FILE_NAME_BYTES];
         uint8_t *file_data = NULL;
         uint32_t file_size = 0;
@@ -418,6 +491,10 @@ static void sender_service_task(void *argument)
         }
         airdrop_sender_peer_t peer;
         if (!wait_for_selected_peer(&peer)) {
+            if (service_cancel_callback(NULL)) {
+                discard_staged_after_cancel();
+                continue;
+            }
             bool had_candidates = false;
             portENTER_CRITICAL(&peer_lock);
             for (size_t i = 0; i < peer_table.count; ++i) {
@@ -433,6 +510,10 @@ static void sender_service_task(void *argument)
             set_state(SENDER_SERVICE_FAILED, failure);
             continue;
         }
+        if (service_cancel_callback(NULL)) {
+            discard_staged_after_cancel();
+            continue;
+        }
         stop_discovery();
         set_state(SENDER_SERVICE_PEER_FOUND, NULL);
         char peer_address[64] = {0};
@@ -441,6 +522,13 @@ static void sender_service_task(void *argument)
                  peer.host, peer_address, (unsigned)peer.port, (unsigned long)peer.flags);
         set_state(SENDER_SERVICE_CONNECTING, NULL);
         const int fd = connect_tcp(peer.ipv6, peer.port);
+        if (fd == SENDER_CONNECT_CANCELLED || service_cancel_callback(NULL)) {
+            if (fd >= 0) {
+                close(fd);
+            }
+            discard_staged_after_cancel();
+            continue;
+        }
         if (fd < 0) {
             ESP_LOGE(TAG, "SENDER-RESULT ok=0 error=tcp_failed");
             set_state(SENDER_SERVICE_FAILED, "tcp_failed");
@@ -449,7 +537,11 @@ static void sender_service_task(void *argument)
         ESP_LOGI(TAG, "SENDER-TCP connected peer=%s port=%u", peer.host, (unsigned)peer.port);
         set_state(SENDER_SERVICE_TLS_HANDSHAKE, NULL);
         static airdrop_sender_tls_t tls;
-        if (!airdrop_sender_tls_open(&tls, fd, 12000)) {
+        if (!airdrop_sender_tls_open_cancellable(&tls, fd, 12000, service_cancel_callback, NULL)) {
+            if (service_cancel_callback(NULL)) {
+                discard_staged_after_cancel();
+                continue;
+            }
             ESP_LOGE(TAG, "SENDER-RESULT ok=0 error=tls_failed");
             set_state(SENDER_SERVICE_FAILED, "tls_failed");
             continue;
@@ -481,39 +573,43 @@ static void sender_service_task(void *argument)
                  "SENDER-RESULT ok=%d ask=%u upload=%u failure=%d transfer=%s sender=%s",
                  ok ? 1 : 0, result.ask_status, result.upload_status, (int)result.failure,
                  result.transfer_id, result.sender_id);
+        // Closing TLS frees the mbedTLS contexts and the socket fd before any
+        // cancellation cleanup releases the staged PSRAM buffer.
         airdrop_sender_tls_close(&tls);
         if (ok) {
             xSemaphoreTake(service_lock, portMAX_DELAY);
             sent_bytes = file_size;
+            error_code[0] = '\0';
+            cancel_requested = false;
+            service_state = SENDER_SERVICE_COMPLETE;
             xSemaphoreGive(service_lock);
-            set_state(SENDER_SERVICE_COMPLETE, NULL);
-        } else {
-            const char *failure = "connection_lost";
-            xSemaphoreTake(service_lock, portMAX_DELAY);
-            const bool was_waiting_accept = service_state == SENDER_SERVICE_WAITING_ACCEPT;
-            xSemaphoreGive(service_lock);
-            if (result.ask_status == 0 && was_waiting_accept) {
-                // Only a real read timeout is accept_timeout. EOF/RST/TLS read
-                // failures during the wait are reported as connection_lost.
-                failure = result.failure == AIRDROP_SENDER_FAILURE_ASK_TIMEOUT
-                              ? "accept_timeout"
-                              : "connection_lost";
-            } else if (result.ask_status != 0 && result.ask_status != 200) {
-                failure = "ask_rejected";
-            } else if (result.ask_status == 200 && result.upload_status != 200) {
-                if (result.upload_status != 0) {
-                    failure = "upload_failed";
-                } else if (result.failure == AIRDROP_SENDER_FAILURE_UPLOAD_CLOSED ||
-                           result.failure == AIRDROP_SENDER_FAILURE_UPLOAD_ERROR ||
-                           result.failure == AIRDROP_SENDER_FAILURE_SEND_FAILED) {
-                    failure = "connection_lost";
-                } else {
-                    failure = "upload_no_response";
-                }
-            }
-            set_state(SENDER_SERVICE_FAILED, failure);
+            continue;
         }
+        bool was_waiting_accept = false;
+        xSemaphoreTake(service_lock, portMAX_DELAY);
+        was_waiting_accept = service_state == SENDER_SERVICE_WAITING_ACCEPT;
+        xSemaphoreGive(service_lock);
+        const airdrop_sender_outcome_t outcome = airdrop_sender_classify_outcome(
+            false, service_cancel_callback(NULL), was_waiting_accept, &result);
+        if (outcome.status == AIRDROP_SENDER_OUTCOME_CANCELLED) {
+            discard_staged_after_cancel();
+            continue;
+        }
+        sender_service_state_t next_state = SENDER_SERVICE_FAILED;
+        if (outcome.status == AIRDROP_SENDER_OUTCOME_REJECTED) {
+            next_state = SENDER_SERVICE_REJECTED;
+        } else if (outcome.status == AIRDROP_SENDER_OUTCOME_UNCERTAIN) {
+            next_state = SENDER_SERVICE_UNCERTAIN;
+        }
+        xSemaphoreTake(service_lock, portMAX_DELAY);
+        snprintf(error_code, sizeof(error_code), "%s", outcome.error);
+        service_state = next_state;
+        cancel_requested = false;
+        xSemaphoreGive(service_lock);
+        ESP_LOGE(TAG, "SENDER-RESULT ok=0 error=%s state=%s", outcome.error,
+                 state_name(next_state));
         continue;
+
     }
 }
 
@@ -532,6 +628,7 @@ bool airdrop_sender_service_init(void)
         return false;
     }
     service_state = SENDER_SERVICE_IDLE;
+    cancel_requested = false;
     return true;
 }
 
@@ -582,6 +679,7 @@ esp_err_t airdrop_sender_service_stage_begin(uint32_t size, const char *name)
     memcpy(staged_name, safe, sizeof(staged_name));
     sent_bytes = 0;
     error_code[0] = '\0';
+    cancel_requested = false;
     service_state = SENDER_SERVICE_STAGING;
     xSemaphoreGive(service_lock);
     if (old != NULL) {
@@ -641,6 +739,7 @@ void airdrop_sender_service_stage_abort(void)
         staged_file = NULL;
         staged_size = 0;
         staged_written = 0;
+        cancel_requested = false;
         service_state = SENDER_SERVICE_IDLE;
     }
     xSemaphoreGive(service_lock);
@@ -664,13 +763,17 @@ esp_err_t airdrop_sender_service_start(void)
         result = ESP_ERR_INVALID_STATE;
     } else if (!(service_state == SENDER_SERVICE_STAGED ||
                  service_state == SENDER_SERVICE_COMPLETE ||
-                 service_state == SENDER_SERVICE_FAILED) ||
+                 service_state == SENDER_SERVICE_FAILED ||
+                 service_state == SENDER_SERVICE_REJECTED ||
+                 service_state == SENDER_SERVICE_CANCELLED ||
+                 service_state == SENDER_SERVICE_UNCERTAIN) ||
                staged_file == NULL || staged_size == 0) {
         result = ESP_ERR_INVALID_STATE;
     } else {
         ++generation;
         sent_bytes = 0;
         error_code[0] = '\0';
+        cancel_requested = false;
         service_state = SENDER_SERVICE_DISCOVERING;
     }
     xSemaphoreGive(service_lock);
@@ -707,7 +810,8 @@ esp_err_t airdrop_sender_service_select_target(int target_id)
         return ESP_ERR_INVALID_ARG;
     }
     xSemaphoreTake(service_lock, portMAX_DELAY);
-    const bool discovering = service_state == SENDER_SERVICE_DISCOVERING;
+    const bool discovering =
+        service_state == SENDER_SERVICE_DISCOVERING && !cancel_requested;
     xSemaphoreGive(service_lock);
     if (!discovering) {
         return ESP_ERR_INVALID_STATE;
@@ -731,6 +835,31 @@ esp_err_t airdrop_sender_service_select_target(int target_id)
     return ESP_OK;
 }
 
+esp_err_t airdrop_sender_service_cancel(void)
+{
+    if (service_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    xSemaphoreTake(service_lock, portMAX_DELAY);
+    const sender_service_state_t state = service_state;
+    const bool active = state == SENDER_SERVICE_DISCOVERING ||
+                        state == SENDER_SERVICE_PEER_FOUND ||
+                        state == SENDER_SERVICE_CONNECTING ||
+                        state == SENDER_SERVICE_TLS_HANDSHAKE ||
+                        state == SENDER_SERVICE_WAITING_ACCEPT ||
+                        state == SENDER_SERVICE_UPLOADING;
+    esp_err_t result = ESP_ERR_INVALID_STATE;
+    if (active) {
+        cancel_requested = true;
+        result = ESP_OK;
+    }
+    xSemaphoreGive(service_lock);
+    if (result == ESP_OK) {
+        ESP_LOGW(TAG, "SENDER-CANCEL requested state=%s", state_name(state));
+    }
+    return result;
+}
+
 bool airdrop_sender_service_busy(void)
 {
     if (service_lock == NULL) {
@@ -750,7 +879,7 @@ bool airdrop_sender_service_status_json(char *out, size_t capacity)
     if (service_lock == NULL) {
         const int idle = snprintf(out, capacity,
                                   "{\"enabled\":true,\"state\":\"idle\",\"generation\":0,"
-                                  "\"name\":\"\",\"size\":0,\"sent\":0,\"total\":0,"
+                                  "\"cancelling\":false,\"name\":\"\",\"size\":0,\"sent\":0,\"total\":0,"
                                   "\"max_bytes\":%u,\"error\":\"\",\"targets\":[],"
                                   "\"target_timeout_ms\":%u}\n",
                                   (unsigned)AIRDROP_SENDER_SERVICE_MAX_FILE_BYTES,
@@ -762,6 +891,7 @@ bool airdrop_sender_service_status_json(char *out, size_t capacity)
     const unsigned saved_generation = generation;
     const uint32_t saved_size = staged_size;
     const uint64_t saved_sent = sent_bytes;
+    const bool saved_cancelling = cancel_requested;
     char saved_name[AIRDROP_SENDER_FILE_NAME_BYTES];
     char saved_error[40];
     memcpy(saved_name, staged_name, sizeof(saved_name));
@@ -777,10 +907,11 @@ bool airdrop_sender_service_status_json(char *out, size_t capacity)
     }
     int written = snprintf(
         out, capacity,
-        "{\"enabled\":true,\"state\":\"%s\",\"generation\":%u,\"name\":\"%s\","
+        "{\"enabled\":true,\"state\":\"%s\",\"cancelling\":%s,\"generation\":%u,\"name\":\"%s\","
         "\"size\":%u,\"sent\":%llu,\"total\":%u,\"max_bytes\":%u,\"error\":\"%s\","
         "\"targets\":[",
-        state_name(state), saved_generation, saved_name, (unsigned)saved_size,
+        state_name(state), saved_cancelling ? "true" : "false",
+        saved_generation, saved_name, (unsigned)saved_size,
         (unsigned long long)saved_sent, (unsigned)saved_size,
         (unsigned)AIRDROP_SENDER_SERVICE_MAX_FILE_BYTES, saved_error);
     if (written <= 0 || (size_t)written >= capacity) {

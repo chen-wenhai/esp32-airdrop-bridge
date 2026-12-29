@@ -204,6 +204,10 @@
     .file-picker-text small { display: block; margin-top: 4px; color: #6b8392; font-size: 11.5px; line-height: 1.5; }
     .send-actions { margin-top: 16px; }
     .send-btn { min-height: 48px; padding: 0 21px; font-size: 14px; }
+    .send-cancel-btn { min-height: 48px; padding: 0 18px; border-radius: 14px; border: 1px solid #d8e4ea; background: #f8fbfc; color: #4e6878; font: inherit; font-size: 14px; font-weight: 750; cursor: pointer; transition: .18s ease; }
+    .send-cancel-btn:hover { color: #b91c1c; border-color: rgba(185, 28, 28, .35); background: #fff6f6; }
+    .send-cancel-btn:disabled { opacity: .55; cursor: default; }
+    .send-cancel-btn[hidden] { display: none; }
     .send-note { margin: 14px 0 0; color: #617889; font-size: 12px; line-height: 1.65; }
     .send-note b { color: #1e4758; }
     .send-status-panel { min-width: 0; padding: 20px 20px 18px; border-radius: 19px; border: 1px solid rgba(213, 226, 233, .9); background: linear-gradient(160deg, rgba(242, 251, 250, .72), rgba(244, 249, 255, .66)); display: flex; flex-direction: column; align-items: center; }
@@ -213,6 +217,7 @@
     .send-orb[data-phase="uploading"], .send-orb[data-phase="peer_found"], .send-orb[data-phase="connecting"], .send-orb[data-phase="tls_handshake"] { color: #047857; background: linear-gradient(145deg, #f5fff9, #dffbed); border-color: rgba(16, 185, 129, .3); animation: sendPulse 1.25s ease-in-out infinite; }
     .send-orb[data-phase="complete"] { color: #fff; background: linear-gradient(140deg, #10b981, #059669); border-color: transparent; box-shadow: 0 16px 30px -14px rgba(5, 150, 105, .65); }
     .send-orb[data-phase="failed"] { color: #b45309; background: linear-gradient(145deg, #fffdf7, #fff2d8); border-color: rgba(245, 158, 11, .32); }
+    .send-orb[data-phase="rejected"], .send-orb[data-phase="cancelled"], .send-orb[data-phase="uncertain"] { color: #b45309; background: linear-gradient(145deg, #fffdf7, #fff2d8); border-color: rgba(245, 158, 11, .32); }
     .send-status-copy { text-align: center; margin-top: 12px; min-height: 66px; }
     .send-status-copy h3 { margin: 0; color: #173746; font-size: 17px; font-weight: 780; letter-spacing: -.02em; }
     .send-status-copy p { margin: 6px auto 0; max-width: 390px; color: #617889; font-size: 12px; line-height: 1.65; }
@@ -297,6 +302,7 @@
       .send-head { align-items: flex-start; }
       .send-actions { align-items: stretch; }
       .send-btn { width: 100%; }
+      .send-cancel-btn { width: 100%; }
       .send-status-panel { padding: 18px 16px 16px; }
       .state-visual { padding: 15px 0 10px; }
       .radar { width: 116px; height: 116px; }
@@ -406,6 +412,7 @@
                 <span class="btn-icon" id="sendBtnIcon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7.5 8.5 4.5-4.5 4.5 4.5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></span>
                 <span id="sendBtnLabel">发送到 iPhone</span>
               </button>
+              <button class="send-cancel-btn" id="sendCancelBtn" type="button" hidden>取消发送</button>
               <span class="secure-note">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
                 仅临时暂存在 PSRAM，不写入 Flash
@@ -1209,12 +1216,15 @@
         complete: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
         failed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5"/><path d="M12 17h.01"/><path d="M10.3 3.7 2.5 17.2A2 2 0 0 0 4.2 20h15.6a2 2 0 0 0 1.7-2.8L13.7 3.7a2 2 0 0 0-3.4 0Z"/></svg>'
       };
+      SEND_ICONS.rejected = SEND_ICONS.failed;
+      SEND_ICONS.cancelled = SEND_ICONS.failed;
+      SEND_ICONS.uncertain = SEND_ICONS.failed;
       const send = {
         phase: 'idle', localFile: null, backendReady: false, remoteName: '', remoteSize: 0,
         uploadPercent: 0, uploadedBytes: 0, maxBytes: 4 * 1024 * 1024, error: '', localError: '',
         ignoreRemoteTerminal: false, startedAt: 0, speed: null, lastSample: null, last: null,
         polling: false, xhr: null, requestErrors: 0, reserving: false,
-        targets: [], targetTimeoutMs: 60000, selecting: false
+        targets: [], targetTimeoutMs: 60000, selecting: false, cancelling: false
       };
 
       function sendActive() { return SEND_BUSY.has(send.phase); }
@@ -1227,7 +1237,9 @@
           case 'accept_timeout': return '等待 iPhone 接受超时。请确认已解锁亮屏后重试。';
           case 'ask_rejected': return 'iPhone 拒绝了这次发送，或接收端未处于可接受状态。';
           case 'upload_no_response': return 'iPhone 未确认接收完成，请重试。';
+          case 'upload_uncertain': return '文件已发送完毕，但未收到 iPhone 的接收确认。请先检查 iPhone 是否已收到；设备不会自动重发。';
           case 'upload_failed': return 'iPhone 报告接收失败，请重试。';
+          case 'cancelled': return '发送已取消，暂存文件已释放。';
           case 'connection_lost': return '与 iPhone 的连接中断，请重试。';
           case 'file_too_large': return `文件超过发送上限 ${formatBytes(send.maxBytes)}。`;
           case 'file_name_too_long': return '文件名过长，请缩短后重试（约最多 85 个中文字符）。';
@@ -1264,6 +1276,9 @@
           case 'waiting_accept': return { chip: '等待接受', chipClass: 'busy', title: '等待 iPhone 接受…', desc: '请在 iPhone 的隔空投送弹窗中点击“接受”。', btn: '等待 iPhone 接受…' };
           case 'uploading': return { chip: '发送中', chipClass: 'stream', title: '正在发送到 iPhone', desc: '文件正通过 AWDL 发往 iPhone，请保持亮屏并停留在接收界面。', btn: '正在发送…' };
           case 'complete': return { chip: '已发送', chipClass: 'done', title: '发送完成', desc: `iPhone 已确认接收 ${name || '文件'}（${formatBytes(total)}）。`, btn: '再次发送' };
+          case 'rejected': return { chip: '已拒绝', chipClass: 'err', title: 'iPhone 拒绝了发送', desc: '接收端拒绝了这次发送；可以重新选择目标后重试。', btn: '重试发送' };
+          case 'cancelled': return { chip: '已取消', chipClass: '', title: '发送已取消', desc: '已关闭连接并释放暂存文件；可重新发送同一本地文件或另选文件。', btn: '重新发送' };
+          case 'uncertain': return { chip: '结果不确定', chipClass: 'warn', title: '无法确认 iPhone 是否已接收', desc: '文件已发送完毕但未收到 Upload 确认。为避免重复，设备不会自动重发；请先检查 iPhone 是否收到，再决定是否重新发送。', btn: '重新发送' };
           case 'failed': return { chip: '发送失败', chipClass: 'err', title: '未能发送', desc: send.localError || sendErrorText(send.error), btn: '重试发送' };
           default: return { chip: '等待选择', chipClass: '', title: '准备发送', desc: '先选择文件，再点击“发送到 iPhone”。', btn: '发送到 iPhone' };
         }
@@ -1285,12 +1300,17 @@
         $('sendOrb').innerHTML = SEND_ICONS[phase] || SEND_ICONS.idle;
         $('sendStateTitle').textContent = meta.title;
         $('sendStateDesc').textContent = meta.desc;
-        $('sendBtnLabel').textContent = meta.btn;
+        $('sendBtnLabel').textContent = send.cancelling && active ? '正在取消…' : meta.btn;
         $('sendBtnIcon').innerHTML = active ? SPINNER : SEND_ICON;
         const sendBtn = $('sendBtn');
         sendBtn.classList.toggle('is-busy', active);
         sendBtn.disabled = !sendCanStart();
         sendBtn.setAttribute('aria-disabled', sendBtn.disabled ? 'true' : 'false');
+        const canCancel = active && phase !== 'staging';
+        const cancelBtn = $('sendCancelBtn');
+        cancelBtn.hidden = !canCancel;
+        cancelBtn.disabled = !canCancel || send.cancelling;
+        cancelBtn.textContent = send.cancelling ? '正在取消…' : '取消发送';
         const pickerDisabled = active || receiveActive;
         $('filePicker').classList.toggle('is-disabled', pickerDisabled);
         $('fileInput').disabled = pickerDisabled;
@@ -1315,13 +1335,21 @@
             percent = 100;
             sentValue = total;
             speedText = '已完成';
-          } else if (phase === 'failed') {
+          } else if (phase === 'failed' || phase === 'rejected' || phase === 'cancelled' ||
+                     phase === 'uncertain') {
             sentValue = sent;
             percent = total > 0 ? Math.floor(Math.max(0, Math.min(1, sent / total)) * 100) : 0;
+            if (phase === 'uncertain' && total > 0 && sent >= total) percent = 100;
             speedText = '—';
           }
           $('sendFileName').textContent = name || '正在准备文件…';
-          $('sendFileMeta').textContent = phase === 'complete' ? `已发送到 iPhone · ${formatBytes(total)}` : phase === 'staging' ? '正在上传到板卡 · PSRAM 暂存' : phase === 'failed' ? '发送未完成' : '发送到 iPhone · 经 AWDL/TLS';
+          $('sendFileMeta').textContent = phase === 'complete' ? `已发送到 iPhone · ${formatBytes(total)}`
+            : phase === 'staging' ? '正在上传到板卡 · PSRAM 暂存'
+            : phase === 'failed' ? '发送未完成'
+            : phase === 'rejected' ? '接收端已拒绝'
+            : phase === 'cancelled' ? '已取消 · 暂存文件已释放'
+            : phase === 'uncertain' ? '已发出 · 等待结果确认（不会自动重发）'
+            : '发送到 iPhone · 经 AWDL/TLS';
           $('sendPercent').textContent = `${percent}%`;
           $('sendProgressBar').style.width = `${percent}%`;
           $('sendProgressBar').classList.toggle('busy', phase === 'staging' || phase === 'uploading');
@@ -1387,10 +1415,15 @@
         if (Number(status.target_timeout_ms) > 0) send.targetTimeoutMs = Number(status.target_timeout_ms);
         if (state !== 'discovering') send.selecting = false;
         const activeStates = ['discovering', 'peer_found', 'connecting', 'tls_handshake', 'waiting_accept', 'uploading'];
+        if (send.cancelling && activeStates.includes(state) && !status.cancelling) {
+          // Keep the local pending state while the cancel request is in flight.
+        } else {
+          send.cancelling = activeStates.includes(state) && Boolean(status.cancelling);
+        }
         if (send.phase === 'staging' && send.xhr) return;
         if (send.phase === 'selected' && send.localFile && !send.backendReady) return;
         if (send.ignoreRemoteTerminal && !activeStates.includes(state) && state !== 'staging') return;
-        if (['staged', 'complete', 'failed'].includes(state) && Number(status.size) > 0) {
+        if (['staged', 'complete', 'failed', 'rejected', 'uncertain'].includes(state) && Number(status.size) > 0) {
           send.backendReady = true;
           send.remoteName = status.name || send.remoteName;
           send.remoteSize = Number(status.size || 0);
@@ -1437,6 +1470,7 @@
           send.lastSample = null;
           send.error = '';
           send.localError = '';
+          send.cancelling = false;
         } else if (state === 'failed') {
           send.phase = 'failed';
           send.targets = [];
@@ -1446,6 +1480,40 @@
           send.lastSample = null;
           send.error = status.error || '';
           send.localError = '';
+          send.cancelling = false;
+        } else if (state === 'rejected') {
+          send.phase = 'rejected';
+          send.targets = [];
+          send.selecting = false;
+          send.startedAt = 0;
+          send.speed = null;
+          send.lastSample = null;
+          send.error = status.error || 'ask_rejected';
+          send.localError = '';
+          send.cancelling = false;
+        } else if (state === 'cancelled') {
+          send.phase = 'cancelled';
+          send.targets = [];
+          send.selecting = false;
+          send.startedAt = 0;
+          send.speed = null;
+          send.lastSample = null;
+          send.backendReady = false;
+          send.remoteName = '';
+          send.remoteSize = 0;
+          send.error = status.error || 'cancelled';
+          send.localError = '';
+          send.cancelling = false;
+        } else if (state === 'uncertain') {
+          send.phase = 'uncertain';
+          send.targets = [];
+          send.selecting = false;
+          send.startedAt = 0;
+          send.speed = null;
+          send.lastSample = null;
+          send.error = status.error || 'upload_uncertain';
+          send.localError = '';
+          send.cancelling = false;
         } else if (state === 'idle' && !send.localFile) {
           send.phase = 'idle';
           send.backendReady = false;
@@ -1481,6 +1549,36 @@
         } finally {
           send.polling = false;
           setTimeout(pollSend, delay);
+        }
+      }
+
+      async function cancelSend() {
+        if (!sendActive() || send.phase === 'staging' || send.cancelling) return;
+        send.cancelling = true;
+        renderSend();
+        try {
+          const response = await fetch('/api/airdrop-send/cancel', {
+            method: 'POST',
+            cache: 'no-store',
+            signal: AbortSignal.timeout(5000)
+          });
+          let data = null;
+          try { data = await response.json(); } catch {}
+          if (!response.ok || !data || !data.ok) {
+            send.cancelling = false;
+            let message = '取消发送失败，请重试。';
+            if (response.status === 409) message = '当前没有可取消的发送任务，已刷新状态。';
+            renderSend();
+            toast(message);
+            setTimeout(pollSend, 60);
+            return;
+          }
+          toast('正在取消发送并释放连接/暂存资源…');
+          setTimeout(pollSend, 80);
+        } catch (error) {
+          send.cancelling = false;
+          renderSend();
+          toast('取消发送失败，请检查 USB 连接后重试。');
         }
       }
 
@@ -1700,6 +1798,7 @@
         }
         beginSend();
       });
+      $('sendCancelBtn').addEventListener('click', cancelSend);
 
       function formatMaybeBytes(bytes) {
         if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
